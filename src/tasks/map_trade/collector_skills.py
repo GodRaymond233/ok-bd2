@@ -10,7 +10,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
 from src.tasks.map_trade.action_icons import (
     ABSORB_ICON,
     SEARCH_ICON,
@@ -386,10 +386,17 @@ class SkillExecutionMixin:
     ) -> bool:
         def inspect(frame):
             detections = tuple(self.action_icons.detect(frame, icon) for icon in expected_icons)
-            return detections, all(
+            opened = all(
                 value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
                 for value in detections
             )
+            if (not opened and expected_icons == (SEARCH_ICON, ABSORB_ICON)
+                    and detections[0].state is ActionIconState.AVAILABLE):
+                # The adjacent fraction identifies the menu only. Casting absorb
+                # still requires its own fresh icon, quota and ledger checks.
+                count = self._read_count(ABSORB_ACTION, frame=frame, require_fraction=True)
+                opened = count is not None
+            return detections, opened
 
         def inspect_window():
             best_detections = None
@@ -434,14 +441,21 @@ class SkillExecutionMixin:
             )
             return best_detections, opened, partial_sample
 
-        def reject_partial(frame, current):
+        def recheck_partial(frame, current):
+            self.task.sleep(SKILL_GROUP_SWITCH_SETTLE_SECONDS)
+            _, opened, partial = inspect_window()
+            if opened or self._counts_prove_menu(expected_icons):
+                self._check_collection_skill_layout()
+                return True
+            if partial is not None:
+                frame, current = partial
             reasons = []
             for icon, detection in zip(expected_icons, current, strict=True):
                 action = SEARCH_ACTION if icon == SEARCH_ICON else COUNT_ACTIONS_BY_ICON[icon.name]
                 self._report_icon_detection(action, detection)
                 reason = detection.reason or "无详情"
                 reasons.append(f"{icon.name}={detection.state.value}（{reason}）")
-            log_failure("地图采集：技能栏部分识别，停止切组：" + "，".join(reasons))
+            log_failure("地图采集：技能栏部分识别，请检查透明度及技能组：" + "，".join(reasons))
             try:
                 self.task.save_frame("collection_skill_menu_unconfirmed", frame)
             except OSError as error:
@@ -459,7 +473,7 @@ class SkillExecutionMixin:
             for icon, value in zip(expected_icons, detections, strict=True)
         )
         if partial is not None:
-            return reject_partial(*partial)
+            return recheck_partial(*partial)
         if not allow_group_one_recovery:
             log_failure(f"地图采集：技能栏未确认：{states}。")
             return False
@@ -479,7 +493,7 @@ class SkillExecutionMixin:
                 value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
                 for value in detections
             ):
-                return reject_partial(frame, detections)
+                return recheck_partial(frame, detections)
             self._status("技能组切换", f"采集技能未显示，切换到技能组{group}")
             self._forget_skill_evidence()
             self.task.operate_click(*point, after_sleep=SKILL_GROUP_SWITCH_SETTLE_SECONDS)
@@ -488,7 +502,7 @@ class SkillExecutionMixin:
                 self._check_collection_skill_layout()
                 return True
             if partial is not None:
-                return reject_partial(*partial)
+                return recheck_partial(*partial)
         states = ", ".join(
             f"{icon.name}={value.state.value}"
             for icon, value in zip(expected_icons, detections, strict=True)
@@ -664,6 +678,9 @@ class SkillExecutionMixin:
                 if attempt + 1 < ACTION_OCR_WINDOW_SAMPLES:
                     self.task.sleep(ACTION_OCR_WINDOW_INTERVAL)
             count, occurrences = Counter(samples).most_common(1)[0] if samples else (None, 0)
+            if (require_fraction and count is not None and count[1] == known_limit
+                    and len(all_samples) >= 2 and set(all_samples) == {count}):
+                occurrences = len(all_samples)
             compatible = count is not None and (
                 expected_used is None or count[0] == expected_used
             ) and (expected_limit is None or count[1] == expected_limit)
@@ -770,6 +787,9 @@ class SkillExecutionMixin:
         map_role: CollectionMapRole,
         card_id: str | None = None,
     ) -> SearchCountdownSession | SkillExecutionResult:
+        return retry_unsent_step(self.task, self._start_search_once, card_id, map_role)
+
+    def _start_search_once(self, card_id, map_role):
         reused = self._reuse_recent_search(card_id, map_role)
         if reused is not None:
             return reused
@@ -875,9 +895,19 @@ class SkillExecutionMixin:
             execute = self._use_summon_and_suppress if paired else partial(self._use_action, action)
             if recovery_only:
                 execute = partial(self._use_action, action, recovery_only=True)
-            for preparation in range(3):
+            preparations_left = 2
+            supplement_left = 1
+            while True:
                 result = execute(card_id=card_id, map_role=map_role)
-                if not result.press_again or recovery_only or preparation == 2:
+                if not result.press_again:
+                    break
+                if result.review_required:
+                    if recovery_only or not supplement_left:
+                        break
+                    supplement_left -= 1
+                elif preparations_left:
+                    preparations_left -= 1
+                else:
                     break
                 self.task.sleep(PRESS_AGAIN_PAUSE_SECONDS)
             if not result.completed:
@@ -1166,7 +1196,7 @@ class SkillExecutionMixin:
         except Exception as error:
             if getattr(error, "input_not_dispatched", False):
                 self.progress.mark_action_unsent(card_id, map_role, action.name)
-            if isinstance(error, InputTargetChanged):
+            if isinstance(error, InputTargetChanged) and error.input_not_dispatched:
                 return SkillExecutionResult(
                     False, message="输入等待后重新定位技能，消费尚未发送", press_again=True,
                 )

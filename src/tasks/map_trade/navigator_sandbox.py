@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
 from src.tasks.BaseBD2Task import (
     RECENT_CARTRIDGE_SPECIAL_PAGE_SECONDS,
     CartridgeSpecialPageResult,
@@ -1049,10 +1050,14 @@ class SandboxNavigationMixin:
         self._collection_navigation_entries = set()
         self._collection_walk_edges = set()
         self._collection_page_moves = TELEPORT_MAP_SEEK_LIMIT * 3
+
+        def navigate():
+            nonlocal current_target
+            hint, current_target = current_target, None
+            return self._navigate_collection_target_once(card, target, current_target=hint)
+
         try:
-            return self._navigate_collection_target_once(
-                card, target, current_target=current_target,
-            )
+            return retry_unsent_step(self.task, navigate)
         finally:
             self._collection_navigation_entries = None
             self._collection_walk_edges = None
@@ -2264,7 +2269,7 @@ class SandboxNavigationMixin:
                     self._retreat_from_field_battle(
                         frame, end_at=monotonic() + FIELD_RETREAT_TIMEOUT, stop_walk=True,
                     )
-                except (TaskDisabledException, FinishedException):
+                except (TaskDisabledException, FinishedException, InputTargetChanged):
                     raise
                 except RuntimeError as exc:
                     return NavigationResult(False, ScreenState.UNKNOWN, f"{failure_message}；{exc}")

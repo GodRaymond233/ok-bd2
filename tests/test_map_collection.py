@@ -261,14 +261,14 @@ class CollectionRunTest(unittest.TestCase):
                     )
                 self.assertEqual({}, progress.state.action_records)
 
-    def test_input_change_restarts_from_confirmed_home_once_and_keeps_ledger(self):
-        for scenario in ("recover", "repeat", "unsafe_home"):
+    def test_input_change_restarts_only_from_confirmed_home_and_keeps_ledger(self):
+        for scenario in ("recover", "repeat", "unsafe_home", "held_at_home"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 progress = ProgressStore(Path(directory) / "progress.json")
                 progress.load()
                 progress.mark_action_preexisting_used("Q_sp1", "main_area", "吸收")
                 collector = Collector(
-                    SimpleNamespace(config={}, info_set=Mock(), log_warning=Mock()),
+                    SimpleNamespace(config={}, info_set=Mock(), log_warning=Mock(), sleep=Mock()),
                     SimpleNamespace(),
                     SimpleNamespace(
                         return_home=Mock(
@@ -282,20 +282,20 @@ class CollectionRunTest(unittest.TestCase):
                     ),
                     progress,
                 )
-                collector._run_collection = Mock(
-                    side_effect=[
-                        InputTargetChanged("held mouse"),
-                        InputTargetChanged("held again")
-                        if scenario == "repeat"
-                        else CollectionResult(True),
-                    ]
-                )
+                collector._run_collection = Mock(side_effect=(
+                    [InputTargetChanged("held mouse")] * 4 if scenario == "repeat"
+                    else [InputTargetChanged("held mouse"), CollectionResult(True)]
+                ))
+                if scenario == "held_at_home":
+                    collector.navigator.return_home.side_effect = InputTargetChanged("held")
                 result = collector.run((CARD_BY_ID["Q_sp1"],))
                 self.assertEqual(scenario == "recover", result.success)
                 self.assertEqual(
-                    1 if scenario == "unsafe_home" else 2, collector._run_collection.call_count
+                    {"unsafe_home": 1, "held_at_home": 1, "recover": 2, "repeat": 4}[scenario],
+                    collector._run_collection.call_count,
                 )
-                collector.navigator.return_home.assert_called_once()
+                self.assertEqual(3 if scenario in {"repeat", "held_at_home"} else 1,
+                                 collector.navigator.return_home.call_count)
                 progress.load()
                 self.assertTrue(progress.weekly_action_complete("Q_sp1", "main_area", "吸收"))
 
@@ -787,13 +787,13 @@ class CollectionSkillTest(unittest.TestCase):
 
     def test_partial_menu_saves_the_observed_frame_and_its_rejection(self):
         collector, clicks, _, _ = self._skill_collector({}, {})
-        frames = [np.full((16, 16, 3), i, np.uint8) for i in range(3)]
+        frames = [np.full((16, 16, 3), i, np.uint8) for i in range(6)]
         collector.vision.capture = Mock(side_effect=frames)
         collector.task.save_frame = Mock()
         collector.task.operate_click = Mock()
 
         def detect(frame, icon):
-            present = frame is frames[1] and icon is ABSORB_ICON
+            present = (frame is frames[1] or frame is frames[4]) and icon is ABSORB_ICON
             return ActionIconDetection(
                 ActionIconState.AVAILABLE if present else ActionIconState.ABSENT,
                 MatchResult(0.98 if present else 0.938, (2, 2), (4, 4)),
@@ -804,7 +804,7 @@ class CollectionSkillTest(unittest.TestCase):
         self.assertFalse(collector._open_skill_menu(
             (SEARCH_ICON, ABSORB_ICON), allow_group_one_recovery=True,
         ))
-        self.assertIs(frames[1], collector.task.save_frame.call_args.args[1])
+        self.assertIs(frames[4], collector.task.save_frame.call_args.args[1])
         self.assertIn("0.938<0.940", collector._last_skill_observations["探查"]["reason"])
         self.assertEqual("available", collector._last_skill_observations["吸收"]["state"])
         collector.task.operate_click.assert_not_called()
@@ -935,6 +935,16 @@ class CollectionSkillTest(unittest.TestCase):
                 self.assertEqual(state, record["state"])
                 self.assertEqual(case == "uncertain", record["reservation"])
                 self.assertEqual(int(case != "unsent"), progress.effective_used("压制"))
+
+    def test_confirmed_quota_combines_agreeing_fractions_from_distinct_scales(self):
+        for last, expected in (("7/75", (7, 75)), ("8/75", None), ("7175", None)):
+            collector, clicks, _ = self.capacity_hud(SUPPRESS_ACTION, (7, 75))
+            raw = iter(("7175", "7175", "7/75", "7175", "7175", last, "", "", ""))
+            collector.vision.ocr_text = lambda *a, **kw: next(raw)
+            result = collector._read_count_window(SUPPRESS_ACTION, require_fraction=True)
+            self.assertEqual(expected, result.count)
+            self.assertEqual(bool(expected), result.is_stable)
+            self.assertEqual([], clicks)
 
     def test_settlement_checks_feedback_before_accepting_a_used_icon(self):
         role = CollectionMapRole.BATTLE_AREA_2

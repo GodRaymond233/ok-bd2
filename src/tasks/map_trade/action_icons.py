@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import Enum
 
+import cv2
 import numpy as np
 
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
@@ -318,8 +319,9 @@ ACTION_ICONS = (
 class ActionIconDetector:
     """Separate icon identity from the dimmed state of limited actions."""
 
-    def __init__(self, vision: Vision) -> None:
+    def __init__(self, vision: Vision, *, recover_search_contrast=False) -> None:
         self.vision = vision
+        self.recover_search_contrast = recover_search_contrast
 
     def layout_conflicts(
         self, frame: np.ndarray, missing: tuple[ActionIconSpec, ...],
@@ -741,6 +743,26 @@ class ActionIconDetector:
                 candidate_margin,
                 relative_contrast=relative_contrast,
             )
+            if (self.recover_search_contrast and not identity_passed
+                    and icon is SEARCH_ICON and match.zncc_score >= .70
+                    and match.gradient_zncc_score >= .50 and candidate_margin >= .10):
+                # Remove the slowly varying scenery under the white search glyph.
+                # Limited skills keep their original pixel contrast for quota decisions.
+                h, w = frame.shape[:2]
+                x1, y1, x2, y2 = ACTION_SLOT_RELATIVE_ROIS["search"]
+                enhanced = self.vision._gray(frame).copy()
+                roi = enhanced[round(y1 * h):round(y2 * h), round(x1 * w):round(x2 * w)]
+                background = cv2.GaussianBlur(roi, (0, 0), max(1, h / 300))
+                roi[:] = np.clip(100 + 4 * (roi.astype(np.int16) - background), 0, 255)
+                recovered = self._evidence_match(enhanced, icon, geometry)
+                if recovered is not None:
+                    candidate, evidence, margin, _ = recovered
+                    passed, reason = self._evidence_identity_passes(candidate, icon, margin)
+                    drift = max(abs(a - b) for a, b in zip(candidate.center, match.center))
+                    if (passed and margin >= .10 and candidate.zncc_score >= .80
+                            and drift <= .005 * h):
+                        match, evidence_candidates, candidate_margin = candidate, evidence, margin
+                        identity_passed, identity_reason = True, reason
         else:
             match = self.vision.match(frame, icon.template)
             evidence_candidates = ()

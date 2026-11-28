@@ -29,6 +29,18 @@ class InputTargetChanged(RuntimeError):
     input_not_dispatched = True
 
 
+def retry_unsent_step(task, observe_and_act, *args, **kwargs):
+    """Retry only steps that reacquire their target from the current screen."""
+    for attempt in range(3):
+        try:
+            return observe_and_act(*args, **kwargs)
+        except InputTargetChanged as error:
+            if not error.input_not_dispatched or attempt == 2:
+                raise
+            task.info_set("输入恢复", f"原地重新识别（{attempt + 1}/2）")
+            task.sleep(.3)
+
+
 class BD2Interaction(PostMessageInteraction):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

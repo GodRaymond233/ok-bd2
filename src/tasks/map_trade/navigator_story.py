@@ -2499,6 +2499,10 @@ class StoryCardNavigationMixin:
         )
         self._status("卡带完成度", completion.state.value)
         completed = self._completion_satisfies_actions(completion, required_actions, card_id)
+        hint = ""
+        if all(d.state is CardActionState.UNKNOWN and not d.pending and not d.completed
+               for d in (completion.absorb, completion.suppress)):
+            hint = "，请在卡带页开启「查看战场奖励」后重试"
         recorder = getattr(self.vision, "record_rejection", None)
         if not completed and callable(recorder):
             recorder(
@@ -2522,7 +2526,7 @@ class StoryCardNavigationMixin:
                         else f"{card_id}视觉确认吸取与压制均完成"
                     )
                     if completed
-                    else f"{card_id}未同时确认吸取与压制完成"
+                    else f"{card_id}未同时确认吸取与压制完成{hint}"
                 ),
             ),
             completion,
