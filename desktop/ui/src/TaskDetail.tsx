@@ -125,7 +125,9 @@ export function TaskDetail({
   const last = history?.[0];
   const outcome = last ? runOutcome(last) : null;
   let line: ReactNode;
-  if (task.trigger) {
+  if (task.login_halted) {
+    line = <span className="st">{t("本次自动登录已停止，重启游戏或开始日常后恢复")}</span>;
+  } else if (task.trigger) {
     line = <span className={task.enabled ? "st live" : "st"}>{task.enabled ? t("已开启 · 游戏启动后自动生效") : t("已关闭")}</span>;
   } else if (task.waiting_for) {
     line = <span className="st info">{t("排队中")} · {t("等待「{task}」完成后开始", { task: coreText(task.waiting_for) })}</span>;

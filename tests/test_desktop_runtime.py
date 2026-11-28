@@ -250,6 +250,37 @@ class RuntimeControlTest(unittest.TestCase):
                             self.assertTrue(current.enabled)
                             self.assertEqual(executor.onetime_task_queue, [])
 
+    def test_stopping_login_cancels_parked_batch_and_keeps_login_enabled(self):
+        from src.tasks.trigger.AutoLoginTask import AutoLoginTask
+
+        app, executor, facade = self.make_runtime([BaseTask])
+        runtime = app.state.runtime
+        batch, = executor.onetime_tasks
+        batch.waits_for_login = True
+        batch._start_after_login = 1
+        login = AutoLoginTask(executor, facade)
+        login.config = dict(login.default_config)
+        login._enabled = True
+        login._game_window = lambda: (1, 2)
+        executor.trigger_tasks = [login]
+        executor.get_task_by_class = lambda cls: login if cls is AutoLoginTask else None
+        runtime.ok.get_task = lambda name: (login, True) if name == login.name else (batch, False)
+        executor.current_task = login
+        runtime.task_action(login.name, "stop")
+        self.assertFalse(batch._start_after_login)
+        self.assertFalse(batch.enabled)
+        self.assertTrue(login.config["_enabled"])
+        self.assertFalse(login.login_pending)
+        self.assertFalse(login.should_trigger())
+        with self.assertRaises(TaskDisabledException):
+            login.click(.5, .5)
+        with self.assertRaises(ValueError):
+            runtime.task_action(login.name, "pause")
+        executor.current_task = None
+        self.controller_start.side_effect = lambda *a, **kw: login.login_pending
+        runtime.start_task(batch.name)
+        self.assertTrue(login.login_pending)
+
     def test_desktop_toggle_uses_current_state_and_resume_guards(self):
         blocked = [None]
         app, executor, facade = self.make_runtime([BaseTask], legacy_check=lambda: blocked[0])

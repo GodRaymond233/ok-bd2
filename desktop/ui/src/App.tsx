@@ -324,20 +324,22 @@ export function App() {
   }, [toast]);
 
   const current = ui?.status.current_task ?? null;
+  const loginName = tasks.find((task) => task.class_name === "AutoLoginTask")?.name;
+  const followed = current ?? (loginName && tasks.some((task) => task.waiting_for === loginName) ? loginName : null);
   const starting = Boolean(ui?.status.starting);
 
   // The run panel follows the task that ran last; a new run brings it back after a dismissal.
   useEffect(() => {
-    if (current) {
-      setDockName(current);
+    if (followed) {
+      setDockName(followed);
       setDockDismissed(false);
       setDockRecord(null);
       setShutdownSeen(null);
     }
-  }, [current]);
+  }, [followed]);
 
   const dockTask = dockName ? tasks.find((task) => task.name === dockName) : undefined;
-  const dockSeal = dockTask ? sealOf(dockTask, current) : null;
+  const dockSeal = dockTask ? sealOf(dockTask, current, tasks.some((t) => t.waiting_for === dockName)) : null;
   const dockActive = dockSeal !== null && isActive(dockSeal);
 
   // Task info changes do not emit lifecycle events, including batch child transitions.

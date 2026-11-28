@@ -109,7 +109,10 @@ export function DailyPage({
   };
 
   let actions;
-  if (run && active) {
+  if (batch.waiting_for) {
+    actions = <button type="button" className="btn stop"
+      onClick={() => void core.act(() => core.taskAction(batch.name, "stop"))}>{t("取消排队")}</button>;
+  } else if (run && active) {
     const stopping = run.seal === "stopping";
     actions = (
       <>

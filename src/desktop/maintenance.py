@@ -105,7 +105,9 @@ def install_maintenance(app, runtime, version, request):
             if not stop_tasks and (
                 runtime.executor.current_task is not None
                 or any(
-                    task.running or (task in runtime.executor.onetime_tasks and task.enabled)
+                    task.running or (task in runtime.executor.onetime_tasks and (
+                        task.enabled or getattr(task, "_start_after_login", False)
+                    ))
                     for task in runtime.executor.get_all_tasks()
                 )
             ):
@@ -120,10 +122,8 @@ def install_maintenance(app, runtime, version, request):
                     # Stop this invocation without persisting an automatic-login preference change.
                     trigger_enabled = trigger._enabled
                     trigger._enabled = False
-                else:
-                    runtime.stop_task()
                 for task in runtime.executor.onetime_tasks:
-                    if task.enabled:
+                    if task.enabled or task.running or getattr(task, "_start_after_login", False):
                         runtime.task_action(task.name, "stop")
         try:
             deadline = time.monotonic() + 20

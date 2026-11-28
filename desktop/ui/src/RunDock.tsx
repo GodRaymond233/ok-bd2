@@ -88,7 +88,7 @@ export function RunDock({
             {t("启动游戏")}
           </span>
           {core.starterTask && <span className="nm">{coreText(core.starterTask)}</span>}
-          <span className="sub">{wait ? starterText(wait) : t("正在启动 Starter…")}</span>
+          <span className="sub">{wait ? starterText(wait) : t("正在连接游戏…")}</span>
           <span className="grow" />
           <button type="button" className="btn sm" onClick={() => core.navigate("device")}>
             {t("详情")}
@@ -148,6 +148,7 @@ export function RunDock({
   }
 
   const { task, seal } = run;
+  const waiting = task.trigger && core.tasks.find((candidate) => candidate.waiting_for === task.name);
   const active = isActive(seal);
   const batchRun = core.batchRun && core.batchRun.batch.name === task.name ? core.batchRun : null;
   const items = core.today?.items.filter((item) => item.enabled) ?? [];
@@ -171,7 +172,7 @@ export function RunDock({
 
   const controls = active ? (
     <>
-      <button
+      {!task.trigger && <button
         type="button"
         className="btn sm"
         disabled={seal === "stopping"}
@@ -179,16 +180,17 @@ export function RunDock({
       >
         <Icon name={seal === "pause" ? "play" : "pause"} />
         {seal === "pause" ? t("继续") : t("暂停")}
-      </button>
-      <button
+      </button>}
+      {(!task.trigger || task.class_name === "AutoLoginTask") && <button
         type="button"
         className="btn sm stop"
+        title={task.trigger ? t("停止本次自动登录，并取消等待登录的任务") : undefined}
         disabled={seal === "stopping"}
         onClick={() => void core.act(() => core.taskAction(task.name, "stop"))}
       >
         <Icon name="stop" />
         {t("停止")}
-      </button>
+      </button>}
     </>
   ) : (
     <>
@@ -214,6 +216,7 @@ export function RunDock({
           {t(SEAL_TEXT[seal])}
         </span>
         <span className="nm">{coreText(task.name)}</span>
+        {waiting && <span className="sub">{t("「{task}」等待登录", { task: coreText(waiting.name) })}</span>}
         {current && (
           <span className="sub">
             <Icon name="chev-r" />

@@ -14,7 +14,9 @@ export const SEAL_TEXT: Record<Seal, string> = {
   abort: "已中止",
 };
 
-export function sealOf(task: TaskPayload, currentTask: string | null): Seal {
+export function sealOf(task: TaskPayload, currentTask: string | null, waiting = false): Seal {
+  if (task.login_halted) return currentTask === task.name ? "stopping" : "abort";
+  if (task.trigger && waiting) return "run";
   if (task.trigger && currentTask === task.name) return "run";
   if (!task.trigger && task.enabled) {
     return task.paused ? "pause" : "run";

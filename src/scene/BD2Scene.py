@@ -47,7 +47,7 @@ class BD2Scene(BaseScene):
             return
         if not pending and now < self._next_home_sample:
             return
-        from src.tasks.trigger.AutoLoginTask import AutoLoginTask
+        from src.tasks.trigger.AutoLoginTask import AutoLoginTask, touch_prompt_point
 
         login = next((t for t in executor.trigger_tasks if isinstance(t, AutoLoginTask)), None)
         if login is None or executor.exit_event.is_set():
@@ -60,12 +60,13 @@ class BD2Scene(BaseScene):
             future, sampled_context, started = pending
             self._pending_home_sample = None
             if context == sampled_context and now - started < 5.0:
-                confirmed, sampled_frame, details = future.result()
+                confirmed, sampled_frame, details, title = future.result()
                 self.record_home(confirmed, started)
                 for key, value in details.items():
                     login.info_set(key, value)
-                if confirmed is False and current is None and login.enabled and login._finished:
-                    login.check_login_screen(sampled_frame)
+                if (confirmed is False and current is None and login.enabled and login._finished
+                        and login.halted_window is None):
+                    login.check_login_screen(sampled_frame, prompt_visible=title)
                 return
         if now < self._next_home_sample or capture is None or "default" not in executor._ocr_lib:
             return
@@ -79,6 +80,7 @@ class BD2Scene(BaseScene):
         def sample(image):
             details = {}
             confirmed = None
+            title = False
             try:
                 if image is None and executor.can_capture():
                     image = capture.get_frame(busy_wait=0)
@@ -98,10 +100,18 @@ class BD2Scene(BaseScene):
                     )[0]
                     if any(key.endswith("OCR错误") for key in details):
                         confirmed = None
+                    if confirmed is False and current is None and login.enabled and login._finished:
+                        height, width = image.shape[:2]
+                        strip = image[int(.45 * height):, int(.1 * width):int(.94 * width)]
+                        words = read_boxes(frame=strip, threshold=.2, target_height=360)
+                        if any("touch" in b.name.lower().replace("0", "o") for b in words):
+                            boxes = read_boxes(frame=image, threshold=.2, target_height=720)
+                            title = (not login._prompt_obscured(" ".join(b.name for b in boxes))
+                                     and touch_prompt_point(image, boxes) is not None)
             except Exception as error:
                 logger.debug(f"首页监测失败: {error}")
             finally:
-                future.set_result((confirmed, image, details))
+                future.set_result((confirmed, image, details, title))
 
         Thread(target=sample, args=(frame.copy() if frame is not None else None,),
                name="BD2HomeObserver", daemon=True).start()

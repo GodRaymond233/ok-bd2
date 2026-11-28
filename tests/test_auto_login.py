@@ -59,7 +59,41 @@ class AutoLoginTest(unittest.TestCase):
                 self.assertEqual(state, task._state)
                 self.assertEqual(clicks, task.operate_click.call_args_list)
 
+    def test_alternate_cover_requires_stable_prompt_and_rechecks_a_missed_click_once(self):
+        task = self._task()
+        frame = task.capture_frame()
+        prompt = [SimpleNamespace(name=name, x=x, y=73, width=w, height=4)
+                  for name, x, w in (("T0UCH", 112, 15), ("TO START", 130, 22))]
+        task.ocr = Mock(return_value=prompt)
+        task.run()
+        task.operate_click.assert_not_called()
+        task.run()
+        self.assertEqual(1, task.operate_click.call_count)
+        task._login_clicked_at -= 10
+        task.run()
+        task.run()
+        self.assertEqual(2, task.operate_click.call_count)
+        task._login_clicked_at -= 10
+        task.run()
+        self.assertEqual(2, task.operate_click.call_count)
+        task._reset_login_state()
+        task.ocr.return_value = [*prompt, SimpleNamespace(name="取消")]
+        for _ in range(2):
+            task._wait_browndustx_then_login(frame)
+        self.assertEqual(2, task.operate_click.call_count)
+
     def test_idle_home_observer_releases_input_for_daily_dispatch(self):
+        from src.tasks.trigger.AutoLoginTask import touch_prompt_point
+
+        for height in (720, 1080, 1440, 2160):
+            width = round(height * 16 / 9)
+            frame = np.zeros((height, width, 3), np.uint8)
+            box = SimpleNamespace(name="TOUCH TO START", x=width * .4, y=height * .7,
+                                  width=width * .2, height=height * .04)
+            x, y = touch_prompt_point(frame, [box])
+            self.assertAlmostEqual(.5, x)
+            self.assertAlmostEqual(.72, y)
+
         scene = BD2Scene()
         login = self._task()
         login._enabled = True

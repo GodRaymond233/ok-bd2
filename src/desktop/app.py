@@ -161,6 +161,7 @@ def task_payload(task):
             "running": bool(task.running),
             "paused": bool(task.paused),
             "trigger": task in task.executor.trigger_tasks,
+            "login_halted": isinstance(task, AutoLoginTask) and task.halted_window is not None,
             "description": str(task.description or ""),
             "visible": bool(task.visible),
             "group_name": task.group_name,
@@ -264,7 +265,22 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
                 return False
             if controller.starting:
                 return False
-            return original_start(task, exit_after=exit_after)
+            login = (runtime.executor.get_task_by_class(AutoLoginTask)
+                     if getattr(task, "waits_for_login", False) else None)
+            halted = login.halted_window if isinstance(login, AutoLoginTask) else None
+            if halted is not None:
+                if login.running:
+                    raise ValueError("自动登录正在停止，请稍后重试")
+                login.resume_session()
+            try:
+                started = original_start(task, exit_after=exit_after)
+            except Exception:
+                if halted is not None:
+                    login.halted_window = halted
+                raise
+            if started is False and halted is not None:
+                login.halted_window = halted
+            return started
 
     controller.start = start_controller
     runtime.prevent_report_resume = lambda: None
@@ -277,13 +293,20 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
 
     def stop_task():
         with config_lock:
-            if task := runtime.executor.current_task:
+            task = runtime.executor.current_task
+            if task is None and any(getattr(item, "_start_after_login", False)
+                                    for item in runtime.executor.onetime_tasks):
+                task = runtime.executor.get_task_by_class(AutoLoginTask)
+            if isinstance(task, AutoLoginTask):
+                stop_login(task)
+            elif task is not None:
                 stop(task)
             return runtime.status()
 
     def stop(task):
         runtime.prevent_report_resume()
-        task._bd2_stopped_run = (id(task), getattr(task, "start_time", 0))
+        if task.running:
+            task._bd2_stopped_run = (id(task), getattr(task, "start_time", 0))
         if getattr(task, "waits_for_login", False):
             with task.lock:
                 task._start_after_login = False
@@ -296,6 +319,17 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
             # unpause would also start the executor and undo a global pause.
             task._paused = False
             communicate.task.emit(task)
+
+    def stop_login(login):
+        runtime.prevent_report_resume()
+        for pending in runtime.executor.onetime_tasks:
+            if getattr(pending, "waits_for_login", False) and not pending.running:
+                cancelled = controller.cancel_task(pending) if controller.starting else False
+                if cancelled or pending.enabled or getattr(pending, "_start_after_login", False):
+                    stop(pending)
+        if login.login_pending or login.running:
+            login.halt_session()
+        communicate.task.emit(login)
 
     def resume():
         with config_lock:
@@ -452,6 +486,8 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
                 task.pause()
             elif operation == "resume" and not trigger and task.enabled and task.paused:
                 task.unpause()
+            elif operation == "stop" and isinstance(task, AutoLoginTask):
+                stop_login(task)
             elif operation == "stop" and not trigger:
                 stop(task)
             else:

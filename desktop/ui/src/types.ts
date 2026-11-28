@@ -48,6 +48,7 @@ export interface TaskPayload {
   visible: boolean;
   group_name: string | null;
   waits_for_login?: boolean;
+  login_halted?: boolean;
   waiting_for: string | null;
   start_time: number;
   info: Record<string, unknown>;
@@ -200,7 +201,7 @@ export interface TodayItem {
 }
 
 export interface SkipReason {
-  reason: "off" | "stopped" | "done" | "not_due" | "settlement";
+  reason: "off" | "stopped" | "done" | "not_due" | "settlement" | "cocktail";
   minutes: number | null;
 }
 

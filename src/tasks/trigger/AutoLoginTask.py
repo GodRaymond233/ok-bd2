@@ -23,6 +23,32 @@ DOWNLOAD_PROGRESS_PATTERN = re.compile(
 )
 
 
+def touch_prompt_point(frame, boxes):
+    """Locate the title prompt, including words split across adjacent OCR boxes."""
+    height, width = frame.shape[:2]
+    words = []
+    for box in boxes:
+        word = normalize_ocr_text(box.name, alnum_only=True).replace("0", "o").replace("5", "s")
+        if word not in {"touch", "to", "start", "touchto", "tostart", "touchtostart"}:
+            continue
+        x, y = box.x + box.width / 2, box.y + box.height / 2
+        if (.15 <= x / width <= .88 and .5 <= y / height <= .95
+                and .012 <= box.height / height <= .09):
+            words.append((box.x, box.y, box.width, box.height, word))
+    words.sort()
+    for index, (left, top, w, h, word) in enumerate(words):
+        right, bottom = left + w, top + h
+        for x, y, w2, h2, suffix in words[index + 1:]:
+            if word == "touchtostart":
+                break
+            if abs(y + h2 / 2 - top - h / 2) > .6 * max(h, h2) or x - right > .04 * width:
+                continue
+            right, bottom, word = x + w2, max(bottom, y + h2), word + suffix
+        if word == "touchtostart":
+            return (left + right) / (2 * width), (top + bottom) / (2 * height)
+    return None
+
+
 class AutoLoginTask(BaseBD2Task):
     status_keys = [
         "阶段",
@@ -116,6 +142,9 @@ class AutoLoginTask(BaseBD2Task):
         self._esc_hold_until = 0.0
         self._esc_home_user_notified_at = 0.0
         self._session_window = None
+        self.halted_window = None
+        self._touch_candidate = None
+        self._login_retry_used = False
         self._missing_template_names: set[str] = set()
         self._match_error_names: set[str] = set()
         self._match_pause_until = 0.0
@@ -128,6 +157,7 @@ class AutoLoginTask(BaseBD2Task):
         self._set_action("自动登录已启用，等待启动游戏后的画面识别。")
 
     def enable(self):
+        self.resume_session()
         was_enabled = self._enabled
         super().enable()
         self.config["_enabled"] = True
@@ -135,6 +165,7 @@ class AutoLoginTask(BaseBD2Task):
             self._reset_login_state("自动登录已重新启用，等待启动游戏后的画面识别。")
 
     def disable(self):
+        self.resume_session()
         super().disable()
         self.config["_enabled"] = False
         # 用户停用自动登录后不再有人放行挂起的批次，立即放行让其自行确认主页。
@@ -143,6 +174,11 @@ class AutoLoginTask(BaseBD2Task):
     def should_trigger(self):
         if not super().should_trigger():
             return False
+        if self.halted_window is not None:
+            window = self._game_window()
+            if not all(window) or window == self.halted_window:
+                return False
+            self.resume_session()
         if self._finished and self._session_window != self._game_window():
             self._reset_login_state("游戏窗口已更换，重新确认登录。")
         return not self._finished and monotonic() >= self._login_retry_not_before
@@ -155,20 +191,42 @@ class AutoLoginTask(BaseBD2Task):
         window = getattr(getattr(self.executor, "device_manager", None), "hwnd_window", None)
         return getattr(window, "pid", None), getattr(window, "hwnd", None)
 
-    def check_login_screen(self, frame):
-        if self._passes(self._match(frame, TOUCH_TO_START_TEMPLATE), TOUCH_TO_START_TEMPLATE):
+    def check_login_screen(self, frame, *, prompt_visible=False):
+        if prompt_visible or self._passes(
+            self._match(frame, TOUCH_TO_START_TEMPLATE), TOUCH_TO_START_TEMPLATE,
+        ):
             self._reset_login_state("已回到开始游戏画面，重新登录。")
 
     @property
     def login_pending(self):
-        return self._enabled and (not self._finished or self._session_window != self._game_window())
+        return self._enabled and self.halted_window is None and (
+            not self._finished or self._session_window != self._game_window()
+        )
+
+    def halt_session(self):
+        self.halted_window = self._game_window()
+        self._set_stage("本次自动登录已停止")
+
+    def resume_session(self):
+        if self.halted_window is not None:
+            self._reset_login_state()
+            self._login_retry_not_before = 0.0
+            self.halted_window = None
+
+    def click(self, *args, **kwargs):
+        # operate_click may wait for the user's mouse before dispatch.
+        if self.halted_window is not None:
+            raise TaskDisabledException()
+        return super().click(*args, **kwargs)
 
     def run(self):
-        if self._finished or monotonic() < self._login_retry_not_before:
+        if (self.halted_window is not None or self._finished
+                or monotonic() < self._login_retry_not_before):
             return False
         try:
             frame = self.capture_frame()
         except RuntimeError:
+            self._touch_candidate = None
             self._home_bright_since = None
             self._set_stage("等待游戏启动")
             return False
@@ -182,6 +240,7 @@ class AutoLoginTask(BaseBD2Task):
         self.info_set("主页亮度 p95", round(brightness))
         self.info_set("主页抽抽乐 OCR", gacha or "-")
         if confirmed:
+            self._touch_candidate = None
             self._home_modal_panel_bbox = None
             if self._home_bright_since is None:
                 self._home_bright_since = now
@@ -199,16 +258,25 @@ class AutoLoginTask(BaseBD2Task):
             self._handle_login_wait_timeout(now)
             return False
         if self.dismiss_home_announcement(frame, signals, "自动登录"):
+            self._touch_candidate = None
             if self._login_clicked_at is None:
                 self._login_clicked_at = now
             self._state = "clearing"
             self._set_stage("清理弹窗")
             return False
+        if (self._state == "waiting_loading" and self._login_clicked_at is not None
+                and (self._login_retry_used or now - self._login_clicked_at > 25)):
+            self._state = "waiting"
         if self._state in PRELOGIN_STATES:
             return self._wait_browndustx_then_login(frame)
 
         if self._passes(self._match(frame, LOADING_TEMPLATE), LOADING_TEMPLATE):
+            self._touch_candidate = None
             self._set_stage("登录加载中")
+        elif (self._state == "waiting_loading" and not self._login_retry_used
+              and self._login_clicked_at is not None and 6 <= now - self._login_clicked_at <= 25
+              and self._retry_title_prompt(frame)):
+            return False
         elif not self._escape_news_page(frame) and not self._news_page_back_exhausted:
             if not self._maybe_return_home(frame):
                 self._set_stage("等待主页")
@@ -216,7 +284,7 @@ class AutoLoginTask(BaseBD2Task):
 
     def after_trigger(self):
         """Publish the successful handoff after the executor has released the input slot."""
-        if not self._finished:
+        if not self._finished or self.halted_window is not None:
             return
         release_after_login(self.executor)
         communicate.task.emit(self)
@@ -224,6 +292,7 @@ class AutoLoginTask(BaseBD2Task):
         login_ready.emit()
 
     def _wait_browndustx_then_login(self, frame) -> bool:
+        previous, self._touch_candidate = self._touch_candidate, None
         boxes, login_text = self._login_page_ocr(frame)
         download_button = self._find_update_download_button(boxes)
         if download_button is not None:
@@ -270,13 +339,22 @@ class AutoLoginTask(BaseBD2Task):
         self.info_set("TOUCH TO START", f"{touch_to_start.score:.3f}")
         self.info_set("加载页面", "-")
         self.info_set("小屋按钮", "-")
-        if self._passes(touch_to_start, TOUCH_TO_START_TEMPLATE):
+        panel = self._is_browndustx_present(browndustx)
+        blocked = self._prompt_obscured(login_text)
+        template = self._passes(touch_to_start, TOUCH_TO_START_TEMPLATE)
+        point = None if blocked or panel or template else touch_prompt_point(frame, boxes)
+        self._touch_candidate = point
+        if point and (not previous or any(abs(a - b) > .03 for a, b in zip(previous, point))):
+            self._set_stage("复核登录提示")
+            return False
+        if not blocked and (template or point):
             self.info_set("更新下载", "-")
             self.info_set("下载进度", "-")
-            self._click_login_after_touch(touch_to_start)
+            self._click_login_after_touch(touch_to_start, point)
+            self._touch_candidate = None
             return False
 
-        if self._is_browndustx_present(browndustx):
+        if panel:
             self._state = "browndustx"
             self.info_set("BrownDustX OCR", login_text or "-")
             self._set_stage("BrownDustX 加载")
@@ -315,6 +393,25 @@ class AutoLoginTask(BaseBD2Task):
         self._sleep_after_recognition()
         self._click_match_center(confirm, after_sleep=1.0)
         self._last_confirm_click_at = now
+
+    @staticmethod
+    def _prompt_obscured(text):
+        return any(word in text.lower() for word in (
+            "确认", "取消", "重试", "维护中", "下载容量", "网络错误", "confirm", "sign in",
+        ))
+
+    def _retry_title_prompt(self, frame):
+        boxes, text = self._login_page_ocr(frame)
+        point = None if self._prompt_obscured(text) else touch_prompt_point(frame, boxes)
+        previous, self._touch_candidate = self._touch_candidate, point
+        if point is None or self._is_browndustx_present(self._match(frame, BROWNDUSTX_TEMPLATE)):
+            self._touch_candidate = None
+            return False
+        if previous and all(abs(a - b) <= .03 for a, b in zip(previous, point)):
+            self._login_retry_used = True
+            self._click_login_after_touch(self._match(frame, TOUCH_TO_START_TEMPLATE), point)
+            self._touch_candidate = None
+        return True
 
     def _handle_browndustx_confirm_ocr(self, confirm_box) -> None:
         self._state = "waiting_update"
@@ -459,14 +556,14 @@ class AutoLoginTask(BaseBD2Task):
         self.operate_click(x, y, after_sleep=after_sleep)
         return True
 
-    def _click_login_after_touch(self, touch_to_start: MatchResult) -> None:
+    def _click_login_after_touch(self, touch_to_start: MatchResult, point=None) -> None:
         self._set_stage("点击登录")
         self._set_action("检测到 TOUCH TO START，点击登录按钮。")
-        self.log_info(f"自动登录：检测到 TOUCH TO START，score={touch_to_start.score:.3f}")
+        self.log_info(f"自动登录：TOUCH TO START 模板={touch_to_start.score:.3f}，OCR={point}")
         self._sleep_after_recognition()
         self.operate_click(
-            self._percent_config("登录按钮点击 X 百分比"),
-            self._percent_config("登录按钮点击 Y 百分比"),
+            *(point or (self._percent_config("登录按钮点击 X 百分比"),
+                        self._percent_config("登录按钮点击 Y 百分比"))),
             after_sleep=2.0,
         )
         self._state = "waiting_loading"
@@ -620,8 +717,6 @@ class AutoLoginTask(BaseBD2Task):
         if attempts == 0 and now - wait_since < grace_seconds:
             return False
 
-        self._state = "waiting"
-
         if attempts >= max_attempts:
             if now - getattr(self, "_esc_home_user_notified_at", 0.0) >= 60.0:
                 self._esc_home_user_notified_at = now
@@ -681,6 +776,8 @@ class AutoLoginTask(BaseBD2Task):
         return True
 
     def _reset_login_state(self, action: str = "重新进入自动登录识别。"):
+        self._touch_candidate = None
+        self._login_retry_used = False
         if scene := getattr(self.executor, "scene", None):
             scene.set_logged_in(False)
             scene.record_home(None)
