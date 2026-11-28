@@ -479,7 +479,14 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.operate_click(*gear_point, name="查看筛选后的装备", after_sleep=0.5)
             detail = self._wait_equipment(lambda screen: screen.detail_refine is not None)
             if detail is None:
-                return False
+                detail = self._wait_equipment(lambda screen: screen.detail_close, timeout=1.0)
+                if detail is None:
+                    return False
+            if not detail.detail_refine:
+                filtered = self._close_equipment_detail(detail)
+                if filtered is None or not filtered.equipment_grid_visible:
+                    return False
+                continue
             self.operate_click(*detail.detail_refine, name="打开精炼装备分数", after_sleep=0.6)
             try:
                 refine = self._wait_equipment(

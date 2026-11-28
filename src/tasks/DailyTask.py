@@ -662,14 +662,23 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                     handled.add(action)
                 self.sleep(0.25)
                 continue
+            if any(self._find_ocr_box(boxes, text) for text in BUSINESS_COLLECT_KEYWORDS[:3]):
+                self.sleep(.25)
+                continue
             restaurant = self._find_ocr_box(boxes, "格鲁菲餐厅") is not None
+            if not restaurant:
+                titles = vision.ocr_boxes(
+                    frame, "餐厅标题复核", relative_roi=(0, 0, 0.25, 0.12),
+                    target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1,
+                )
+                restaurant = self._find_ocr_box(titles, "格鲁菲餐厅") is not None
             if not arrived:
                 if not restaurant:
                     self.sleep(0.25)
                     continue
                 arrived = True
                 self.info_set("常客圣石餐厅确认 关键字", "1/1")
-                deadline = monotonic() + 12.0
+                deadline = monotonic() + 20.0
             rewards = [
                 reward.group() for box in boxes
                 if (reward := re.search(r"[火水风光暗]圣石[×xX*]\d+", normalize_ocr_text(box.name)))

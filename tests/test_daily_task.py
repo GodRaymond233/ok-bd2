@@ -385,12 +385,16 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                         if len(clicks) == 2:
                             return [box("火圣石×10")]
                         if name == "常客圣石":
-                            return [box("格鲁菲餐厅"), box("常客笔记")]
+                            return [box("菲餐厅"), box("常客笔记")]
+                        if name == "餐厅标题复核":
+                            return [box("格鲁菲餐厅")]
                         self.assertEqual("常客按钮复核", name)
                         self.assertEqual(0, kwargs["target_height"])
                         left, top, crop_width, crop_height = roi
                         self.assertEqual((crop_height * 2, crop_width * 2, 3), frame.shape)
                         crops.append(frame.shape)
+                        if clock[0] < 13:
+                            return []
                         guest = box(
                             "常客", (width * 0.15 - left) * 2 - 20, (height * 0.3 - top) * 2 - 10
                         )
