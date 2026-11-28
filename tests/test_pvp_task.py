@@ -76,9 +76,9 @@ def auto_battle_harness(**config):
     task._click_template_until = Mock(return_value=True)
     task._wait_for_ocr_patterns = Mock(return_value=(True, "自动战斗 鲜血鸡尾酒"))
     task._click_screen_reference = Mock()
-    task._click_ocr_pattern_center = Mock(return_value=True)
+    task._click_ocr_pattern_center = Mock(side_effect=lambda patterns, *a, **kw: "自动" in patterns)
     task.capture_frame = Mock()
-    task._ocr_text = Mock(return_value="40/40")
+    task._ocr_text = Mock(return_value="自动战斗 鲜血鸡尾酒 40/40")
     task._bd2_ocr_boxes = Mock(return_value=boxes("40/40"))
     task._ensure_free_ap_enabled = Mock(return_value=True)
     task._ensure_free_ap_disabled = Mock(return_value=True)
@@ -556,8 +556,10 @@ class PVPTaskTest(unittest.TestCase):
                     after_sleep=1.0,
                 )
                 self.assertEqual(
-                    [fallback] * (menu_attempt - 1), task._click_ocr_pattern_center.call_args_list
+                    [fallback] * (menu_attempt - 1),
+                    task._click_ocr_pattern_center.call_args_list[:-1],
                 )
+                self.assertEqual(task._click_ocr_pattern_center.call_args.args[1], "PVP 战斗开始")
                 waits = task._wait_for_ocr_patterns.call_args_list[1:]
                 self.assertEqual(
                     [PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS] * menu_attempt,
@@ -605,6 +607,21 @@ class PVPTaskTest(unittest.TestCase):
                 )
                 task._wait_battle_start_or_ap_shortage.assert_not_called()
 
+    def test_start_retry_requires_matching_free_balance_and_verified_menu(self):
+        for state, balances, paid, clicks in (
+            ("formation", [40, 40], False, 2), ("popup_stuck", [40, 40], False, 2),
+            ("popup_stuck", [40, 39], False, 1), ("formation", [40, None], False, 1),
+            ("failed", [40], False, 1), ("popup_stuck", [], True, 1),
+        ):
+            with self.subTest(state=state, balances=balances, paid=paid):
+                task = auto_battle_harness(**{"允许使用非免费鸡尾酒": paid})
+                task._open_battle_menu = Mock(return_value=True)
+                task._confirm_free_ap_balance = Mock(side_effect=balances)
+                task._wait_battle_start_or_ap_shortage.side_effect = [state, state]
+                self.assertEqual(("failed", 40), task._submit_auto_battle(40))
+                self.assertEqual(clicks, task._wait_battle_start_or_ap_shortage.call_count)
+                self.assertEqual(1 + int(state == "formation"), task._open_battle_menu.call_count)
+
     def test_auto_battle_uses_only_confirmed_free_balance_unless_paid_is_enabled(self):
         for paid, readings, switch_ok, state, multiplier, enable, skip in (
             (
@@ -634,7 +651,9 @@ class PVPTaskTest(unittest.TestCase):
                 task._bd2_ocr_boxes.side_effect = [boxes(text) for text in readings]
                 task._ensure_free_ap_enabled.return_value = switch_ok
                 self.assertEqual((state, multiplier), task._start_auto_battle(40))
-                self.assertEqual(len(readings), task.capture_frame.call_count)
+                self.assertEqual(
+                    len(readings) + int(state == "started"), task.capture_frame.call_count,
+                )
                 self.assertEqual(enable, task._ensure_free_ap_enabled.call_count)
                 self.assertEqual(int(paid), task._ensure_free_ap_disabled.call_count)
                 starts = [call(multiplier)] if state == "started" else []
@@ -767,6 +786,7 @@ class PVPTaskTest(unittest.TestCase):
                 del task._wait_battle_start_or_ap_shortage
                 task._ocr_text.side_effect = lambda _, name, **kw: {
                     "PVP AP不足": "鲜血鸡尾酒不足",
+                    "PVP 提交前菜单": "自动战斗 鲜血鸡尾酒",
                     "PVP 战斗中": "",
                     "PVP 免费鸡尾酒余额": "40/40",
                 }[name]

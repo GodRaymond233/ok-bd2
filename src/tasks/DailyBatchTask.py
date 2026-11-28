@@ -169,7 +169,7 @@ class DailyBatchTask(BaseTask):
 
         ``reason`` is ``off`` (not taking part), ``stopped`` (an earlier child failed and
         could not return home), ``done`` (completed this cycle), ``settlement`` (the weekly
-        PVP closure) or ``not_due`` (failure back-off; ``minutes`` until it may run). Kept in
+        PVP closure), ``cocktail`` (battle skipped) or ``not_due`` (failure back-off). Kept in
         memory until the next run.
         """
         # dict() copies in one step, so the executor thread adding a reason mid-copy
@@ -248,7 +248,7 @@ class DailyBatchTask(BaseTask):
         # 运行前就已完成而跳过的子任务：关机判定不能依赖运行结束后的
         # is_completed_today 重算，否则运行跨过北京时间 04:00 日界后
         # 这些记录不再算「今日」，会漏关机。
-        pre_completed: list[str] = []
+        settled_for_run: list[str] = []
         failed: list[str] = []
         skipped: list[str] = []
         stop_remaining = False
@@ -297,7 +297,7 @@ class DailyBatchTask(BaseTask):
                 str(task.name), scope=configuration_scope(task),
             ):
                 skipped.append(child.config_key)
-                pre_completed.append(child.config_key)
+                settled_for_run.append(child.config_key)
                 self._skip_reasons[child.config_key] = {"reason": "done", "minutes": None}
                 publish_outcome()
                 self.log_info(f"一键完成日常：{child.config_key} 今日已完成，跳过。")
@@ -335,14 +335,18 @@ class DailyBatchTask(BaseTask):
                 with suppress_task_completion_notifications(task):
                     child_result = bool(task.run())
                     child_finished = time.time()
-                    if task_info_snapshot(task).get("PVP 结算休战"):
+                    info = task_info_snapshot(task)
+                    cocktail_skip = info.get("PVP 跳过原因")
+                    if info.get("PVP 结算休战") or cocktail_skip:
                         child_result = None
                         skipped.append(child.config_key)
                         self._skip_reasons[child.config_key] = {
-                            "reason": "settlement", "minutes": None,
+                            "reason": "cocktail" if cocktail_skip else "settlement",
+                            "minutes": None,
                         }
                         publish_outcome()
-                        self.log_info(f"一键完成日常：{child.config_key} 赛季结算，本次跳过。")
+                        reason = cocktail_skip or "赛季结算"
+                        self.log_info(f"一键完成日常：{child.config_key} {reason}，本次跳过。")
                     elif child_result:
                         completed.append(child.config_key)
                         publish_outcome()
@@ -352,6 +356,8 @@ class DailyBatchTask(BaseTask):
                         publish_outcome()
                         self.log_warning(f"一键完成日常：{child.config_key} 失败。")
                 at_home = self._finish_child_at_home(task)
+                if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
+                    settled_for_run.append(child.config_key)
                 stop_remaining = child_result is False and not at_home
             except (TaskDisabledException, FinishedException):
                 raise
@@ -394,8 +400,8 @@ class DailyBatchTask(BaseTask):
             self,
             f"一键完成日常完成：已执行 {len(completed)} 项，跳过 {len(skipped)} 项。",
         )
-        self._maybe_shutdown_after_daily(completed, pre_completed)
-        self._maybe_close_game_after_daily(completed, pre_completed)
+        self._maybe_shutdown_after_daily(completed, settled_for_run)
+        self._maybe_close_game_after_daily(completed, settled_for_run)
         return True
 
     @staticmethod

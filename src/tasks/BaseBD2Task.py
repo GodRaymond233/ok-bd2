@@ -1766,6 +1766,13 @@ class BaseBD2Task(BaseTask):
             )
         if (
             allow_season_reward
+            and GOLDEN_ARENA_REWARD_TITLE in normalized
+            and GOLDEN_ARENA_REWARD_DISMISS_TEXT in normalized
+        ):
+            target = cls._find_ocr_box(boxes, GOLDEN_ARENA_REWARD_DISMISS_TEXT)
+            return text, GOLDEN_ARENA_REWARD_TITLE, target
+        if (
+            allow_season_reward
             and "赛季奖励" in normalized
             and "点击画面即可返回" in normalized
         ):
