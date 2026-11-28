@@ -9,7 +9,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.diagnostics.runtime import task_error
 from src.icons import TaskIcon as FluentIcon
-from src.tasks.BaseBD2Task import BaseBD2Task
+from src.tasks.BaseBD2Task import BaseBD2Task, HomeModalStuck
 from src.tasks.login_gate import login_ready, release_after_login
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.utils import task_vision
@@ -220,6 +220,15 @@ class AutoLoginTask(BaseBD2Task):
         return super().click(*args, **kwargs)
 
     def run(self):
+        try:
+            return self._run_login()
+        except HomeModalStuck as error:
+            self._login_retry_not_before = monotonic() + 60
+            self._set_stage("等待手动关闭主页弹窗")
+            self.log_warning(str(error), notify=True)
+            return False
+
+    def _run_login(self):
         if (self.halted_window is not None or self._finished
                 or monotonic() < self._login_retry_not_before):
             return False
@@ -241,7 +250,6 @@ class AutoLoginTask(BaseBD2Task):
         self.info_set("主页抽抽乐 OCR", gacha or "-")
         if confirmed:
             self._touch_candidate = None
-            self._home_modal_panel_bbox = None
             if self._home_bright_since is None:
                 self._home_bright_since = now
             self._set_stage("主页确认中")
@@ -794,7 +802,7 @@ class AutoLoginTask(BaseBD2Task):
         self._news_page_back_attempts = 0
         self._news_page_back_exhausted = False
         self._session_window = None
-        self._home_modal_panel_bbox = None
+        self._reset_home_modal_attempts()
         self._news_page_loop_detected = False
         self._news_page_back_history = []
         self._set_stage("等待登录页")
