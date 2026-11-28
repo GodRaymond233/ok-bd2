@@ -11,7 +11,15 @@ from src import GAME_EXE, HWND_CLASS
 from src.compat.app_shortcuts import disable_framework_shortcuts
 from src.compat.executor_cleanup import enable_executor_cleanup
 from src.compat.starter_guard import enable_starter_launch_guard
-from src.compat.starter_launch import enable_starter_launch_uri
+from src.compat.starter_launch import (
+    ATTACH,
+    CUSTOM,
+    LAUNCH_MODE,
+    LAUNCH_TARGET,
+    STARTER,
+    custom_launch_target,
+    enable_starter_launch_uri,
+)
 from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_wgc
 from src.game_path import calculate_pc_exe_path
 from src.interaction.BD2Interaction import BD2Interaction
@@ -43,6 +51,11 @@ DX11_OPTION = "Launch with DX11"
 
 
 def validate_basic_option(key, value):
+    if key == LAUNCH_TARGET and value:
+        try:
+            custom_launch_target(value)
+        except (ValueError, OSError) as error:
+            return False, str(error)
     if key == DX11_OPTION and bool(value):
         return (
             False,
@@ -55,10 +68,14 @@ basic_options = create_basic_options()
 basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
 basic_options.default_config[TELEMETRY_OPTION] = True
+basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
 basic_options.config_description = dict(basic_options.config_description or {})
 basic_options.config_description[TELEMETRY_OPTION] = TELEMETRY_OPTION_DESCRIPTION
+basic_options.config_description[LAUNCH_TARGET] = "填写游戏 .exe、.lnk、.url 的绝对路径，或 browndust2、googleplaygames 游戏协议。"
 basic_options.config_type = dict(basic_options.config_type or {})
 basic_options.config_type[DX11_OPTION] = {"hidden": True}
+basic_options.config_type[LAUNCH_MODE] = {"type": "drop_down", "options": [STARTER, ATTACH, CUSTOM], "group": "Game"}
+basic_options.config_type[LAUNCH_TARGET] = {"group": "Game"}
 basic_options.config_type[TELEMETRY_OPTION] = {"group": "Application"}
 
 def blur_area(width, height):

@@ -168,9 +168,14 @@ OPTIONAL_TEST_KEYS = {"SMTP Username", "SMTP Password", "SMTP Use TLS", "PushPlu
 
 def describe_group(group):
     """Add Chinese names to one ``/api/settings`` group and drop the omitted fields."""
+    from src.compat.starter_launch import CUSTOM, LAUNCH_MODE, LAUNCH_TARGET
+
+    custom = any(f["key"] == LAUNCH_MODE and f.get("value") == CUSTOM for f in group["fields"])
     fields = []
     for field in group["fields"]:
         key = field["key"]
+        if key == LAUNCH_TARGET and not custom:
+            continue
         if key in OMITTED_KEYS or (key in SHOWN_WHILE_ON and not field.get("value")):
             continue
         label, description = FIELD_TEXT.get(key, (key, field.get("description") or ""))

@@ -33,6 +33,36 @@ from src.game_path import (
 
 
 class StartApplicationTest(unittest.TestCase):
+    def test_launch_modes_reuse_windows_and_dispatch_only_the_selected_target(self):
+        from src.compat.starter_launch import (
+            ATTACH,
+            CUSTOM,
+            LAUNCH_MODE,
+            LAUNCH_TARGET,
+            start_with_launch_mode,
+        )
+        target = "browndust2:games/10000001?usn=0"
+        for mode, connected, ready, launches in (
+            (ATTACH, False, False, 0), (ATTACH, True, True, 0),
+            (CUSTOM, False, True, 1), (CUSTOM, True, True, 0),
+        ):
+            with self.subTest(mode=mode, connected=connected):
+                module, controller, default = Mock(), Mock(), Mock()
+                module.og.global_config.get_config.return_value = {
+                    LAUNCH_MODE: mode, LAUNCH_TARGET: target,
+                }
+                module.og.device_manager.get_preferred_device.return_value = {
+                    "device": "windows", "connected": connected,
+                }
+                controller._cancel_requested.is_set.return_value = False
+                controller._wait_until_device_ready.return_value = True
+                with patch("src.compat.starter_launch.os.startfile") as launch:
+                    self.assertIs(ready, start_with_launch_mode(controller, module, default))
+                self.assertEqual(launches, launch.call_count)
+                if launches:
+                    self.assertEqual((target,), launch.call_args.args)
+                default.assert_not_called()
+
     def guarded_startup(
         self, events, *, acquired=True, legacy=None, argv=("main.py", "--headless")
     ):

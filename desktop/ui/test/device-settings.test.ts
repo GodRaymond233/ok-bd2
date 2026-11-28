@@ -85,6 +85,8 @@ function field(key: string, extra: Partial<ConfigField> = {}): ConfigField {
 
 test("basic settings split between the device page, the shell and 设置", () => {
   const keys = [
+    "自定义游戏启动目标",
+    "游戏启动方式",
     "Auto Start Game When App Starts",
     "Minimize Window to System Tray when Closing",
     "Mute Game while in Background",

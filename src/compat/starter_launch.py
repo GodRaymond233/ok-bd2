@@ -2,11 +2,68 @@ from __future__ import annotations
 
 import importlib
 import ntpath
+import os
 from functools import wraps
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from src.game_path import get_launch_game_id, get_launcher_exe_names
 
 _PATCH_MARKER = "_ok_bd2_starter_uri_enabled"
+LAUNCH_MODE = "游戏启动方式"
+LAUNCH_TARGET = "自定义游戏启动目标"
+STARTER = "Neowiz Starter"
+ATTACH = "仅连接已运行的游戏"
+CUSTOM = "自定义启动目标"
+
+
+def custom_launch_target(value):
+    target = str(value).strip().strip('"')
+    if urlsplit(target).scheme.lower() in {"browndust2", "googleplaygames"}:
+        return target
+    path = Path(target)
+    if path.is_absolute() and path.suffix.lower() in {".exe", ".lnk", ".url"} and path.is_file():
+        return str(path)
+    raise ValueError("请选择已有的游戏程序、快捷方式或游戏启动协议")
+
+
+def start_with_launch_mode(controller, module, original, *args, **kwargs):
+    options = module.og.global_config.get_config("Basic Options")
+    mode = options.get(LAUNCH_MODE, STARTER)
+    if mode == STARTER:
+        return original(controller, *args, **kwargs)
+    if mode not in (ATTACH, CUSTOM):
+        raise ValueError("未知的游戏启动方式")
+    device = module.og.device_manager.get_preferred_device()
+    if device and device.get("device") != "windows":
+        module.communicate.starting_emulator.emit(True, "请先选择 PC 游戏窗口", 0)
+        return False
+    if not device or not device.get("connected"):
+        if mode == ATTACH:
+            module.communicate.starting_emulator.emit(True, "请先打开游戏，再连接游戏窗口", 0)
+            return False
+        if not module.is_admin():
+            module.communicate.starting_emulator.emit(True, "请以管理员权限重新启动客户端", 0)
+            module.communicate.restart_admin.emit()
+            return False
+        try:
+            target = custom_launch_target(options.get(LAUNCH_TARGET, ""))
+            if controller._cancel_requested.is_set():
+                return False
+            arguments = starter_launch_arguments(target)
+            if arguments:
+                os.startfile(target, arguments=arguments)
+            else:
+                os.startfile(target)
+        except (ValueError, OSError) as error:
+            module.communicate.starting_emulator.emit(True, f"启动游戏失败：{error}", 0)
+            return False
+        if not controller._wait_until_started_window_stable():
+            return False
+    ready = controller._wait_until_device_ready()
+    if ready:
+        module.communicate.starting_emulator.emit(True, None, 0)
+    return ready
 
 
 def starter_launch_uri() -> str:
@@ -33,6 +90,13 @@ def enable_starter_launch_uri() -> None:
         return
 
     start_controller.execute = wrap_starter_execute(current_execute)
+    original = start_controller.StartController.start_device
+
+    @wraps(original)
+    def start_device(controller, *args, **kwargs):
+        return start_with_launch_mode(controller, start_controller, original, *args, **kwargs)
+
+    start_controller.StartController.start_device = start_device
 
 
 def wrap_starter_execute(current_execute):

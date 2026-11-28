@@ -16,6 +16,8 @@ export const LAUNCHER = "App Launcher";
 
 /** Game start and exit options shown on the device page (user decision 2026-10-23). */
 export const DEVICE_KEYS = [
+  "游戏启动方式",
+  "自定义游戏启动目标",
   "Auto Start Game When App Starts",
   "Exit App when Game Exits",
   "Mute Game while in Background",
