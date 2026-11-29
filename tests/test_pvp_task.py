@@ -634,7 +634,11 @@ class PVPTaskTest(unittest.TestCase):
                 "免费鲜血鸡尾酒已耗尽",
             ),
             (False, ["0/40", "7/40", "无法识别"], True, "started", 40, 1, ""),
-            (False, ["7/40", "7/40"], True, "started", 1, 1, ""),
+            (False, ["7/40", "7/40"], True, "started", 7, 1, ""),
+            (False, ["10/40", "10/40"], True, "started", 10, 1, ""),
+            (False, ["13/40", "13/40"], True, "started", 13, 1, ""),
+            (False, ["37/40", "37/40"], True, "started", 37, 1, ""),
+            (False, ["40/40", "40/40"], True, "started", 40, 1, ""),
             (
                 False,
                 ["40/40", "40/40"],
@@ -669,6 +673,13 @@ class PVPTaskTest(unittest.TestCase):
                 self.assertEqual(clicks, task._click_screen_reference.call_args_list)
 
     def test_free_balance_requires_one_complete_ocr_box_and_scales_its_roi(self):
+        task = auto_battle_harness()
+        task._open_battle_menu = Mock(return_value=True)
+        task._confirm_free_ap_balance = Mock(return_value=7)
+        task._ensure_multiplier.return_value = False
+        self.assertEqual(("failed", 7), task._submit_auto_battle(40))
+        task._click_screen_reference.assert_not_called()
+
         for width, height in ((1920, 1080), (1280, 720), (2560, 1440)):
             frame = np.zeros((height, width, 3), dtype=np.uint8)
             left, top = round(1530 * width / 1920), round(36 * height / 1080)

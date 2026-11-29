@@ -207,7 +207,7 @@ class PVPTask(BaseBD2Task):
             {
                 "竞技场战斗倍数": (
                     "目标鸡尾酒消耗倍率，支持 1～40 的任意整数（含 2 倍）。"
-                    "AP 不足时会临时降到 1。"
+                    "仅用免费鸡尾酒时，倍率最多取已确认的剩余瓶数。开战提示 AP 不足时降到 1 倍重试。"
                 ),
                 "PVP OCR 阈值": "镜中之战流程 OCR 使用的最低可信度。",
                 "PVP 结算基准等待分钟": "1 倍自动战斗结算最长等待时间，实际等待为该值除以倍率。",
@@ -691,9 +691,11 @@ class PVPTask(BaseBD2Task):
             if balance == 0:
                 return self._skip_cocktail_battle("免费鲜血鸡尾酒已耗尽"), multiplier
             if balance is not None and balance < multiplier:
-                multiplier = 1
+                multiplier = balance
                 self.info_set("目标倍率", multiplier)
-                self.log_info(f"镜中之战：免费鲜血鸡尾酒剩余 {balance}，按 1 倍执行。")
+                self.log_info(
+                    f"镜中之战：免费鲜血鸡尾酒剩余 {balance}，按 {multiplier} 倍执行。"
+                )
             if not self._ensure_free_ap_enabled():
                 return self._skip_cocktail_battle("未能开启仅用免费鸡尾酒"), multiplier
         if not self._ensure_multiplier(multiplier):
@@ -779,7 +781,7 @@ class PVPTask(BaseBD2Task):
                     return "ap_depleted"
 
                 result_hits = self._ocr_pattern_match_count(
-                    ap_text, self._pvp_result_patterns(multiplier),
+                    ap_text, self._pvp_result_patterns(),
                 )
                 if result_hits >= 4:
                     return "started"
@@ -813,7 +815,7 @@ class PVPTask(BaseBD2Task):
                 frame, name="PVP 快速结算确认",
                 roi=self._screen_reference_roi_to_reference_roi(PVP_RESULT_SCREEN_ROI),
             )
-            if self._ocr_pattern_match_count(result, self._pvp_result_patterns(multiplier)) >= 4:
+            if self._ocr_pattern_match_count(result, self._pvp_result_patterns()) >= 4:
                 return "started"
         self.log_warning("镜中之战：开始后未确认战斗或结算，停止等待。")
         self._save_flow_diagnostic("pvp_battle_start_unconfirmed")
@@ -1106,7 +1108,7 @@ class PVPTask(BaseBD2Task):
         self.info_set("当前阶段", "等待战斗结算")
         result_timeout = self._result_wait_timeout(multiplier)
         result_found, result_text = self._wait_for_ocr_pattern_majority(
-            self._pvp_result_patterns(multiplier),
+            self._pvp_result_patterns(),
             min_matches=4,
             timeout=result_timeout,
             name="PVP 结算",
@@ -1145,13 +1147,11 @@ class PVPTask(BaseBD2Task):
         safe_multiplier = max(1, int(multiplier))
         return max(180.0, base_minutes * 60.0 / safe_multiplier)
 
-    def _pvp_result_patterns(self, multiplier: int) -> list[str]:
-        safe_multiplier = max(1, int(multiplier))
-        completed_count = max(1, round(40 / safe_multiplier))
+    def _pvp_result_patterns(self) -> list[str]:
         return [
             r"反复战斗结果",
             r"胜利分",
-            rf"已完成.*{completed_count}.*次.*战斗",
+            r"已完成\s*[1-9]\d*\s*次.*战斗",
             r"攻击成绩",
             r"积分变化",
             r"斗魂奖牌.*获得量",
