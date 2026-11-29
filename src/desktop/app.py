@@ -266,7 +266,7 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
             communicate.starting_emulator.emit(False, message, seconds)
 
         def start_device(*args, **kwargs):
-            if child.auto_open:
+            if child.auto_open or runtime.device_manager.config.get("capture") == "ChildSession":
                 try:
                     ready = child.prepare_start(
                         controller._cancel_requested, child_start_status,

@@ -52,7 +52,6 @@ export function DailyPage({
   onSelect: (key: string) => void;
   onBack: () => void;
 }) {
-  const [connecting, setConnecting] = useState(false);
   const summary = core.today;
   const batch = summary?.batch ? core.tasks.find((task) => task.name === summary.batch?.name) : undefined;
   const run = core.batchRun;
@@ -67,15 +66,8 @@ export function DailyPage({
   }, [runStart]);
 
   const batchHistory = useHistory(core, summary?.batch?.name ?? "", 1);
-  const launcher = core.tasks.find((task) => task.class_name === "LauncherTask");
   const connected = Boolean(core.device?.connected);
   const starting = Boolean(core.ui?.status.starting);
-  const connect = async () => {
-    if (!launcher) return;
-    setConnecting(true);
-    try { await core.act(() => core.startTask(launcher.name)); }
-    finally { setConnecting(false); }
-  };
   const head = (actions?: ReactNode) => (
     <PageHead title={t("一键完成日常")} aside={<span className="date">{dateText(core.now)}</span>}
       note={t("从主页出发，按下面的顺序执行参与的项目，再回到主页；单独运行的结果也计入今日进度。")}>
@@ -186,11 +178,6 @@ export function DailyPage({
           <div className="dh-note">
             <Icon name="info" />
             <span>{t("未连接游戏：开始后会按「设备」页的设置启动或等待游戏。")}</span>
-            <button type="button" className="btn sm" data-action="connect-game"
-              disabled={!launcher || connecting || starting || Boolean(startReason)}
-              title={startReason ?? undefined} onClick={() => void connect()}>
-              {starting || connecting ? t("正在连接…") : t("启动／连接游戏")}
-            </button>
             {starting && <button type="button" className="btn subtle sm"
               onClick={() => void core.act(core.cancelStarter)}>{t("取消等待")}</button>}
           </div>
