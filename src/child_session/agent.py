@@ -197,7 +197,26 @@ class BD2Agent(Agent):
             self._connections.release()
 
 
+def _enable_dpi_awareness():
+    """Match the game's physical pixels under Windows DPI scaling (e.g. 125%/150%)."""
+    try:
+        import ctypes
+
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
+
 def main():
+    _enable_dpi_awareness()
     project = str(Path(sys.argv[sys.argv.index("--project") + 1]).resolve())
     os.chdir(project)
     if not win_api.in_child_session()[0] or win_api.is_elevated():
