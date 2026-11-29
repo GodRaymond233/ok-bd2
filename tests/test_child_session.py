@@ -123,6 +123,30 @@ class ChildSessionTest(unittest.TestCase):
                 mouse.click(44, 10, 20)
         mouse.mouse.press.assert_not_called()
 
+    def test_starter_launch_accepts_windows_path_case_only(self):
+        agent = BD2Agent.__new__(BD2Agent)
+        agent._command_lock = threading.Lock()
+        agent.session = 3
+        agent._launch = {
+            "path": r"C:\ProgramData\Neowiz\BrownDust2Starter\Browndust2Starter.exe",
+            "args": '"browndust2:games/10000002?usn=0"',
+            "cwd": r"C:\ProgramData\Neowiz\BrownDust2Starter",
+        }
+        request = dict(agent._launch, cwd=r"C:\ProgramData\Neowiz\Browndust2Starter")
+        with (
+            patch("src.compat.starter_guard.starter_preflight_warning", return_value=None),
+            patch("psutil.process_iter", return_value=[]),
+            patch("os.startfile") as launch,
+        ):
+            with self.assertRaises(ValueError):
+                agent.handle("launch", dict(request, cwd=r"C:\Other"))
+            launch.assert_not_called()
+            reply, _ = agent.handle("launch", request)
+            self.assertTrue(reply["ok"])
+            launch.assert_called_once_with(
+                agent._launch["path"], arguments=agent._launch["args"], cwd=agent._launch["cwd"],
+            )
+
     def test_client_does_not_repeat_input_when_the_reply_is_lost(self):
         client = BD2AgentClient(".")
         client._sock, client._reader = Mock(), Mock()

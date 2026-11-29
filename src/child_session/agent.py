@@ -121,10 +121,13 @@ class BD2Agent(Agent):
                 process.wait(timeout=8)
                 return {"ok": True}, None
             if cmd == "launch":
+                cwd = req.get("cwd")
                 if (os.path.normcase(os.path.abspath(req.get("path") or ""))
                         != os.path.normcase(self._launch.get("path", ""))
                         or (req.get("args") or "") != self._launch.get("args", "")
-                        or req.get("cwd") != self._launch.get("cwd")):
+                        or not cwd
+                        or os.path.normcase(os.path.abspath(cwd))
+                        != os.path.normcase(self._launch.get("cwd", ""))):
                     raise ValueError("只允许按已配置的参数启动 BD2 Starter")
                 import psutil
 
