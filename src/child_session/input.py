@@ -52,9 +52,11 @@ class MouseInput:
             if win32gui.GetForegroundWindow() != hwnd:
                 # Raise above background apps (e.g. auto-started QQ) and click the
                 # game's own titlebar with the mouse so Windows grants foreground focus.
-                flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
-                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)
-                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)
+                import win32con
+
+                flags = win32con.SWP_NOSIZE | win32con.SWP_NOMOVE | win32con.SWP_SHOWWINDOW
+                win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+                win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
                 if (
                     getattr(self, "mouse", None) is not None
                     and getattr(self, "buttons", None) is not None

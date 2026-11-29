@@ -185,7 +185,9 @@ class BD2Agent(Agent):
                         authed = True
                     try:
                         reply, payload = self.handle(cmd, req)
-                    except Exception:
+                    except Exception as error:
+                        if cmd == "bd2_mouse":
+                            self.log(f"bd2_mouse failed: {type(error).__name__}: {error}")
                         # Request contents and exception strings may contain account information.
                         reply, payload = {"error": "子会话命令失败，请检查查看器及游戏状态"}, None
                     protocol.send_message(conn, reply, payload)
