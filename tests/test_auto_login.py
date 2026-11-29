@@ -239,3 +239,26 @@ class AutoLoginTest(unittest.TestCase):
         executor.device_manager = SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=32, pid=5))
         self.assertTrue(login.should_trigger())
         self.assertEqual("waiting", login._state)
+
+    def test_touch_to_start_ocr_fallback_clicks_login_when_template_misses(self):
+        cases = (
+            (("BROWNDUST II", "棕色尘埃2", "TOUCH TO START"), True),
+            (("BROWNDUST II", "TOUCH", "TO START"), True),
+            (("BROWNDUST II", "棕色尘埃2", "正在确认下载容量"), False),
+        )
+        for texts, should_click in cases:
+            with self.subTest(texts=texts):
+                task = self._task()
+                task.ocr = Mock(
+                    return_value=[
+                        SimpleNamespace(name=t, x=600, y=500, width=180, height=30, confidence=1.0)
+                        for t in texts
+                    ]
+                )
+                task.run()
+                if should_click:
+                    self.assertEqual("waiting_loading", task._state)
+                    task.operate_click.assert_called_once()
+                else:
+                    self.assertEqual("waiting", task._state)
+                    task.operate_click.assert_not_called()

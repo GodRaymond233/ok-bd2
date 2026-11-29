@@ -270,10 +270,11 @@ class AutoLoginTask(BaseBD2Task):
         self.info_set("TOUCH TO START", f"{touch_to_start.score:.3f}")
         self.info_set("加载页面", "-")
         self.info_set("小屋按钮", "-")
-        if self._passes(touch_to_start, TOUCH_TO_START_TEMPLATE):
+        template_passed = self._passes(touch_to_start, TOUCH_TO_START_TEMPLATE)
+        if template_passed or self._has_touch_to_start_ocr(boxes):
             self.info_set("更新下载", "-")
             self.info_set("下载进度", "-")
-            self._click_login_after_touch(touch_to_start)
+            self._click_login_after_touch(touch_to_start, via_ocr=not template_passed)
             return False
 
         if self._is_browndustx_present(browndustx):
@@ -459,10 +460,22 @@ class AutoLoginTask(BaseBD2Task):
         self.operate_click(x, y, after_sleep=after_sleep)
         return True
 
-    def _click_login_after_touch(self, touch_to_start: MatchResult) -> None:
+    def _has_touch_to_start_ocr(self, boxes: list) -> bool:
+        combined = self._normalize_ocr_text(
+            " ".join(str(getattr(box, "name", "")) for box in boxes)
+        )
+        return "touchtostart" in combined
+
+    def _click_login_after_touch(
+        self,
+        touch_to_start: MatchResult,
+        *,
+        via_ocr: bool = False,
+    ) -> None:
         self._set_stage("点击登录")
+        source = "OCR 兜底" if via_ocr else f"score={touch_to_start.score:.3f}"
         self._set_action("检测到 TOUCH TO START，点击登录按钮。")
-        self.log_info(f"自动登录：检测到 TOUCH TO START，score={touch_to_start.score:.3f}")
+        self.log_info(f"自动登录：检测到 TOUCH TO START（{source}）")
         self._sleep_after_recognition()
         self.operate_click(
             self._percent_config("登录按钮点击 X 百分比"),
