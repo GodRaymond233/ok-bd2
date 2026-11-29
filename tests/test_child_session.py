@@ -271,7 +271,8 @@ class ChildSessionTest(unittest.TestCase):
             self.assertIsNone(viewer.poll())
             self.assertTrue(viewer.connected)
             self.assertEqual([executable, "--start", "--wait", "--json"], launch.call_args.args[0])
-            cli.assert_called_with("--view-only", "off")
+            cli.assert_any_call("--view-only", "off")
+            cli.assert_called_with("--topmost", "off")
 
     def test_auto_open_cancellation_closes_only_the_new_viewer(self):
         controller = ChildSessionController.__new__(ChildSessionController)

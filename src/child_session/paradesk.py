@@ -63,6 +63,8 @@ class ParaDeskViewer:
             if result == 0:
                 try:
                     result = self.run("--view-only", "on" if self.view_only else "off")
+                    if result == 0:
+                        self.run("--topmost", "off")
                 except (OSError, RuntimeError):
                     result = 1
                 if result == 0:

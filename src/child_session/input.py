@@ -49,6 +49,25 @@ class MouseInput:
                     user32.AttachThreadInput(cur_tid, target_tid, False)
                 if attached_fg:
                     user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if win32gui.GetForegroundWindow() != hwnd:
+                # Raise above background apps (e.g. auto-started QQ) and click the
+                # game's own titlebar with the mouse so Windows grants foreground focus.
+                flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)
+                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)
+                if (
+                    getattr(self, "mouse", None) is not None
+                    and getattr(self, "buttons", None) is not None
+                ):
+                    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                    client_h = win32gui.GetClientRect(hwnd)[3]
+                    if right - left >= 160 and bottom - top >= client_h + 16:
+                        self.mouse.position = (left + min(80, (right - left) // 4), top + 12)
+                        time.sleep(0.02)
+                        self.mouse.press(self.buttons.left)
+                        time.sleep(0.03)
+                        self.mouse.release(self.buttons.left)
+                        time.sleep(0.05)
         except Exception:
             pass
         return win32gui.GetForegroundWindow() == hwnd
