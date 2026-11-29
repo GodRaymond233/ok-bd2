@@ -221,7 +221,10 @@ class DailyTaskHelperTest(StageHistoryTestCase):
             (1, 3.0, "常客", True, False, True, 1),
             (1, 4.0, "常客", True, False, True, 1),
             (2, 2.0, "常客", True, False, True, 2),
-            (0, 0.0, "常客", True, False, True, 2),
+            (0, 0.0, "常客", True, False, False, 2),
+            (0, 0.0, "常客", True, "view", True, 1),
+            (0, 0.0, "常客", True, "existing", False, 2),
+            (0, 0.0, "常客", True, "flash", False, 2),
             (0, 0.0, "常客", True, True, False, 1),
             (0, 0.0, "常客笔记", True, False, False, 0),
             (1, 3.0, "常客", False, False, False, 1),
@@ -253,9 +256,15 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                     count = actions.count((0.15, 0.3))
                     if count != press_state[0]:
                         press_state[:] = [count, now - 0.8]
-                    if moved and count:
+                    if moved is True and count:
                         return frame, [box("加载中", 640, 360)], False
+                    if (moved == "view" and count) or (
+                        moved == "flash" and count and now - press_state[1] < 1.0
+                    ):
+                        return frame, [box("查看常客", 640, 410)], False
                     boxes = restaurant + [box("常客赠送圣石", 400, 400)]
+                    if moved == "existing":
+                        boxes.append(box("查看常客", 640, 410))
                     if reward_press and count == reward_press and now - press_state[1] >= delay:
                         boxes += [
                             box(text, 400, 500 + i * 25) for i, text in enumerate(reward_text)
@@ -388,6 +397,8 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                             return [box("菲餐厅"), box("常客笔记")]
                         if name == "餐厅标题复核":
                             return [box("格鲁菲餐厅")]
+                        if name == "查看常客复核":
+                            return []
                         self.assertEqual("常客按钮复核", name)
                         self.assertEqual(0, kwargs["target_height"])
                         left, top, crop_width, crop_height = roi

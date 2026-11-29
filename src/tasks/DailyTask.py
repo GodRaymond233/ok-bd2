@@ -101,6 +101,7 @@ BUSINESS_COLLECT_TIMEOUT = 20.0
 BUSINESS_COLLECT_CLAIM_RETRY_SECONDS = 4.0
 BUSINESS_COLLECT_MAX_CLOSE_CLICKS = 8
 BUSINESS_GUEST_RELATIVE_ROI = (0.08, 0.19, 0.23, 0.35)
+BUSINESS_VIEW_GUEST_RELATIVE_ROI = (0.43, 0.53, 0.57, 0.62)
 
 
 class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
@@ -644,6 +645,14 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         handled: set[str] = set()
         clicks = 0
         confirm_until = 0.0
+        view_before_click = False
+        view_frames = 0
+
+        def shows_guest_view(frame):
+            labels = vision.ocr_boxes(frame, "查看常客复核", relative_roi=BUSINESS_VIEW_GUEST_RELATIVE_ROI,
+                                      target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1)
+            return any(normalize_ocr_text(box.name) == "查看常客" for box in labels)
+
         while monotonic() < deadline:
             frame = self.capture_frame()
             boxes = vision.ocr_boxes(frame, "常客圣石")
@@ -652,6 +661,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 allow_pvp_pages=False, allow_season_reward=False,
             )
             if pending_reward.title is not None:
+                view_frames = 0
                 # 奖励页可能迟于餐厅出现；关闭确认前不能点击透出的常客按钮。
                 if (action and action not in handled and target is not None
                         and monotonic() < deadline):
@@ -663,6 +673,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 self.sleep(0.25)
                 continue
             if any(self._find_ocr_box(boxes, text) for text in BUSINESS_COLLECT_KEYWORDS[:3]):
+                view_frames = 0
                 self.sleep(.25)
                 continue
             restaurant = self._find_ocr_box(boxes, "格鲁菲餐厅") is not None
@@ -690,7 +701,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 return True
             guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
             scale = "全图720"
-            if restaurant and not guests and monotonic() >= confirm_until:
+            if restaurant and not guests:
                 # 小字号在整帧缩图中可能消失；保留同帧餐厅身份，局部复核独立按钮。
                 boxes = vision.ocr_boxes(
                     frame, "常客按钮复核", relative_roi=BUSINESS_GUEST_RELATIVE_ROI,
@@ -699,6 +710,12 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
                 scale = "局部2倍"
             candidates = "/".join(str(box.name) for box in boxes if "常客" in str(box.name))[:120]
+            if clicks and not view_before_click:
+                view_frames = view_frames + 1 if shows_guest_view(frame) else 0
+                if view_frames >= 2 and confirm_until <= monotonic() < deadline:
+                    self.info_set("常客圣石结果", "无待领取圣石")
+                    self.log_info("常客圣石：已确认出现查看常客入口，观察期内无奖励。")
+                    return True
             self.info_set(
                 "常客圣石识别",
                 f"餐厅={restaurant}; 按钮={len(guests)}; {scale}; 点击={clicks}; "
@@ -709,9 +726,9 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 self.sleep(0.25)
                 continue
             if clicks >= 2:
-                self.info_set("常客圣石结果", "无待领取圣石")
-                self.log_info("常客圣石：点击两次均未出现奖励提示，当前无待领取圣石。")
-                return True
+                break
+            if not clicks:
+                view_before_click = shows_guest_view(frame)
             self._click_business_bounds(frame, self._business_bounds(guests[0]), after_sleep=0.8)
             clicks += 1
             # 每次等待奖励 3 秒；首次额外留 1.5 秒缓冲，期间继续读取迟到的提示。
