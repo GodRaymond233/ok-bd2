@@ -7,19 +7,27 @@ import win32gui
 
 class MouseInput:
     def __init__(self, log=None):
-        from pynput import mouse
+        from pynput import keyboard, mouse
 
         self.mouse = mouse.Controller()
         self.buttons = mouse.Button
+        self.keyboard = keyboard.Controller()
+        self.keys = keyboard.Key
 
     def bring_to_front(self, hwnd):
         if not hwnd:
             return False
-        if win32gui.GetForegroundWindow() != hwnd:
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                return False
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
+        # Windows only lets a process take the foreground right after input;
+        # an Alt tap satisfies that rule inside this session.
+        if getattr(self, "keyboard", None) is not None and getattr(self, "keys", None) is not None:
+            self.keyboard.press(self.keys.alt)
+            self.keyboard.release(self.keys.alt)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            return False
         return win32gui.GetForegroundWindow() == hwnd
 
     def _position(self, hwnd, x, y):
