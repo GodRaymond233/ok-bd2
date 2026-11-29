@@ -101,6 +101,7 @@ BUSINESS_COLLECT_TIMEOUT = 20.0
 BUSINESS_COLLECT_CLAIM_RETRY_SECONDS = 4.0
 BUSINESS_COLLECT_MAX_CLOSE_CLICKS = 8
 BUSINESS_GUEST_RELATIVE_ROI = (0.08, 0.19, 0.23, 0.35)
+BUSINESS_VIEW_GUEST_RELATIVE_ROI = (0.43, 0.53, 0.57, 0.62)
 
 
 class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
@@ -644,6 +645,19 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         handled: set[str] = set()
         clicks = 0
         confirm_until = 0.0
+        miss_frames = 0
+        change_frames = 0
+        view_guest_frames = 0
+        view_guest_before_click = False
+        reacted = False
+
+        def shows_view_guest(frame):
+            boxes = vision.ocr_boxes(
+                frame, "查看常客复核", relative_roi=BUSINESS_VIEW_GUEST_RELATIVE_ROI,
+                target_height=0, ocr_scale=2.0,
+            )
+            return any(normalize_ocr_text(box.name) == "查看常客" for box in boxes)
+
         while monotonic() < deadline:
             frame = self.capture_frame()
             boxes = vision.ocr_boxes(frame, "常客圣石")
@@ -681,7 +695,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 return True
             guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
             scale = "全图720"
-            if restaurant and not guests and monotonic() >= confirm_until:
+            if restaurant and not guests and not reacted and monotonic() >= confirm_until:
                 # 小字号在整帧缩图中可能消失；保留同帧餐厅身份，局部复核独立按钮。
                 boxes = vision.ocr_boxes(
                     frame, "常客按钮复核", relative_roi=BUSINESS_GUEST_RELATIVE_ROI,
@@ -690,23 +704,57 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
                 scale = "局部2倍"
             candidates = "/".join(str(box.name) for box in boxes if "常客" in str(box.name))[:120]
+            if clicks:
+                # 点击被接受时画面一定会有反应，两种形态都算，且都要求连续两帧
+                # （同一次运行里出现过单帧 餐厅=False 的 OCR 抖动，单帧不算数）：
+                # ① 餐厅页还在、只是读不到「常客」——按钮被弹出的奖励层顶掉；
+                # ② 整页换成常客页——餐厅标题读不到，左侧出现「常客笔记」入口。
+                #    这个入口只有常客页才读得到，是页面确实切换了的确定信号；
+                #    只凭「餐厅标题消失」判断，会把加载中/丢帧也算成点击生效。
+                miss_frames = miss_frames + 1 if restaurant and len(guests) != 1 else 0
+                change_frames = change_frames + 1 if "常客笔记" in candidates else 0
+                if not view_guest_before_click and shows_view_guest(frame):
+                    view_guest_frames += 1
+                elif view_guest_frames < 2:
+                    view_guest_frames = 0
+                reacted = (
+                    reacted or miss_frames >= 2 or change_frames >= 2 or view_guest_frames >= 2
+                )
             self.info_set(
                 "常客圣石识别",
                 f"餐厅={restaurant}; 按钮={len(guests)}; {scale}; 点击={clicks}; "
-                f"候选={candidates or '-'}",
+                f"生效={'是' if reacted else '否'}; 候选={candidates or '-'}",
             )
-            if (not restaurant or len(guests) != 1
+            # 点过之后即使餐厅标题读不到（已经进了常客页）也要继续收尾，否则只能耗到超时。
+            if ((not restaurant and not reacted)
                     or monotonic() < confirm_until or monotonic() >= deadline):
                 self.sleep(0.25)
                 continue
-            if clicks >= 2:
-                self.info_set("常客圣石结果", "无待领取圣石")
-                self.log_info("常客圣石：点击两次均未出现奖励提示，当前无待领取圣石。")
+            if clicks == 0:
+                if not restaurant or len(guests) != 1:
+                    self.sleep(0.25)
+                    continue
+                view_guest_before_click = shows_view_guest(frame)
+                self._click_business_bounds(
+                    frame, self._business_bounds(guests[0]), after_sleep=0.8,
+                )
+                clicks = 1
+                # 奖励文字实测 1~1.5 秒就会浮出；留 4.5 秒窗口，期间继续读取迟到的提示。
+                confirm_until = monotonic() + 4.5
+                continue
+            if reacted or clicks >= 2:
+                # 点击已被接受（或已补点一次）却始终没读到圣石文字：本次没有可领的。
+                result = "本次未出现圣石奖励" if view_guest_frames >= 2 else "无待领取圣石"
+                self.info_set("常客圣石结果", result)
+                self.log_info(f"常客圣石：{result}。")
                 return True
+            if len(guests) != 1:
+                self.sleep(0.25)
+                continue
+            # 按钮仍在原位且画面毫无反应：补点一次，保留多次尝试的冗余。
             self._click_business_bounds(frame, self._business_bounds(guests[0]), after_sleep=0.8)
-            clicks += 1
-            # 每次等待奖励 3 秒；首次额外留 1.5 秒缓冲，期间继续读取迟到的提示。
-            confirm_until = monotonic() + 3.0 + (1.5 if clicks == 1 else 0.0)
+            clicks = 2
+            confirm_until = monotonic() + 3.0
         self.log_info(
             "常客圣石：未确认领取完成。" if arrived else "常客圣石：未确认进入格鲁菲餐厅。",
         )
