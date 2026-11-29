@@ -961,13 +961,16 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
                 top = 485 + shift
                 after.frame[top:top + h, 811:811 + w] = badge // 2
                 gold = (30, 170, 210)
-                after.frame[y - 58:y - 54, x - 45:x + 45] = gold
+                after.frame[y - 58:y - 54, x - 45:x + 45] = (50, 112, 142)
                 after.frame[y + 54:y + 58, x - 45:x + 45] = gold
                 after.frame[y - 45:y + 45, x - 58:x - 54] = gold
                 after.frame[y - 45:y + 45, x + 54:x + 58] = gold
                 task._wait_equipment = Mock(return_value=after)
+                task._read_equipment = Mock(return_value=before)
+                task._leave_selection_page = Mock()
                 selected = task._scan_selection_tab(before, before.inventory)
                 self.assertIs(selected, after if valid else None)
+                self.assertEqual(int(not valid), task._leave_selection_page.call_count)
 
 
 class ActivityBannerFallbackTest(unittest.TestCase):

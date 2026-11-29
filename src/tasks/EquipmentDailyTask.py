@@ -257,14 +257,20 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             grid = self._grid_sample(candidate_frame)
             saw_equipment = saw_equipment or not all(grid_blank_rows(candidate_frame))
             for target in self._grade_points(candidate_frame):
+                fresh = self._read_equipment()
+                if (not unselected_page(fresh)
+                        or float(np.abs(self._grid_sample(fresh.frame) - grid).mean()) >= 0.7
+                        or target not in self._grade_points(fresh.frame)):
+                    return None
                 self.operate_click(*target, name="选择一件非 UR 装备", after_sleep=0.45)
                 selected = self._wait_equipment(
                     lambda view: view.inventory == inventory and view.selection_count == 1,
                     timeout=2.5,
                 )
                 if selected is not None:
-                    if dismantle_selection_matches(candidate_frame, selected.frame, target):
+                    if dismantle_selection_matches(fresh.frame, selected.frame, target):
                         return selected
+                    self._leave_selection_page(selected)
                     return None
                 screen = self._read_equipment()
                 if (

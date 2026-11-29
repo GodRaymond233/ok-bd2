@@ -514,18 +514,37 @@ def dismantle_selection_matches(before, after, target):
     scores = cv2.matchTemplate(strip, badge, cv2.TM_CCOEFF_NORMED)
     _, similarity, _, (_, offset) = cv2.minMaxLoc(scores)
     matched_y = y + (start + offset - top) / h
-    return similarity >= 0.90 and dismantle_card_selected(after, (x, matched_y))
+    return similarity >= 0.90 and dismantle_card_selected(
+        after, (x, matched_y), before=before, original_point=target,
+    )
 
 
-def dismantle_card_selected(frame, point):
-    """Verify the gold selection outline on the card clicked by the scanner."""
+def _card_patch(frame, point):
     scaled = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
     x, y = round(point[0] * 1920), round(point[1] * 1080)
     if not (66 <= x < 1920 - 66 and 66 <= y < 1080 - 66):
+        return None
+    return scaled[y - 66 : y + 67, x - 66 : x + 67].astype(np.int16)
+
+
+def dismantle_card_selected(frame, point, *, before=None, original_point=None):
+    """Check the outline at the tracked badge, including newly tinted dim edges."""
+    patch = _card_patch(frame, point)
+    if patch is None:
         return False
-    patch = scaled[y - 66 : y + 67, x - 66 : x + 67].astype(np.int16)
     blue, green, red = patch.transpose(2, 0, 1)
     gold = (red > 145) & (green > 105) & (red - blue > 25) & (green - blue > 11)
+    if before is not None:
+        previous = _card_patch(before, original_point)
+        if previous is None:
+            return False
+        old_blue, _, old_red = previous.transpose(2, 0, 1)
+        warmer = (red - blue) - (old_red - old_blue) > 25
+        gold |= warmer & (red > green) & (green >= 95) & (green - blue > 25)
+        side_changes = (gold & warmer)[27:106]
+        if not all(np.any(strip, axis=1).sum() >= 40
+                   for strip in (side_changes[:, :16], side_changes[:, -16:])):
+            return False
     edges = (
         gold[:16, 27:106],
         gold[-16:, 27:106],
