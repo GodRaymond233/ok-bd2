@@ -93,6 +93,7 @@ def load_config():
                 from src.compat.executor_cleanup import _record_interrupted
 
                 _record_interrupted(batch, False, "已中止")
+                batch.running = False
                 state.update(current_task=None, running=False)
                 communicate.task.emit(batch)
                 communicate.notification.emit("Stopped", batch.name, False, False, None, None, None)
@@ -101,6 +102,7 @@ def load_config():
             if step == 0:
                 batch._enabled = True
                 batch.start_time = time.time()
+                batch.running = True
                 batch.info_clear()
                 state["current_task"] = batch.name
             child = batch.child_tasks[step]
