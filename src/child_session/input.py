@@ -7,27 +7,50 @@ import win32gui
 
 class MouseInput:
     def __init__(self, log=None):
-        from pynput import keyboard, mouse
+        from pynput import mouse
 
         self.mouse = mouse.Controller()
         self.buttons = mouse.Button
-        self.keyboard = keyboard.Controller()
-        self.keys = keyboard.Key
 
     def bring_to_front(self, hwnd):
         if not hwnd:
             return False
         if win32gui.GetForegroundWindow() == hwnd:
             return True
-        # Windows only lets a process take the foreground right after input;
-        # an Alt tap satisfies that rule inside this session.
-        if getattr(self, "keyboard", None) is not None and getattr(self, "keys", None) is not None:
-            self.keyboard.press(self.keys.alt)
-            self.keyboard.release(self.keys.alt)
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, 9)
         try:
             win32gui.SetForegroundWindow(hwnd)
         except Exception:
-            return False
+            pass
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            fg = win32gui.GetForegroundWindow()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+            attached_fg = bool(
+                fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True)
+            )
+            attached_target = bool(
+                target_tid
+                and target_tid != cur_tid
+                and user32.AttachThreadInput(cur_tid, target_tid, True)
+            )
+            try:
+                user32.BringWindowToTop(hwnd)
+                win32gui.SetForegroundWindow(hwnd)
+            finally:
+                if attached_target:
+                    user32.AttachThreadInput(cur_tid, target_tid, False)
+                if attached_fg:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
+        except Exception:
+            pass
         return win32gui.GetForegroundWindow() == hwnd
 
     def _position(self, hwnd, x, y):

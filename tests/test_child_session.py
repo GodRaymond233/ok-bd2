@@ -123,19 +123,17 @@ class ChildSessionTest(unittest.TestCase):
                 mouse.click(44, 10, 20)
         mouse.mouse.press.assert_not_called()
 
-    def test_mouse_bring_to_front_taps_alt_before_set_foreground(self):
+    def test_mouse_bring_to_front_restores_iconic_window(self):
         mouse = MouseInput.__new__(MouseInput)
-        mouse.keyboard = Mock()
-        mouse.keys = SimpleNamespace(alt="alt")
-        order = []
-        mouse.keyboard.press.side_effect = lambda key: order.append(("press", key))
-        mouse.keyboard.release.side_effect = lambda key: order.append(("release", key))
         with (
             patch("win32gui.GetForegroundWindow", side_effect=[0, 44]),
-            patch("win32gui.SetForegroundWindow", side_effect=lambda h: order.append(("fg", h))),
+            patch("win32gui.IsIconic", return_value=True),
+            patch("win32gui.ShowWindow") as show,
+            patch("win32gui.SetForegroundWindow") as set_fg,
         ):
             self.assertTrue(mouse.bring_to_front(44))
-        self.assertEqual([("press", "alt"), ("release", "alt"), ("fg", 44)], order)
+        show.assert_called_once_with(44, 9)
+        set_fg.assert_called_once_with(44)
 
     def test_starter_launch_accepts_windows_path_case_only(self):
         agent = BD2Agent.__new__(BD2Agent)
