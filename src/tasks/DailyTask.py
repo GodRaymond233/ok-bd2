@@ -649,8 +649,10 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         view_frames = 0
 
         def shows_guest_view(frame):
-            labels = vision.ocr_boxes(frame, "查看常客复核", relative_roi=BUSINESS_VIEW_GUEST_RELATIVE_ROI,
-                                      target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1)
+            labels = vision.ocr_boxes(
+                frame, "查看常客复核", relative_roi=BUSINESS_VIEW_GUEST_RELATIVE_ROI,
+                target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1,
+            )
             return any(normalize_ocr_text(box.name) == "查看常客" for box in labels)
 
         while monotonic() < deadline:

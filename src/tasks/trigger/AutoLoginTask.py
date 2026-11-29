@@ -223,6 +223,7 @@ class AutoLoginTask(BaseBD2Task):
         try:
             return self._run_login()
         except HomeModalStuck as error:
+            self._state = "modal_stuck"
             self._login_retry_not_before = monotonic() + 60
             self._set_stage("等待手动关闭主页弹窗")
             self.log_warning(str(error), notify=True)
@@ -262,7 +263,7 @@ class AutoLoginTask(BaseBD2Task):
             return False
 
         self._home_bright_since = None
-        if self._login_wait_timed_out(now):
+        if self._state != "modal_stuck" and self._login_wait_timed_out(now):
             self._handle_login_wait_timeout(now)
             return False
         if self.dismiss_home_announcement(frame, signals, "自动登录"):
@@ -272,8 +273,11 @@ class AutoLoginTask(BaseBD2Task):
             self._state = "clearing"
             self._set_stage("清理弹窗")
             return False
+        if self._state == "modal_stuck":
+            self._reset_login_state("主页弹窗已移除，重新确认游戏画面。")
         if (self._state == "waiting_loading" and self._login_clicked_at is not None
                 and (self._login_retry_used or now - self._login_clicked_at > 25)):
+            self._login_retry_used = True
             self._state = "waiting"
         if self._state in PRELOGIN_STATES:
             return self._wait_browndustx_then_login(frame)
@@ -309,6 +313,7 @@ class AutoLoginTask(BaseBD2Task):
 
         progress = self._download_progress_text(boxes)
         if progress:
+            self._login_retry_used = False
             self._state = "downloading"
             self.info_set("更新下载", "正在下载")
             self.info_set("下载进度", progress)
@@ -356,6 +361,9 @@ class AutoLoginTask(BaseBD2Task):
             self._set_stage("复核登录提示")
             return False
         if not blocked and (template or point):
+            if self._login_retry_used:
+                self._set_stage("等待登录响应")
+                return False
             self.info_set("更新下载", "-")
             self.info_set("下载进度", "-")
             self._click_login_after_touch(touch_to_start, point)
@@ -391,6 +399,7 @@ class AutoLoginTask(BaseBD2Task):
         return False
 
     def _handle_browndustx_confirm_match(self, confirm: MatchResult) -> None:
+        self._login_retry_used = False
         self._state = "waiting_update"
         self._set_stage("BrownDustX 异常确认")
         self._set_action("检测到 BrownDustX Confirm，点击确认按钮。")
@@ -422,6 +431,7 @@ class AutoLoginTask(BaseBD2Task):
         return True
 
     def _handle_browndustx_confirm_ocr(self, confirm_box) -> None:
+        self._login_retry_used = False
         self._state = "waiting_update"
         self._set_stage("BrownDustX 异常确认")
         self._set_action("模板未命中，但 OCR 检测到 BrownDustX Confirm，点击文字中心。")
@@ -438,6 +448,7 @@ class AutoLoginTask(BaseBD2Task):
             self._last_confirm_click_at = now
 
     def _handle_update_download_prompt(self, download_button) -> None:
+        self._login_retry_used = False
         self._state = "downloading"
         self.info_set("更新下载", "等待确认")
         self.info_set("下载进度", "-")

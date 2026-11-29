@@ -380,6 +380,9 @@ class DailyBatchTaskTest(unittest.TestCase):
             self.assertEqual(2, shutdown.call_count)
         self.assertEqual(2, len(calls))
 
+        run_history.record_finished_task(child, True)
+        self.assertIsNone(scheduler.default_store().next_run(child.name))
+
     def test_login_defers_and_reenqueues_the_batch_once(self):
         from src.tasks.trigger.AutoLoginTask import AutoLoginTask
 

@@ -467,6 +467,8 @@ def record_finished_task(task, result):
     """Persist the business outcome and its schedule before optional navigation."""
     if not getattr(task, "name", None) or getattr(task, "_start_after_login", False):
         return
+    if task_info_snapshot(task).get("PVP 跳过原因"):
+        return
     from src.tasks import scheduler
 
     name = str(task.name)

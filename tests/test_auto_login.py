@@ -8,11 +8,17 @@ import numpy as np
 
 from src.compat.executor_cleanup import _execute, _finish_task
 from src.scene.BD2Scene import BD2Scene
+from src.tasks.BaseBD2Task import HomeModalStuck
 from src.tasks.DailyBatchTask import RUN_MODE_INCOMPLETE, DailyBatchTask
 from src.tasks.DailyTask import DailyTask
 from src.tasks.FreeGachaTask import FreeGachaTask
 from src.tasks.login_gate import defer_until_login
-from src.tasks.trigger.AutoLoginTask import AutoLoginTask, MatchResult
+from src.tasks.trigger.AutoLoginTask import (
+    BROWNDUSTX_TEMPLATE,
+    TOUCH_TO_START_TEMPLATE,
+    AutoLoginTask,
+    MatchResult,
+)
 from tests.helpers.modal_glyph import draw_close_glyph
 
 
@@ -74,15 +80,17 @@ class AutoLoginTest(unittest.TestCase):
         task.run()
         self.assertEqual(2, task.operate_click.call_count)
         task._login_clicked_at -= 10
-        task.run()
+        for _ in range(4):
+            task.run()
         self.assertEqual(2, task.operate_click.call_count)
+        self.assertEqual("waiting", task._state)
         task._reset_login_state()
         task.ocr.return_value = [*prompt, SimpleNamespace(name="取消")]
         for _ in range(2):
             task._wait_browndustx_then_login(frame)
         self.assertEqual(2, task.operate_click.call_count)
 
-    def test_idle_home_observer_releases_input_for_daily_dispatch(self):
+    def test_full_title_prompt_scales_across_resolutions(self):
         from src.tasks.trigger.AutoLoginTask import touch_prompt_point
 
         for height in (720, 1080, 1440, 2160):
@@ -94,6 +102,35 @@ class AutoLoginTest(unittest.TestCase):
             self.assertAlmostEqual(.5, x)
             self.assertAlmostEqual(.72, y)
 
+    def test_login_retains_user_switch_after_stuck_modal(self):
+        task = self._task()
+        task.config["_enabled"] = task._enabled = True
+        task.dismiss_home_announcement = Mock(side_effect=HomeModalStuck("请手动关闭"))
+        self.assertFalse(task.run())
+        self.assertTrue(task.config["_enabled"])
+        self.assertTrue(task.enabled)
+        self.assertTrue(task.log_warning.call_args.kwargs["notify"])
+        task.capture_frame.reset_mock()
+        task.run()
+        task.capture_frame.assert_not_called()
+
+    def test_title_template_can_coexist_with_browndustx_and_late_update(self):
+        task = self._task()
+        task._match = lambda _, spec: MatchResult(
+            1.0 if spec in (BROWNDUSTX_TEMPLATE, TOUCH_TO_START_TEMPLATE) else -1.,
+            (0, 0), (1, 1), pixel_score=1.,
+        )
+        task._is_browndustx_present = Mock(return_value=True)
+        task.run()
+        self.assertEqual("waiting_loading", task._state)
+        task._login_clicked_at -= 26
+        button = SimpleNamespace(name="下载", x=80, y=60, width=6, height=4)
+        task._find_update_download_button = Mock(return_value=button)
+        task.run()
+        self.assertEqual("downloading", task._state)
+        task.operate_click.assert_called_with(83, 62, after_sleep=1.0)
+
+    def test_idle_home_observer_releases_input_for_daily_dispatch(self):
         scene = BD2Scene()
         login = self._task()
         login._enabled = True

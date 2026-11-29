@@ -22,8 +22,8 @@ function Connection({ core }: { core: Core }) {
   let extra = null;
   if (ui?.status.starting) {
     const progress = wait ? starterProgress(wait) : null;
-    title = t("正在通过 Starter 启动游戏");
-    detail = core.starterTask ? t("开始「{task}」时游戏没有运行，已通过 Starter 启动。", { task: coreText(core.starterTask) }) : t("游戏没有运行，已通过 Starter 启动。");
+    title = t("正在连接游戏…");
+    detail = core.starterTask ? t("「{task}」正在等待游戏窗口。", { task: coreText(core.starterTask) }) : t("正在等待游戏窗口。");
     extra = (
       <div className="wait" role="status">
         <div className="row">
@@ -63,7 +63,7 @@ function Connection({ core }: { core: Core }) {
     detail = `${t("截图 {method}", { method: core.captureText })}${interaction ? ` · ${t("交互 {method}", { method: coreText(interaction) })}` : ""}`;
   } else {
     title = t("未找到游戏窗口");
-    detail = t("游戏没有运行。开始任务时会通过 Starter 自动启动游戏；也可以先手动打开游戏，再点「刷新窗口」。");
+    detail = t("请检查下方的游戏启动方式，或手动打开游戏后点击「刷新窗口」。");
   }
 
   return (

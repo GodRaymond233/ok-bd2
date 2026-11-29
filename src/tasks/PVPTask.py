@@ -207,7 +207,8 @@ class PVPTask(BaseBD2Task):
             {
                 "竞技场战斗倍数": (
                     "目标鸡尾酒消耗倍率，支持 1～40 的任意整数（含 2 倍）。"
-                    "仅用免费鸡尾酒时，倍率最多取已确认的剩余瓶数。开战提示 AP 不足时降到 1 倍重试。"
+                    "仅用免费鸡尾酒时，倍率最多取已确认的剩余瓶数。"
+                    "开战提示 AP 不足时降到 1 倍重试。"
                 ),
                 "PVP OCR 阈值": "镜中之战流程 OCR 使用的最低可信度。",
                 "PVP 结算基准等待分钟": "1 倍自动战斗结算最长等待时间，实际等待为该值除以倍率。",
@@ -266,7 +267,7 @@ class PVPTask(BaseBD2Task):
             self.info_set("状态", "镜中之战跳过失败：未能确认返回主页。")
             return False
         if start_state == "ap_depleted":
-            outcome = self._skip_cocktail_battle("1 倍战斗所需的鲜血鸡尾酒不足")
+            outcome = self._skip_cocktail_battle("1 倍战斗所需的鲜血鸡尾酒不足", depleted=True)
             return outcome != "home_recovery_failed"
         if start_state == "ap_shortage":
             self.info_set("状态", "1 倍仍 AP 不足。")
@@ -689,7 +690,7 @@ class PVPTask(BaseBD2Task):
         else:
             balance = self._confirm_free_ap_balance()
             if balance == 0:
-                return self._skip_cocktail_battle("免费鲜血鸡尾酒已耗尽"), multiplier
+                return self._skip_cocktail_battle("免费鲜血鸡尾酒已耗尽", depleted=True), multiplier
             if balance is not None and balance < multiplier:
                 multiplier = balance
                 self.info_set("目标倍率", multiplier)
@@ -846,7 +847,7 @@ class PVPTask(BaseBD2Task):
         self.log_info("镜中之战：仅用免费鸡尾酒开关未能关闭，按当前状态继续战斗。")
         return False
 
-    def _skip_cocktail_battle(self, reason: str) -> str:
+    def _skip_cocktail_battle(self, reason: str, *, depleted: bool = False) -> str:
         """Cancel the automatic battle menu and confirm home before recording a skip."""
         self.info_set("当前阶段", "跳过并尝试返回主页")
         self.log_info(f"镜中之战：{reason}，跳过本次自动战斗。")
@@ -864,8 +865,7 @@ class PVPTask(BaseBD2Task):
             return "home_recovery_failed"
         self.info_set("状态", f"{reason}，已跳过。")
         self.info_set("PVP 跳过原因", reason)
-        if reason in ("免费鲜血鸡尾酒已耗尽", "1 倍战斗所需的鲜血鸡尾酒不足"):
-            self.info_set("PVP 鸡尾酒耗尽", True)
+        self.info_set("PVP 鸡尾酒耗尽", depleted)
         return "free_ap_unavailable"
 
     def _leave_unstarted_battle(self) -> bool:

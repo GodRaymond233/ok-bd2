@@ -1146,6 +1146,16 @@ class CollectionSkillTest(unittest.TestCase):
         self.assertFalse(archived[0]["reservation"])
 
     def test_summon_and_suppression_require_both_quotas_before_the_first_click(self):
+        collector, _, _, _ = self._skill_collector({}, {})
+        collector._open_skill_menu = Mock(return_value=True)
+        collector._use_summon_and_suppress = Mock(return_value=SkillExecutionResult(
+            False, press_again=True, review_required=True,
+        ))
+        result = collector._use_actions((SUMMON_ACTION, SUPPRESS_ACTION), card_id="Q_sp1",
+                                        map_role=CollectionMapRole.BATTLE_AREA_1)
+        self.assertTrue(result.review_required)
+        self.assertEqual(2, collector._use_summon_and_suppress.call_count)
+
         role = CollectionMapRole.BATTLE_AREA_1
         for case, free, expected in (
             ("both", True, 2),
