@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -22,6 +23,42 @@ from src.compat.dependency_guard import OCR_BUNDLE_DIR, OCR_MODEL_DIR, OCR_MODEL
 from src.desktop.backups import file_hash, regular_tree  # noqa: E402
 from src.desktop.bootstrap import REQUIRED_SHELL_VERSION, check_shell  # noqa: E402
 from src.desktop.shell_install import install_shell  # noqa: E402
+
+PARADESK_URL = (
+    "https://github.com/sinpoce/ParaDesk/releases/download/v1.2.0/ParaDesk-1.2.0.zip"
+)
+PARADESK_SHA256 = "80cc8d398f8f6c7a89ab5f7e60b02ea485a9c877a49c5cc417c1eab99f231827"
+PARADESK_FILES = (
+    "ParaDesk.exe", "ParaDesk.exe.config", "Wpf.Ui.dll",
+    "LICENSE.txt", "README.txt", "使用说明.txt",
+)
+
+
+def bundle_paradesk(root):
+    """Stage the pinned upstream portable release for both local and installer builds."""
+    root = root.resolve()
+    with urllib.request.urlopen(PARADESK_URL, timeout=60) as response:
+        data = response.read(8 * 1024 * 1024 + 1)
+    if hashlib.sha256(data).hexdigest() != PARADESK_SHA256:
+        raise ValueError("Unexpected ParaDesk archive checksum")
+    target = root / "paradesk_bundle"
+    regular_tree(target)
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        package = Path(staging) / "paradesk_bundle"
+        package.mkdir()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for name in PARADESK_FILES:
+                (package / name).write_bytes(archive.read(name))
+        shutil.copyfile(ROOT / "LICENSES/wpf-ui-3.0.5.txt", package / "WPF-UI-LICENSE.txt")
+        previous = Path(staging) / "previous"
+        if target.exists():
+            target.rename(previous)
+        try:
+            package.rename(target)
+        except OSError:
+            if previous.exists():
+                previous.rename(target)
+            raise
 
 
 def source_hash():
@@ -202,6 +239,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--prepare-core-payload", action="store_true")
+    parser.add_argument("--bundle-paradesk", action="store_true")
     parser.add_argument("--core-root", type=Path)
     parser.add_argument("--tag")
     parser.add_argument("--url", action="append", default=[])
@@ -211,11 +249,15 @@ def main():
     parser.add_argument("--repository", default=os.environ.get(
         "GITHUB_REPOSITORY", "GodRaymond233/ok-bd2"))
     arguments = parser.parse_args()
+    if arguments.bundle_paradesk:
+        bundle_paradesk(arguments.core_root or ROOT)
+        return
     if arguments.prepare_core_payload:
         if arguments.core_root is None or not arguments.tag:
             parser.error("--prepare-core-payload requires --core-root and --tag")
         inline_core_requirements(arguments.core_root, arguments.tag)
         prepare_core_payload(arguments.core_root)
+        bundle_paradesk(arguments.core_root)
         return
     if arguments.output is None or arguments.manifest is None:
         parser.error("--output and --manifest are required when building a shell")

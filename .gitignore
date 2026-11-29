@@ -57,6 +57,7 @@ htmlcov/
 # ok-script local/generated assets
 /cache/
 /ocr_bundle/
+/paradesk_bundle/
 ok/
 ok
 ok_tasks/

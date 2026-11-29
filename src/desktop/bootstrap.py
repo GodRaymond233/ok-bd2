@@ -92,16 +92,6 @@ def check_shell(directory: Path) -> Path:
     return executable
 
 
-def core_python(executable: str | None = None) -> str:
-    """The console interpreter next to ``pythonw.exe``: the shell needs working stdio."""
-    path = Path(executable or sys.executable)
-    if path.name.lower() == "pythonw.exe":
-        console = path.with_name("python.exe")
-        if console.is_file():
-            return str(console)
-    return str(path)
-
-
 # Shell flags the bootstrap passes through (checks and development only).
 FORWARDED_FLAGS = {"--smoke-test": 1, "--dev-tools": 0}
 
@@ -124,7 +114,8 @@ def shell_command(
     return [
         str(executable),
         "--core-python",
-        core_python(),
+        # Electron supplies stdio pipes, including when started through pythonw.
+        sys.executable,
         "--core-script",
         str(working_dir / entry_script),
         "--core-cwd",

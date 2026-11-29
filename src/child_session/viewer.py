@@ -1,44 +1,22 @@
-"""Native Win32 RDP viewer with a non-persistent Windows credential prompt."""
+"""Native Win32 RDP viewer using Windows child-session automatic sign-in."""
 
 import ctypes
+import logging
 import os
 import sys
 from ctypes import wintypes
+from pathlib import Path
 
 import win32con
 import win32gui
 from ok.child_session import win_api
 
 RDP_CLSID = "{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}"
-
-
-class CredUI(ctypes.Structure):
-    _fields_ = [("size", wintypes.DWORD), ("parent", wintypes.HWND),
-                ("message", wintypes.LPCWSTR), ("caption", wintypes.LPCWSTR),
-                ("banner", wintypes.HANDLE)]
-
-
-def credentials(parent):
-    username = ctypes.create_unicode_buffer(win_api.sign_in_name(), 514)
-    password = ctypes.create_unicode_buffer(514)
-    save = wintypes.BOOL(False)
-    info = CredUI(ctypes.sizeof(CredUI), parent,
-                  "请输入 Windows 账号密码（不是 PIN）。密码只用于本次连接，不会保存。",
-                  "连接 BD2 子会话", None)
-    prompt = ctypes.WinDLL("credui").CredUIPromptForCredentialsW
-    prompt.argtypes = [ctypes.POINTER(CredUI), wintypes.LPCWSTR, wintypes.HANDLE,
-                       wintypes.DWORD, wintypes.LPWSTR, wintypes.ULONG, wintypes.LPWSTR,
-                       wintypes.ULONG, ctypes.POINTER(wintypes.BOOL), wintypes.DWORD]
-    result = prompt(ctypes.byref(info), "localhost", None, 0, username, len(username),
-                    password, len(password), ctypes.byref(save), 0x40000 | 0x80 | 0x2 | 0x8)
-    if result:
-        ctypes.memset(password, 0, ctypes.sizeof(password))
-        raise RuntimeError("Windows 登录已取消或不可用")
-    return username, password
+logger = logging.getLogger(__name__)
 
 
 class Viewer:
-    def __init__(self, view_only, probe=False):
+    def __init__(self, view_only, probe=False, expected_session=None):
         import comtypes
         import comtypes.client
 
@@ -46,7 +24,7 @@ class Viewer:
         self.events = None
         self.rdp = None
         self.child = None
-        self.view_only = view_only
+        self.failed = False
         window_class = win32gui.WNDCLASS()
         window_class.lpszClassName = "OkBD2ChildSessionViewer"
         window_class.lpfnWndProc = self.window_proc
@@ -89,26 +67,25 @@ class Viewer:
         self.rdp.DesktopWidth, self.rdp.DesktopHeight = 1920, 1080
         self.rdp.AdvancedSettings9.SmartSizing = True
         self.rdp.AdvancedSettings9.EnableCredSspSupport = True
+        self.rdp.QueryInterface(self.mstsc.IMsRdpClientNonScriptable3).PromptForCredentials = False
         self.rdp.QueryInterface(self.mstsc.IMsRdpExtendedSettings).Property[
             "ConnectToChildSession"
         ] = True
         if probe:
             return
-        username, password = credentials(self.window)
-        try:
-            self.rdp.UserName = username.value
-            self.rdp.AdvancedSettings9.ClearTextPassword = password.value
-        finally:
-            ctypes.memset(password, 0, ctypes.sizeof(password))
+        if win_api.child_session_id() != expected_session:
+            raise RuntimeError("子会话状态已变化，取消连接")
+        logger.info("Connecting to the Windows child session using automatic sign-in")
         self.rdp.Connect()
         win32gui.EnableWindow(self.child, not view_only)
 
     def OnLoginComplete(self, *_):
-        self.rdp.AdvancedSettings9.ClearTextPassword = ""
+        logger.info("Windows child-session sign-in completed")
 
-    def OnDisconnected(self, *_):
-        self.rdp.AdvancedSettings9.ClearTextPassword = ""
-        win32gui.SetWindowText(self.window, "BD2 子会话已断开，请关闭后从设备页重新连接")
+    def OnDisconnected(self, reason):
+        logger.warning("Windows child-session viewer disconnected, reason=%s", reason)
+        self.failed = True
+        win32gui.PostMessage(self.window, win32con.WM_CLOSE, 0, 0)
 
     def window_proc(self, hwnd, message, wparam, lparam):
         if message == win32con.WM_CLOSE:
@@ -137,7 +114,6 @@ class Viewer:
         self.rdp = None
         if rdp is not None:
             try:
-                rdp.AdvancedSettings9.ClearTextPassword = ""
                 if rdp.Connected:
                     rdp.Disconnect()
             except COMError:
@@ -148,6 +124,12 @@ class Viewer:
 
 
 def main():
+    log_dir = Path(__file__).resolve().parents[2] / "logs"
+    log_dir.mkdir(exist_ok=True)
+    handler = logging.FileHandler(log_dir / "child_session_viewer.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
     try:
         if "--check" in sys.argv:
             viewer = Viewer(True, probe=True)
@@ -161,14 +143,21 @@ def main():
             return 0
         if not win_api.is_enabled() or win_api.in_child_session()[0]:
             raise RuntimeError("请在宿主桌面开启 Windows 子会话后连接")
-        Viewer("--view-only" in sys.argv).run()
-        return 0
+        expected_session = None
+        if "--session" in sys.argv:
+            expected_session = int(sys.argv[sys.argv.index("--session") + 1])
+        viewer = Viewer("--view-only" in sys.argv, expected_session=expected_session)
+        viewer.run()
+        return int(viewer.failed)
     except Exception:
+        logger.exception("Windows child-session viewer failed")
         if "--check" in sys.argv:
             print("Native RDP control check failed", file=sys.stderr)
             return 1
-        win32gui.MessageBox(0, "子会话连接未完成。请检查 Windows 版本、账号密码及系统策略。",
-                            "BD2 子会话", win32con.MB_OK | win32con.MB_ICONERROR)
+        win32gui.MessageBox(
+            0, "子会话连接未完成。请检查分身桌面是否空闲，以及 Windows 自动登录设置。",
+            "BD2 子会话", win32con.MB_OK | win32con.MB_ICONERROR,
+        )
         return 1
 
 

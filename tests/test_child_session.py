@@ -16,6 +16,7 @@ from src.child_session.compat import BD2AgentClient, BD2ChildSessionCapture
 from src.child_session.controller import ChildSessionController
 from src.child_session.input import MouseInput
 from src.child_session.interaction import BD2ChildSessionInteraction, window_context
+from src.child_session.paradesk import ParaDeskViewer
 from src.config import config
 from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
@@ -158,10 +159,12 @@ class ChildSessionTest(unittest.TestCase):
 
     def test_lifecycle_keeps_game_on_disconnect_and_requires_explicit_logoff(self):
         manager = SimpleNamespace(config={"capture": "ChildSession"}, set_capture=Mock())
-        controller = ChildSessionController(manager)
+        with patch("src.child_session.controller.Config", return_value={}):
+            controller = ChildSessionController(manager)
         self.addCleanup(controller.close)
         controller.client = Mock()
         controller.viewer = Mock()
+        viewer = controller.viewer
         controller.viewer.poll.return_value = None
         with (
             patch("src.child_session.controller.host.remove_autostart"),
@@ -171,10 +174,84 @@ class ChildSessionTest(unittest.TestCase):
         ):
             controller.close()
             logoff.assert_not_called()
-            controller.client.try_call.assert_not_called()
+            controller.client.try_call.assert_called_once_with("ping")
+            viewer.run.assert_called_once_with("--detach")
             controller.logoff()
             logoff.assert_called_once_with(3, wait=False)
             manager.set_capture.assert_called_once_with("windows")
+
+    def test_existing_foreign_session_is_neither_opened_nor_logged_off(self):
+        controller = ChildSessionController.__new__(ChildSessionController)
+        controller.lock = threading.RLock()
+        controller.viewer = None
+        controller.client = Mock()
+        controller.client.try_call.return_value = None
+        controller.disconnect = Mock()
+        with (
+            patch("src.child_session.controller.win_api.is_enabled", return_value=True),
+            patch(
+                "src.child_session.controller.win_api.in_child_session", return_value=(False, ""),
+            ),
+            patch("src.child_session.controller.win_api.child_session_id", return_value=3),
+            patch("src.child_session.controller.subprocess.Popen") as launch,
+            patch("src.child_session.controller.win_api.logoff") as logoff,
+        ):
+            for action in (controller.connect, controller.logoff):
+                with self.assertRaisesRegex(ValueError, "已被占用"):
+                    action()
+            launch.assert_not_called()
+            logoff.assert_not_called()
+            controller.disconnect.assert_not_called()
+
+    def test_auto_open_waits_for_agent_and_uses_manual_viewer(self):
+        controller = ChildSessionController.__new__(ChildSessionController)
+        controller.manager = Mock()
+        controller.viewer = None
+        controller.client = Mock()
+        controller.client.try_call.side_effect = [None, {"ok": True}]
+        viewer = Mock()
+        viewer.poll.return_value = None
+        controller.connect = Mock(side_effect=lambda **_: setattr(controller, "viewer", viewer))
+        controller.disconnect = Mock()
+        cancel = threading.Event()
+        with patch("src.child_session.controller.win_api.is_enabled", return_value=True):
+            self.assertTrue(controller.prepare_start(cancel, Mock()))
+        controller.connect.assert_called_once_with(view_only=False, select_capture=False)
+        controller.manager.set_capture.assert_called_once_with("ChildSession")
+        controller.disconnect.assert_not_called()
+
+    def test_paradesk_viewer_uses_official_start_and_manual_mode_commands(self):
+        executable = Path("ParaDesk.exe").resolve()
+        with (
+            patch.object(ParaDeskViewer, "find_executable", return_value=executable),
+            patch.object(ParaDeskViewer, "run", return_value=0) as cli,
+            patch("src.child_session.paradesk.win_api.child_session_id", return_value=None),
+            patch("src.child_session.paradesk.subprocess.Popen") as launch,
+        ):
+            launch.return_value.poll.side_effect = [None, 0]
+            viewer = ParaDeskViewer(".", view_only=False, expected_session=None)
+            self.assertIsNone(viewer.poll())
+            self.assertFalse(viewer.connected)
+            self.assertIsNone(viewer.poll())
+            self.assertTrue(viewer.connected)
+            self.assertEqual([executable, "--start", "--wait", "--json"], launch.call_args.args[0])
+            cli.assert_called_with("--view-only", "off")
+
+    def test_auto_open_cancellation_closes_only_the_new_viewer(self):
+        controller = ChildSessionController.__new__(ChildSessionController)
+        controller.manager = Mock()
+        controller.viewer = None
+        controller.client = Mock()
+        cancel = threading.Event()
+        controller.client.try_call.side_effect = lambda *_: cancel.set()
+        viewer = Mock()
+        viewer.poll.return_value = None
+        controller.connect = Mock(side_effect=lambda **_: setattr(controller, "viewer", viewer))
+        controller.disconnect = Mock()
+        with patch("src.child_session.controller.win_api.is_enabled", return_value=True):
+            self.assertFalse(controller.prepare_start(cancel, Mock()))
+        controller.manager.set_capture.assert_not_called()
+        controller.disconnect.assert_called_once()
 
     def test_agent_state_file_is_private_to_the_current_user(self):
         import win32security

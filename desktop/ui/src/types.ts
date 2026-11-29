@@ -311,6 +311,9 @@ export interface CaptureUi {
 }
 
 export interface ChildSessionState {
+  auto_open?: boolean;
+  occupied?: boolean;
+  connection_failed?: boolean;
   enabled: boolean;
   selected: boolean;
   ready: boolean;

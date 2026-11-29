@@ -190,7 +190,14 @@ function ChildSession({ core }: { core: Core }) {
     return () => { cancelled = true; clearInterval(timer); };
   }, []);
   if (!state) return null;
-  const locked = working || core.busy || Boolean(core.ui?.maintenance || core.ui?.diagnostic_pause);
+  const connectionStatus = state.ready ? "子会话已就绪"
+    : state.occupied ? "分身桌面已被占用，请先在 ParaDesk 关闭分身桌面"
+    : state.connection_failed ? "ParaDesk 启动失败，请检查 ParaDesk 设置"
+    : state.viewer ? "正在等待 ParaDesk 分身就绪"
+    : "尚未连接子会话";
+  const locked = working || core.busy || Boolean(
+    core.ui?.status.starting || core.ui?.maintenance || core.ui?.diagnostic_pause,
+  );
   const act = (action: "enable" | "connect" | "disconnect" | "logoff") => {
     if (action === "logoff" && !window.confirm(t("注销会关闭子会话中的游戏，确定继续？"))) return;
     setWorking(true);
@@ -200,14 +207,24 @@ function ChildSession({ core }: { core: Core }) {
   return <div className="card devcard">
     <div className="bh">{t("Windows 子会话（实验）")}</div>
     <div className="pad stack">
-      <div className="dsc">{t("游戏在独立桌面中运行。首次连接需 Windows 账号密码（不是 PIN），仅用于本次登录，不保存。家庭版与游戏兼容性尚待验证。")}</div>
-      <div role="status">{state.ready ? t("子会话已就绪") : state.viewer ? t("请在查看器中完成 Windows 登录，等待连接就绪") : t("尚未连接子会话")}</div>
+      <div className="dsc">{t("通过 ParaDesk 打开分身桌面。若 MaaEnd 正在使用分身，请先在 ParaDesk 关闭桌面。")}</div>
+      <label className="row">
+        <input type="checkbox" checked={state.auto_open ?? false} disabled={locked} onChange={(event) => {
+          const enabled = event.target.checked;
+          setWorking(true);
+          void core.act(async () => setState(await api.childSessionAction("auto-open", { enabled })))
+            .finally(() => setWorking(false));
+        }} />
+        {t("启动游戏或任务时自动打开子窗口")}
+      </label>
+      {state.auto_open && <div className="dsc">{t("自动打开的子窗口允许手动操作。使用 UU 远程时，连接可能断开或切到子会话。")}</div>}
+      <div role="status">{t(connectionStatus)}</div>
       <label className="row"><input type="checkbox" checked={manual} disabled={locked || state.viewer} onChange={(event) => setManual(event.target.checked)} />{t("允许在查看器中手动操作（游戏设置完成后用仅查看模式重连）")}</label>
       <div className="row">
         {!state.enabled && <button className="btn sm" disabled={locked} onClick={() => act("enable")}>{t("开启 Windows 子会话")}</button>}
-        <button className="btn sm primary" disabled={locked || !state.enabled || state.viewer} onClick={() => act("connect")}>{t("连接查看器")}</button>
+        <button className="btn sm primary" disabled={locked || !state.enabled || state.viewer || state.occupied} onClick={() => act("connect")}>{t("连接查看器")}</button>
         <button className="btn sm" disabled={locked || !state.viewer} onClick={() => act("disconnect")}>{t("断开查看器")}</button>
-        <button className="btn sm" disabled={locked || state.session === null} onClick={() => act("logoff")}>{t("注销并关闭游戏")}</button>
+        <button className="btn sm" disabled={locked || !state.ready} onClick={() => act("logoff")}>{t("注销并关闭游戏")}</button>
       </div>
       <div className="why">{t("子会话固定 1920 × 1080，请把游戏设为 16:9 全屏或无边框。关闭客户端或查看器会保留游戏；更新、卸载前请先注销子会话。")}</div>
     </div>

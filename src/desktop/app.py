@@ -258,6 +258,30 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
         runtime.child_session = ChildSessionController(runtime.device_manager)
     controller = runtime.ok.headless_app.start_controller
     original_start = controller.start
+    if runtime.child_session is not None:
+        child = runtime.child_session
+        original_start_device = controller.start_device
+
+        def child_start_status(message, seconds):
+            communicate.starting_emulator.emit(False, message, seconds)
+
+        def start_device(*args, **kwargs):
+            if child.auto_open:
+                try:
+                    ready = child.prepare_start(
+                        controller._cancel_requested, child_start_status,
+                    )
+                except (ValueError, RuntimeError, OSError) as error:
+                    communicate.starting_emulator.emit(True, str(error), 0)
+                    return False
+                if not ready or controller._cancelled():
+                    communicate.starting_emulator.emit(True, None, 0)
+                    return False
+                # Device discovery ran before the viewer connected.
+                return original_start_device(initial_refresh_done=False)
+            return original_start_device(*args, **kwargs)
+
+        controller.start_device = start_device
 
     def refuse_legacy():
         message = legacy_check() if legacy_check is not None else None
@@ -892,6 +916,8 @@ def create_app(
             try:
                 if action == "enable":
                     return child.enable()
+                if action == "auto-open" and type(body.get("enabled")) is bool:
+                    return child.set_auto_open(body["enabled"])
                 if action == "connect":
                     return child.connect(view_only=not bool(body.get("manual")))
                 if action == "disconnect":
