@@ -364,9 +364,11 @@ class DailyBatchTaskTest(unittest.TestCase):
         )
 
     def test_cocktail_skip_remains_incomplete_and_can_run_again_today(self):
+        self.enterContext(mock.patch.object(scheduler, "pvp_settlement_end_ts", return_value=None))
         calls = []
         child = _ChildTask("镜中之战", calls)
         child._skip_weekly_settlement = lambda: False
+        child.recover_daily_home = lambda: True
         child.info = {"PVP 跳过原因": "免费鲜血鸡尾酒已耗尽", "PVP 鸡尾酒耗尽": True}
         task, _ = self.make_task({PVPTask: child}, (DailyBatchChild(child.name, PVPTask),),
                                  {"启用": True, child.name: True, "完成日常后自动关机": True})

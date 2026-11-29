@@ -431,7 +431,10 @@ class HomeModalTest(unittest.TestCase):
     def test_edge_fallback_rejects_content_and_normal_home(self):
         frame = _popup_frame(with_glyph=False)
         self.assertIsNone(modal_backdrop_point(frame, REAL_PANEL))
-        frame[:, :40] = 30
+        frame[:, :round(WIDTH * .03)] = 30
+        task = home_task()
+        task.dismiss_home_announcement(frame, (False, 2, 250., "抽抽乐"), "测试")
+        self.assertEqual([], task.clicks)
         self.assertEqual((.01, .5), modal_backdrop_point(frame, REAL_PANEL))
         frame[520:550, :20] = 55
         self.assertEqual((.01, .5), modal_backdrop_point(frame, REAL_PANEL))
