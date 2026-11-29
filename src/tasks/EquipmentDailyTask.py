@@ -34,7 +34,6 @@ from src.tasks.equipment_daily import (
     RefinementConflict,
     dismantle_check_point,
     dismantle_grade_points,
-    dismantle_selection_matches,
     equipment_daily_cycle,
     grid_blank_rows,
     refinement_value,
@@ -263,9 +262,9 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     timeout=2.5,
                 )
                 if selected is not None:
-                    if dismantle_selection_matches(candidate_frame, selected.frame, target):
-                        return selected
-                    return None
+                    # 选中计数从 x/2000 变成 1/2000 就是画面实证，不再比对卡片金边：
+                    # 描边亮度随卡面颜色浮动，之前就因为差 3 个色阶把成功误判成失败。
+                    return selected
                 screen = self._read_equipment()
                 if (
                     not unselected_page(screen)

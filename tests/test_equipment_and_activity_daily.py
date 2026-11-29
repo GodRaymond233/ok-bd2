@@ -21,7 +21,6 @@ from src.tasks.equipment_daily import (
     REFINE_SKIPPED,
     REFINE_STEP,
     EquipmentScreen,
-    dismantle_card_selected,
     dismantle_grade_points,
     equipment_ready_for_season_pass,
 )
@@ -214,15 +213,9 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._scroll_to_bottom = Mock(return_value=selecting)
                 task._grade_points = Mock(return_value=points)
                 task._record_step = Mock()
-                with (
-                    patch(
-                        "src.tasks.EquipmentDailyTask.dismantle_selection_matches",
-                        return_value=True,
-                    ),
-                    patch(
-                        "src.tasks.EquipmentDailyTask.dismantle_check_point",
-                        return_value=(0.93, 0.93),
-                    ),
+                with patch(
+                    "src.tasks.EquipmentDailyTask.dismantle_check_point",
+                    return_value=(0.93, 0.93),
                 ):
                     self.assertFalse(task._dismantle_once(inventory, "cycle"))
                 task._record_step.assert_not_called()
@@ -881,38 +874,6 @@ class QuickSuppressionTaskTest(unittest.TestCase):
 
 
 class DismantleScrollBounceAndClipTest(unittest.TestCase):
-    def test_dismantle_card_selected_tolerates_viewport_clipped_rows(self):
-        gold_bgr = (30, 170, 210)
-
-        def draw_gold_edges(center_x, center_y, *, top=True, bottom=True, left=True, right=True):
-            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-            if top:
-                frame[center_y - 58 : center_y - 54, center_x - 45 : center_x + 45] = gold_bgr
-            if bottom:
-                frame[center_y + 54 : center_y + 58, center_x - 45 : center_x + 45] = gold_bgr
-            if left:
-                frame[center_y - 45 : center_y + 45, center_x - 58 : center_x - 54] = gold_bgr
-            if right:
-                frame[center_y - 45 : center_y + 45, center_x + 54 : center_x + 58] = gold_bgr
-            return frame
-
-        interior = (0.735, 0.50)
-        ix, iy = round(interior[0] * 1920), round(interior[1] * 1080)
-        self.assertTrue(dismantle_card_selected(draw_gold_edges(ix, iy), interior))
-        self.assertFalse(dismantle_card_selected(draw_gold_edges(ix, iy, top=False), interior))
-
-        clipped_top = (0.735, 0.202)
-        cx, cy = round(clipped_top[0] * 1920), round(clipped_top[1] * 1080)
-        self.assertTrue(
-            dismantle_card_selected(draw_gold_edges(cx, cy, top=False), clipped_top)
-        )
-        self.assertFalse(
-            dismantle_card_selected(draw_gold_edges(cx, cy, bottom=False), clipped_top)
-        )
-        self.assertFalse(
-            dismantle_card_selected(draw_gold_edges(cx, cy, top=False, left=False), clipped_top)
-        )
-
     def test_scroll_to_bottom_settles_bounce_and_scan_tolerates_snap_back(self):
         def grid_frame(row_y_list):
             frame = np.full((1080, 1920, 3), 25, dtype=np.uint8)
@@ -952,22 +913,19 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
         before = grid_frame([])
         before.frame[485:485 + h, 811:811 + w] = badge
         target, = task._grade_points(before.frame)
-        x, y = round(target[0] * 1920), round(target[1] * 1080) + 32
-        task.operate_click = Mock()
-        for shift, valid in ((32, True), (-98, False)):
+        # 选中计数从 0/xxx 变成 1/xxx 就是画面实证；滚动回弹后即使卡片位置变了也照样接受，
+        # 由后续绿色对勾（dismantle_check_point）把关。
+        for shift in (32, -98):
             with self.subTest(shift=shift):
+                task.operate_click = Mock()
                 after = grid_frame([])
                 after.selection_count = 1
                 top = 485 + shift
                 after.frame[top:top + h, 811:811 + w] = badge // 2
-                gold = (30, 170, 210)
-                after.frame[y - 58:y - 54, x - 45:x + 45] = gold
-                after.frame[y + 54:y + 58, x - 45:x + 45] = gold
-                after.frame[y - 45:y + 45, x - 58:x - 54] = gold
-                after.frame[y - 45:y + 45, x + 54:x + 58] = gold
                 task._wait_equipment = Mock(return_value=after)
                 selected = task._scan_selection_tab(before, before.inventory)
-                self.assertIs(selected, after if valid else None)
+                self.assertIs(selected, after)
+                self.assertEqual([target], [c.args for c in task.operate_click.call_args_list])
 
 
 class ActivityBannerFallbackTest(unittest.TestCase):
