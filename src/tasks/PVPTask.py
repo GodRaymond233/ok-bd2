@@ -680,9 +680,11 @@ class PVPTask(BaseBD2Task):
             if balance == 0:
                 return self._skip_cocktail_battle("免费鲜血鸡尾酒已耗尽"), multiplier
             if balance is not None and balance < multiplier:
-                multiplier = 1
+                multiplier = balance
                 self.info_set("目标倍率", multiplier)
-                self.log_info(f"镜中之战：免费鲜血鸡尾酒剩余 {balance}，按 1 倍执行。")
+                self.log_info(
+                    f"镜中之战：免费鲜血鸡尾酒剩余 {balance}，按 {multiplier} 倍执行。"
+                )
             if not self._ensure_free_ap_enabled():
                 return self._skip_cocktail_battle("未能开启仅用免费鸡尾酒"), multiplier
         if not self._ensure_multiplier(multiplier):

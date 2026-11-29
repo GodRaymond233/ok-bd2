@@ -617,7 +617,9 @@ class PVPTaskTest(unittest.TestCase):
                 "免费鲜血鸡尾酒已耗尽",
             ),
             (False, ["0/40", "7/40", "无法识别"], True, "started", 40, 1, ""),
-            (False, ["7/40", "7/40"], True, "started", 1, 1, ""),
+            (False, ["7/40", "7/40"], True, "started", 7, 1, ""),
+            (False, ["10/40", "10/40"], True, "started", 10, 1, ""),
+            (False, ["40/40", "40/40"], True, "started", 40, 1, ""),
             (
                 False,
                 ["40/40", "40/40"],
