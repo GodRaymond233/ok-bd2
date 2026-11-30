@@ -222,6 +222,24 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._record_step.assert_not_called()
                 self.assertEqual(3, task.operate_click.call_count)
 
+    def test_dismantle_prefers_n_on_same_screen_and_accepts_r_without_n(self):
+        frame = np.full((1080, 1920, 3), 65, dtype=np.uint8)
+        for n_visible, expected in ((True, "N"), (False, "R")):
+            with self.subTest(n_visible=n_visible):
+                task = self.task()
+                selecting = SimpleNamespace(frame=frame, inventory=(331, 500), selection_count=0)
+                selected = SimpleNamespace(frame=frame, inventory=(331, 500), selection_count=1)
+                task._scroll_to_bottom = Mock(return_value=selecting)
+                task._read_equipment = Mock(return_value=selecting)
+                task._wait_equipment = Mock(return_value=selected)
+                points = {("R",): [(.47, .8)], ("N",): [(.40, .8)] if n_visible else []}
+                task._grade_points = Mock(side_effect=lambda _, grade: points[grade])
+                result = task._scan_selection_tab(selecting, selecting.inventory)
+                self.assertEqual((selected, expected), result)
+                task.operate_click.assert_called_once_with(
+                    *points[(expected,)][0], name=f"选择一件 {expected} 级装备", after_sleep=.45,
+                )
+
     def test_dismantle_dialog_retries_once_when_selection_remains_unchanged(self):
         frame = np.full((1080, 1920, 3), 65, dtype=np.uint8)
         before = (438, 1000)
@@ -254,29 +272,32 @@ class EquipmentFlowTest(unittest.TestCase):
                     [c.kwargs["name"] for c in task.operate_click.call_args_list],
                 )
 
-    def test_dismantle_reward_accepts_only_powder_only_dialogs(self):
+    def test_dismantle_reward_distinguishes_n_and_r_from_sr_and_ur(self):
         title, cancel = ("分解", 0.5, 0.419), ("取消", 0.455, 0.589)
         confirm = ("分解", 0.544, 0.589)
         powder_only = "共分解1个装备。通过分解可以获得3个精炼粉末。"
         with_stone = "共分解1个装备。通过分解可以获得55个精炼粉末 / 5个精炼石。"
         with_crystal = "共分解1个装备。通过分解可以获得156个精炼粉末 / 45个精炼水晶。"
         garbled_stone = "共分解1个装备。通过分解可以获得55个精炼粉末 / 5个精炼右。"
-        sr_notice = "共分解1个装备。通过分解可以获得720个精炼粉末。"
-        for text, extra, accepted in (
-            (powder_only, (), True),
-            (with_stone, (), False),
-            (with_crystal, (), False),
-            (garbled_stone, (), False),
-            (sr_notice, (("SR以上装备", 0.5, 0.5),), False),
+        ur = "共分解1个装备。通过分解可以获得720个精炼粉末 / 45个精炼水晶。"
+        sr_warning = (("SR以上装备", 0.5, 0.5),)
+        exclusive_warning = (("专用装备", 0.5, 0.5),)
+        for text, extra, grade in (
+            (powder_only, (), "N"),
+            (with_stone, exclusive_warning, "R"),
+            (with_crystal, (*exclusive_warning, *sr_warning), None),
+            (ur, sr_warning, None),
+            (garbled_stone, (), None),
+            (powder_only, sr_warning, None),
         ):
             with self.subTest(text=text):
                 screen = equipment_screen((title, (text, 0.496, 0.468), *extra, cancel, confirm))
                 reward = screen.dismantle_reward
                 self.assertEqual(1, reward[0])
-                self.assertEqual(accepted, reward[3])
+                self.assertEqual(grade, reward[3])
                 self.assertEqual(screen.dismantle_dialog, reward[:2])
 
-    def test_dismantle_cancels_non_n_dialog_and_reselects_with_longer_wait(self):
+    def test_dismantle_cancels_mismatched_dialog_and_reselects_r(self):
         before = (438, 1000)
         bag = equipment_screen((("装备438/1000", 0.20, 0.05), ("一键分解", 0.89, 0.93)))
         selecting = equipment_screen(
@@ -295,17 +316,17 @@ class EquipmentFlowTest(unittest.TestCase):
                 *headers[1:],
             )
         )
-        powder = equipment_screen(
+        stone = equipment_screen(
             (
                 headers[0],
-                ("共分解1个装备。通过分解可以获得3个精炼粉末。", 0.496, 0.468),
+                ("共分解1个装备。通过分解可以获得55个精炼粉末 / 5个精炼石。", 0.496, 0.468),
                 *headers[1:],
             )
         )
         task = self.task()
         task._enter_dismantle_selection = Mock(return_value=selecting)
-        task._scan_selection_tab = Mock(return_value=selected)
-        task._open_dismantle_dialog = Mock(side_effect=[crystal, powder])
+        task._scan_selection_tab = Mock(side_effect=[(selected, "N"), (selected, "R")])
+        task._open_dismantle_dialog = Mock(side_effect=[crystal, stone])
         task._read_equipment = Mock(return_value=selecting)
         task._leave_selection_page = Mock(return_value=bag)
         task._record_step = Mock()
@@ -317,7 +338,7 @@ class EquipmentFlowTest(unittest.TestCase):
             task._scan_selection_tab.call_args_list,
         )
         self.assertEqual(
-            ["取消非 N 级分解", "分解一件装备"],
+            ["取消品质未确认的分解", "分解一件装备"],
             [c.kwargs["name"] for c in task.operate_click.call_args_list],
         )
         task._leave_selection_page.assert_called_once_with(selecting)
@@ -357,6 +378,41 @@ class EquipmentFlowTest(unittest.TestCase):
             "已复核粉末余量 1015101、金币余量 3391827",
             [c.args[1] for c in task.info_set.call_args_list if c.args[0] == "精炼扣款复核"][-1],
         )
+
+    def test_refine_reopens_equipment_when_zero_selection_returns_home(self):
+        selection = equipment_screen((
+            ("装备331/500", .20, .05), ("请选择需要分解的装备。", .45, .915),
+            ("0/2000", .40, .96),
+        ))
+        home = equipment_screen((("我的小屋", .10, .92), ("背包", .19, .92), ("抽抽乐", .30, .92)))
+        bag = equipment_screen((("装备331/500", .20, .05), ("一键分解", .89, .93)))
+        for destination, reopened in ((home, bag), (bag, None), (home, None)):
+            with self.subTest(home=destination is home, reopened=reopened is not None):
+                task = self.task()
+                del task._open_inventory
+                task._click_top_left_back = Mock(return_value=True)
+                task._read_equipment = Mock(return_value=home)
+                task._frame_confirms_home = Mock(return_value=True)
+                views = iter((destination, reopened))
+
+                def observe(predicate, **_):
+                    view = next(views, None)
+                    return view if view is not None and predicate(view) else None
+
+                task._wait_equipment = Mock(side_effect=observe)
+                task._apply_refinement_filter = Mock(return_value=False)
+                self.assertFalse(task._refine_once(selection, "cycle"))
+                task._click_top_left_back.assert_called_once_with(selection.frame, 1)
+                if destination is home:
+                    self.assertEqual(["打开背包"], [
+                        click.kwargs["name"] for click in task.operate_click.call_args_list
+                    ])
+                else:
+                    task.operate_click.assert_not_called()
+                if destination is bag or reopened is not None:
+                    task._apply_refinement_filter.assert_called_once_with(bag, False)
+                else:
+                    task._apply_refinement_filter.assert_not_called()
 
     def test_refine_once_requires_matching_scores_cost_and_exclusive_detail(self):
         grid = equipment_screen((
@@ -1018,7 +1074,7 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
         before = grid_frame([])
         before.frame[485:485 + h, 811:811 + w] = badge
         # 选中计数变成 1 就是画面实证：列表滚到哪一行、卡片被选中的高亮怎么画，
-        # 都不再影响判定；是不是 N 级交给分解确认弹窗的奖励文字复核。
+        # 都不再影响判定；品质交给分解确认弹窗的奖励文字复核。
         for shift in (32, -98):
             with self.subTest(shift=shift):
                 after = grid_frame([])
@@ -1030,7 +1086,7 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
                 task.operate_click = Mock()
                 task._leave_selection_page = Mock()
                 selected = task._scan_selection_tab(before, before.inventory)
-                self.assertIs(selected, after)
+                self.assertEqual((after, "N"), selected)
                 self.assertEqual(1, task.operate_click.call_count)
                 task._leave_selection_page.assert_not_called()
 
