@@ -23,7 +23,6 @@ from src.tasks.map_trade.action_icons import (
 from src.tasks.map_trade.collector_constants import (
     ABSORB_ACTION,
     ABSORB_SEARCH_MARGIN_SECONDS,
-    ACTION_AFTER_CLICK_SECONDS,
     ACTION_FAILURE_FEEDBACK,
     ACTION_FEEDBACK_CHARACTER_RATIO,
     ACTION_FEEDBACK_RELATIVE_ROI,
@@ -48,6 +47,7 @@ from src.tasks.map_trade.collector_constants import (
     SKILL_GROUP_SWITCH_SETTLE_SECONDS,
     SKILL_OCR_FALLBACK_UPSCALE,
     SKILL_OCR_UPSCALE,
+    SKILL_PRESS_SECONDS,
     SUMMON_ACTION,
     SUMMON_ANIMATION_MIN_SECONDS,
     SUMMON_SETTLE_TIMEOUT,
@@ -171,7 +171,7 @@ class SkillExecutionMixin:
         self._status("导航状态", "目标地图已确认，优先压制")
         try:
             self.vision.click_client(
-                detection.match.center, frame.shape, after_sleep=ACTION_AFTER_CLICK_SECONDS,
+                detection.match.center, frame.shape, down_time=SKILL_PRESS_SECONDS,
             )
         except Exception as error:
             if getattr(error, "input_not_dispatched", False):
@@ -821,7 +821,7 @@ class SkillExecutionMixin:
         self.vision.click_client(
             detection.match.center,
             frame.shape,
-            after_sleep=ACTION_AFTER_CLICK_SECONDS,
+            down_time=SKILL_PRESS_SECONDS,
         )
         feedback = self._read_action_feedback(search_action)
         if feedback.outcome == "failure" or (
@@ -1191,7 +1191,7 @@ class SkillExecutionMixin:
             self.vision.click_client(
                 fresh.match.center,
                 frame.shape,
-                after_sleep=ACTION_AFTER_CLICK_SECONDS,
+                down_time=SKILL_PRESS_SECONDS,
             )
         except Exception as error:
             if getattr(error, "input_not_dispatched", False):

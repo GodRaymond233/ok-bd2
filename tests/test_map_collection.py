@@ -598,8 +598,8 @@ class CollectionSkillTest(unittest.TestCase):
             match=lambda *_args: MatchResult(-1.0, (0, 0), (0, 0)),
             passes=lambda *_args: False,
             ocr_text=lambda _frame, name, **_kwargs: "87" if name == "探查倒计时" else "",
-            click_client=lambda center, shape, after_sleep=0: clicks.append(
-                (center, shape, after_sleep)
+            click_client=lambda center, shape, after_sleep=0, *, down_time=None: clicks.append(
+                (center, shape, down_time)
             ),
         )
         progress = ProgressStore(
@@ -1254,6 +1254,7 @@ class CollectionSkillTest(unittest.TestCase):
                     self.assertIsNone(progress.get_action_record("Q_sp1", role, "压制"))
                     self.assertTrue(result.review_required)
                 if case == "both":
+                    self.assertEqual([0.08, 0.08], [click[2] for click in clicks])
                     self.assertLess(
                         events.index(("feedback", "压制")), events.index(("post", "召集"))
                     )
