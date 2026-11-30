@@ -30,6 +30,9 @@ DISMANTLE_GRADE_FILES = {
 DISMANTLE_SKIPPED = object()
 REFINE_SKIPPED = object()
 _DISMANTLE_GRADE_THRESHOLDS = {"N": 0.84, "R": 0.86, "SR": 0.80}
+# 只分解 N 级装备：N 级弹窗只给精炼粉末，选错时能从奖励文字上看出来。
+# R/SR 一律不主动选，避免误分解有价值装备。
+DISMANTLE_TARGET_GRADES = ("N",)
 # 装备卡片网格（相对坐标），用于限定装备分数的识别范围。
 GRID_BOUNDS = (0.36, 0.10, 1.0, 0.94)
 # 顶部五个装备分类页签。全部装备视图没有高亮的分类。
@@ -52,7 +55,13 @@ GRID_CELL_SIZE = (0.0653, 0.1208)
 GRID_COLUMNS = 8
 GRID_ROWS = 6
 EMPTY_CELL_MEAN = 45.0
-REFINE_BALANCE_BOUNDS = (0.775, 0.022, 0.965, 0.082)
+# 精炼页顶部的粉末/金币余额有两套布局：旧版贴右上角，新版在顶部中间
+# （2026-11-30 实机 2560x1440 上 1,015,101 与 3,391,827 居中排在标题行下方）。
+# 先读旧版位置，读不到再读中间位置：老客户端行为不变，新布局也能读到。
+REFINE_BALANCE_LAYOUTS = (
+    ((0.782, 0.026, 0.854, 0.079), (0.865, 0.026, 0.959, 0.079)),
+    ((0.434, 0.034, 0.500, 0.074), (0.520, 0.034, 0.596, 0.074)),
+)
 REFINE_SCORE_BOUNDS = ((0.875, 0.226, 0.935, 0.292), (0.738, 0.719, 0.803, 0.775))
 # Full-frame OCR can read the upper badge's purple left wing as a separate digit.
 REFINE_SCORE_TEXT_BOUNDS = ((0.896, 0.226, 0.912, 0.292), REFINE_SCORE_BOUNDS[1])
@@ -219,7 +228,12 @@ class EquipmentScreen:
         return int(match.group(1)) if prompt and match else None
 
     @property
-    def dismantle_dialog(self):
+    def dismantle_reward(self):
+        """确认弹窗的（数量, 分解按钮, 取消按钮, 是否只出精炼粉末）。
+
+        N 级装备只产出精炼粉末；同一行里出现精炼石、精炼水晶或「SR以上」
+        提示，说明选中的不是 N 级装备，不能确认分解。
+        """
         _, cancel = self.find(r"取消", (0.36, 0.57, 0.49, 0.69))
         _, confirm = self.find(r"分解", (0.49, 0.57, 0.62, 0.69))
         if cancel is None or confirm is None or abs(cancel[1] - confirm[1]) > 0.02:
@@ -230,11 +244,28 @@ class EquipmentScreen:
         _, title = self.find(r"分解", (0.39, button_y - 0.35, 0.56, button_y - 0.13))
         if title is None:
             return None
-        count, _ = self.find(
-            r".*共分解(\d+)个装备.*",
-            (0.31, title[1] + 0.015, 0.68, button_y - 0.075),
+        bounds = (0.31, title[1] + 0.015, 0.68, button_y - 0.075)
+        count, _ = self.find(r".*共分解(\d+)个装备.*", bounds)
+        if count is None:
+            return None
+        body = " ".join(
+            text
+            for text, x, y in self.labels
+            if bounds[0] < x < bounds[2] and bounds[1] < y < bounds[3]
         )
-        return (int(count.group(1)), confirm) if count else None
+        only_powder = bool(
+            re.search(r"精炼粉[末未]", body)
+            and not re.search(r"精炼石|水晶|sr以上", body, re.IGNORECASE)
+            # 只有 N 级的奖励是一行一项；出现「粉末 / 石或水晶」的分隔符也不是 N。
+            and "/" not in body
+            and "／" not in body
+        )
+        return int(count.group(1)), confirm, cancel, only_powder
+
+    @property
+    def dismantle_dialog(self):
+        reward = self.dismantle_reward
+        return reward[:2] if reward else None
 
     @cached_property
     def _dismantle_result_labels(self):
@@ -312,10 +343,11 @@ class EquipmentScreen:
 
     def refine_currency_amounts(self):
         amount = r"([0-9]+(?:,[0-9]{3})*)"
-        powder, _ = self.find(amount, (0.782, 0.026, 0.854, 0.079))
-        gold, _ = self.find(amount, (0.865, 0.026, 0.959, 0.079))
-        if powder and gold:
-            return tuple(int(match.group(1).replace(",", "")) for match in (powder, gold))
+        for powder_bounds, gold_bounds in REFINE_BALANCE_LAYOUTS:
+            powder, _ = self.find(amount, powder_bounds)
+            gold, _ = self.find(amount, gold_bounds)
+            if powder and gold:
+                return tuple(int(match.group(1).replace(",", "")) for match in (powder, gold))
         return None
 
     def refinement_score_badges(self):
@@ -472,11 +504,13 @@ def _grade_mask(frame, grade):
     return mask.astype(np.uint8)
 
 
-def dismantle_grade_points(frame, grade_templates):
-    """Find bright N/R/SR badges and order their cards from the bottom right."""
+def dismantle_grade_points(frame, grade_templates, grades=None):
+    """Find bright grade badges and order their cards from the bottom right."""
     scaled = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
     points = []
     for grade, source in grade_templates.items():
+        if grades is not None and grade not in grades:
+            continue
         template = _grade_mask(source, grade)
         height, width = template.shape
         for center in range(821, 1704, 126):
@@ -492,71 +526,6 @@ def dismantle_grade_points(frame, grade_templates):
                 points.append(((badge_x - 40) / 1920, (badge_y + 44) / 1080))
                 scores[max(0, y - height) : y + height, :] = 0
     return sorted(points, key=lambda point: (-round(point[1] / 0.006), -point[0]))
-
-
-def dismantle_selection_matches(before, after, target):
-    """Track the eligible grade badge through scrolling and the dim selection overlay."""
-    if before.shape != after.shape:
-        return False
-    h, w = before.shape[:2]
-    x, y = target
-    # The grade occupies the upper-right corner of the card, outside the selection glyph.
-    left, right = round((x + 0.0105) * w), round((x + 0.0265) * w)
-    top, bottom = round((y - 0.048) * h), round((y - 0.0315) * h)
-    if not (0 <= left < right <= w and 0 <= top < bottom <= h):
-        return False
-    badge = before[top:bottom, left:right]
-    if badge.std(axis=(0, 1)).max() < 5:
-        return False
-    travel = round(0.065 * h)
-    start = max(0, top - travel)
-    strip = after[start:min(h, bottom + travel), left:right]
-    scores = cv2.matchTemplate(strip, badge, cv2.TM_CCOEFF_NORMED)
-    _, similarity, _, (_, offset) = cv2.minMaxLoc(scores)
-    matched_y = y + (start + offset - top) / h
-    return similarity >= 0.90 and dismantle_card_selected(
-        after, (x, matched_y), before=before, original_point=target,
-    )
-
-
-def _card_patch(frame, point):
-    scaled = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
-    x, y = round(point[0] * 1920), round(point[1] * 1080)
-    if not (66 <= x < 1920 - 66 and 66 <= y < 1080 - 66):
-        return None
-    return scaled[y - 66 : y + 67, x - 66 : x + 67].astype(np.int16)
-
-
-def dismantle_card_selected(frame, point, *, before=None, original_point=None):
-    """Check the outline at the tracked badge, including newly tinted dim edges."""
-    patch = _card_patch(frame, point)
-    if patch is None:
-        return False
-    blue, green, red = patch.transpose(2, 0, 1)
-    gold = (red > 145) & (green > 105) & (red - blue > 25) & (green - blue > 11)
-    if before is not None:
-        previous = _card_patch(before, original_point)
-        if previous is None:
-            return False
-        old_blue, _, old_red = previous.transpose(2, 0, 1)
-        warmer = (red - blue) - (old_red - old_blue) > 25
-        gold |= warmer & (red > green) & (green >= 95) & (green - blue > 25)
-        side_changes = (gold & warmer)[27:106]
-        if not all(np.any(strip, axis=1).sum() >= 40
-                   for strip in (side_changes[:, :16], side_changes[:, -16:])):
-            return False
-    edges = (
-        gold[:16, 27:106],
-        gold[-16:, 27:106],
-        gold[27:106, :16].T,
-        gold[27:106, -16:].T,
-    )
-    top_ok, bottom_ok, left_ok, right_ok = (
-        np.count_nonzero(np.any(edge, axis=0)) >= 55 for edge in edges
-    )
-    if not (left_ok and right_ok):
-        return False
-    return bool((top_ok or point[1] < 235 / 1080) and (bottom_ok or point[1] > 860 / 1080))
 
 
 def dismantle_check_point(frame):
