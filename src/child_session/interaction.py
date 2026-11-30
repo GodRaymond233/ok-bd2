@@ -7,6 +7,20 @@ from ok.device.interaction_methods.base import BaseInteraction
 from src.interaction.BD2Interaction import InputTargetChanged
 
 
+class ChildInputNotSent(InputTargetChanged):
+    """The agent confirmed that the requested mouse action did not begin."""
+
+
+INPUT_ERRORS = {
+    "foreground_unavailable": "分身游戏未取得前台，请检查 ParaDesk 中的游戏窗口",
+    "target_obscured": "点击位置被分身内的其他窗口遮挡",
+    "outside_screen": "点击位置不在分身桌面上，游戏窗口可能比分身桌面大",
+    "outside_client": "点击位置超出分身游戏客户区",
+    "pointer_changed": "分身鼠标或游戏窗口位置已变化",
+    "manual_input": "分身鼠标正被手动使用",
+}
+
+
 def window_context(info):
     return tuple(info.get(key) for key in ("session", "pid", "hwnd", "width", "height"))
 
@@ -54,6 +68,10 @@ class BD2ChildSessionInteraction(BaseInteraction):
                                         context=list(expected), **values)
             if reply.get("target_changed"):
                 raise InputTargetChanged("子会话窗口已变化，本次输入尚未发送")
+            if code := reply.get("input_not_sent"):
+                message = INPUT_ERRORS.get(code, "分身鼠标输入未发送")
+                detail = reply.get("input_not_sent_detail")
+                raise ChildInputNotSent(f"{message}（{detail}）" if detail else message)
             if not reply.get("ok"):
                 raise RuntimeError("子会话鼠标操作失败")
             return True

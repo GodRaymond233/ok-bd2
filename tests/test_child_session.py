@@ -5,17 +5,27 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 from ok.child_session import protocol
 from ok.device import DeviceManager as device_module
 
 from src.child_session.agent import BD2Agent, private_json
-from src.child_session.compat import BD2AgentClient, BD2ChildSessionCapture
+from src.child_session.compat import (
+    BD2AgentClient,
+    BD2ChildSessionCapture,
+    ChildAgentCommandError,
+    authorize_starter_arguments,
+    normalized_path,
+)
 from src.child_session.controller import ChildSessionController
-from src.child_session.input import MouseInput
-from src.child_session.interaction import BD2ChildSessionInteraction, window_context
+from src.child_session.input import MouseInput, MouseInputNotSent
+from src.child_session.interaction import (
+    BD2ChildSessionInteraction,
+    ChildInputNotSent,
+    window_context,
+)
 from src.child_session.paradesk import ParaDeskViewer
 from src.config import config
 from src.interaction.BD2Interaction import InputTargetChanged
@@ -88,17 +98,15 @@ class ChildSessionTest(unittest.TestCase):
         agent._command_lock = threading.Lock()
         agent.window_info = Mock(return_value=dict(INFO))
         agent.input = Mock()
-        agent._launch = {
-            "path": "C:\\Games\\Browndust2Starter.exe", "args": "uri", "cwd": "C:\\Games"
-        }
+        agent.project_dir = "."
         for command in (
             "configure", "restart", "close_windows", "send_key", "key_down", "input_text"
         ):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 agent.handle(command, {})
-        with patch("os.startfile") as launch:
-            with self.assertRaises(ValueError):
-                agent.handle("launch", {"path": "C:\\Windows\\System32\\cmd.exe"})
+        with patch.object(protocol, "read_json", return_value={}), patch("os.startfile") as launch:
+            reply, _ = agent.handle("launch", {"path": "C:\\Windows\\System32\\cmd.exe"})
+            self.assertEqual("launch_mismatch", reply["error_code"])
             launch.assert_not_called()
         reply, _ = agent.handle("bd2_mouse", {
             "context": [3, 99, 44, 1280, 720], "operation": "click", "x": 10, "y": 20,
@@ -118,10 +126,120 @@ class ChildSessionTest(unittest.TestCase):
             patch("win32gui.ClientToScreen", return_value=(10, 20)),
             patch("win32gui.GetForegroundWindow", return_value=1),
             patch("win32gui.SetForegroundWindow"),
+            patch.object(mouse, "_button_down", return_value=False),
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(MouseInputNotSent, "foreground_unavailable"):
                 mouse.click(44, 10, 20)
         mouse.mouse.press.assert_not_called()
+
+    def test_mouse_recalculates_after_activation_and_rejects_a_new_overlay(self):
+        mouse = MouseInput.__new__(MouseInput)
+        mouse.mouse = Mock()
+        mouse.buttons = SimpleNamespace(left="left")
+        with (
+            patch.object(mouse, "_button_down", return_value=False),
+            patch("win32gui.GetClientRect", return_value=(0, 0, 1280, 720)),
+            patch("win32gui.ClientToScreen", return_value=(200, 300)) as to_screen,
+            patch.object(mouse, "bring_to_front") as activate,
+            patch("win32gui.GetForegroundWindow", return_value=44),
+            patch("win32api.GetCursorPos", return_value=(200, 300)),
+            patch("win32gui.WindowFromPoint", side_effect=[44, 99, 44, 44]),
+            patch("win32gui.GetAncestor", side_effect=lambda hwnd, _: hwnd),
+            patch("time.sleep"),
+        ):
+            activate.side_effect = lambda _: not to_screen.called
+            with self.assertRaisesRegex(MouseInputNotSent, "target_obscured") as blocked:
+                mouse.click(44, 10, 20)
+            self.assertIn("hit=99", blocked.exception.detail or "")
+            mouse.mouse.press.assert_not_called()
+            to_screen.reset_mock()
+            mouse.click(44, 10, 20)
+        mouse.mouse.press.assert_called_once_with("left")
+
+    def test_mouse_keeps_the_blocking_window_geometry_for_diagnosis(self):
+        with (
+            patch("win32gui.WindowFromPoint", return_value=99),
+            patch("win32gui.GetAncestor", return_value=99),
+            patch("win32gui.GetClassName", return_value="TrayNotifyWnd"),
+            patch(
+                "win32gui.GetWindowRect",
+                side_effect=[(2400, 1380, 2560, 1440), (0, 0, 2560, 1440)],
+            ),
+        ):
+            code, detail = MouseInput._obscured(44, (2480, 1400))
+        self.assertEqual("target_obscured", code)
+        for expected in (
+            "point=(2480, 1400)", "hit=99", "class=TrayNotifyWnd",
+            "rect=(2400, 1380, 2560, 1440)", "game_rect=(0, 0, 2560, 1440)",
+        ):
+            self.assertIn(expected, detail)
+
+    def test_agent_raises_the_game_above_the_taskbar_only_once(self):
+        import win32con
+
+        agent = BD2Agent.__new__(BD2Agent)
+        agent.log = Mock()
+        with (
+            patch("win32gui.GetWindowLong", return_value=0),
+            patch("win32gui.SetWindowPos") as set_pos,
+        ):
+            agent._keep_on_top(44)
+        self.assertEqual(44, agent._topmost_hwnd)
+        self.assertEqual(win32con.HWND_TOPMOST, set_pos.call_args.args[1])
+        set_pos.reset_mock()
+        with patch("win32gui.GetWindowLong", return_value=win32con.WS_EX_TOPMOST):
+            agent._keep_on_top(44)
+        set_pos.assert_not_called()
+        with patch("win32gui.SetWindowPos") as restore:
+            agent.restore_window_level()
+        self.assertEqual(win32con.HWND_NOTOPMOST, restore.call_args.args[1])
+        self.assertIsNone(agent._topmost_hwnd)
+
+    def test_mouse_reports_an_off_screen_target_instead_of_a_fake_overlay(self):
+        mouse = MouseInput.__new__(MouseInput)
+        mouse.mouse = Mock()
+        with (
+            patch.object(mouse, "_button_down", return_value=False),
+            patch.object(mouse, "bring_to_front", return_value=True),
+            patch("win32gui.GetClientRect", return_value=(0, 0, 2560, 1440)),
+            patch("win32gui.ClientToScreen", return_value=(3000, 1500)),
+            patch("win32gui.WindowFromPoint", return_value=0),
+        ):
+            with self.assertRaisesRegex(MouseInputNotSent, "outside_screen") as blocked:
+                mouse.click(44, 10, 20)
+        self.assertIn("point=(3000, 1500)", blocked.exception.detail or "")
+        mouse.mouse.press.assert_not_called()
+
+    def test_mouse_waits_for_manual_release_and_requires_a_fresh_frame(self):
+        mouse = MouseInput.__new__(MouseInput)
+        mouse.mouse = Mock()
+        with (
+            patch.object(mouse, "_button_down", side_effect=[True, True, False]),
+            patch.object(mouse, "bring_to_front") as activate,
+            patch("time.sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(MouseInputNotSent, "manual_input"):
+                mouse.click(44, 10, 20)
+        sleep.assert_called_once_with(.05)
+        activate.assert_not_called()
+        mouse.mouse.press.assert_not_called()
+
+    def test_child_input_only_marks_explicit_predispatch_rejection_unsent(self):
+        interaction = self.interaction()
+        client = interaction.capture.client
+        client.call.return_value = {
+            "ok": False,
+            "input_not_sent": "target_obscured",
+            "input_not_sent_detail": "hit=99 root=99 class=GameOverlay",
+        }
+        with self.assertRaisesRegex(ChildInputNotSent, "遮挡.*GameOverlay"):
+            interaction.click(10, 20)
+        client.call.return_value = {"ok": False, "input_not_sent": "foreground_unavailable"}
+        with self.assertRaisesRegex(ChildInputNotSent, "未取得前台"):
+            interaction.click(10, 20)
+        client.call.side_effect = protocol.AgentError("结果未知")
+        with self.assertRaisesRegex(protocol.AgentError, "结果未知"):
+            interaction.click(10, 20)
 
     def test_mouse_bring_to_front_restores_iconic_window(self):
         mouse = MouseInput.__new__(MouseInput)
@@ -135,29 +253,102 @@ class ChildSessionTest(unittest.TestCase):
         show.assert_called_once_with(44, 9)
         set_fg.assert_called_once_with(44)
 
+    def test_mouse_titlebar_fallback_never_clicks_a_borderless_window(self):
+        mouse = MouseInput.__new__(MouseInput)
+        mouse.mouse = Mock()
+        mouse.buttons = SimpleNamespace(left="left")
+        with (
+            patch("win32gui.GetForegroundWindow", side_effect=[1] * 5),
+            patch("win32gui.IsIconic", return_value=False),
+            patch("win32gui.SetForegroundWindow"),
+            patch("win32gui.BringWindowToTop"),
+            patch("win32gui.GetWindowRect", return_value=(0, 0, 800, 640)),
+            patch("win32gui.GetClientRect", return_value=(0, 0, 800, 640)),
+            patch("time.sleep"),
+        ):
+            self.assertFalse(mouse.bring_to_front(44))
+        mouse.mouse.press.assert_not_called()
+
+    def test_mouse_titlebar_fallback_clicks_only_a_verified_title_bar(self):
+        mouse = MouseInput.__new__(MouseInput)
+        mouse.mouse = Mock()
+        mouse.buttons = SimpleNamespace(left="left")
+        with (
+            patch("win32gui.GetForegroundWindow", side_effect=[1, 1, 1, 1, 1, 44]),
+            patch("win32gui.IsIconic", return_value=False),
+            patch("win32gui.SetForegroundWindow"),
+            patch("win32gui.BringWindowToTop"),
+            patch("win32gui.GetWindowRect", return_value=(0, 0, 800, 660)),
+            patch("win32gui.GetClientRect", return_value=(0, 0, 800, 640)),
+            patch("ctypes.windll.user32.SwitchToThisWindow"),
+            patch("win32gui.WindowFromPoint", return_value=44),
+            patch("win32gui.GetAncestor", side_effect=lambda hwnd, _: hwnd),
+            patch("win32gui.SendMessageTimeout", return_value=(1, 2)) as hit_test,
+            patch("win32api.GetCursorPos", return_value=(80, 12)),
+            patch.object(mouse, "_button_down", return_value=False),
+            patch("time.sleep"),
+        ):
+            self.assertTrue(mouse.bring_to_front(44))
+        mouse.mouse.press.assert_called_once_with("left")
+        mouse.mouse.release.assert_called_once_with("left")
+        self.assertEqual(2, hit_test.call_count)
+
+    def test_caption_click_skips_controls_and_rechecks_after_the_pointer_moves(self):
+        for regions, hits, cursor, buttons in (
+            ([(1, 20)], [44], (80, 12), [False]),
+            ([(0, 2)], [44], (80, 12), [False]),
+            ([(1, 2)], [44, 99], (80, 12), [False]),
+            ([(1, 2), (1, 2)], [44, 44], (81, 12), [False]),
+            ([(1, 2), (1, 2)], [44, 44], (80, 12), [False, True]),
+        ):
+            with self.subTest(regions=regions, hits=hits, cursor=cursor, buttons=buttons):
+                mouse = MouseInput.__new__(MouseInput)
+                mouse.mouse = Mock()
+                mouse.buttons = SimpleNamespace(left="left")
+                with (
+                    patch("win32gui.GetWindowRect", return_value=(0, 0, 800, 660)),
+                    patch("win32gui.GetClientRect", return_value=(0, 0, 800, 640)),
+                    patch("win32gui.WindowFromPoint", side_effect=hits),
+                    patch("win32gui.GetAncestor", side_effect=lambda hwnd, _: hwnd),
+                    patch("win32gui.GetClassName", return_value="Overlay"),
+                    patch("win32gui.SendMessageTimeout", side_effect=regions),
+                    patch("win32api.GetCursorPos", return_value=cursor),
+                    patch.object(mouse, "_button_down", side_effect=buttons),
+                    patch("time.sleep"),
+                ):
+                    self.assertFalse(mouse._click_titlebar(44))
+                mouse.mouse.press.assert_not_called()
+
     def test_starter_launch_accepts_windows_path_case_only(self):
         agent = BD2Agent.__new__(BD2Agent)
         agent._command_lock = threading.Lock()
         agent.session = 3
-        agent._launch = {
+        agent.project_dir = "."
+        configured = {
             "path": r"C:\ProgramData\Neowiz\BrownDust2Starter\Browndust2Starter.exe",
             "args": '"browndust2:games/10000002?usn=0"',
             "cwd": r"C:\ProgramData\Neowiz\BrownDust2Starter",
         }
-        request = dict(agent._launch, cwd=r"C:\ProgramData\Neowiz\Browndust2Starter")
+        request = dict(configured, cwd=r"C:\ProgramData\Neowiz\Browndust2Starter")
         with (
+            patch.object(protocol, "read_json", return_value={"bd2_launch": configured}),
             patch("src.compat.starter_guard.starter_preflight_warning", return_value=None),
             patch("psutil.process_iter", return_value=[]),
             patch("os.startfile") as launch,
         ):
-            with self.assertRaises(ValueError):
-                agent.handle("launch", dict(request, cwd=r"C:\Other"))
+            reply, _ = agent.handle("launch", dict(request, cwd=r"C:\Other"))
+            self.assertEqual("launch_mismatch", reply["error_code"])
             launch.assert_not_called()
             reply, _ = agent.handle("launch", request)
             self.assertTrue(reply["ok"])
             launch.assert_called_once_with(
-                agent._launch["path"], arguments=agent._launch["args"], cwd=agent._launch["cwd"],
+                configured["path"], arguments=configured["args"], cwd=configured["cwd"],
             )
+
+    def test_registered_starter_path_matches_the_resolved_form(self):
+        configured = normalized_path(r"C:\Games\Sub\..\Browndust2Starter.exe")
+        self.assertEqual(configured, normalized_path(r"c:\games\Browndust2Starter.exe"))
+        self.assertNotEqual(configured, normalized_path(r"C:\Games\Other\Browndust2Starter.exe"))
 
     def test_client_does_not_repeat_input_when_the_reply_is_lost(self):
         client = BD2AgentClient(".")
@@ -167,10 +358,50 @@ class ChildSessionTest(unittest.TestCase):
             patch.object(protocol, "send_message") as send,
             patch.object(protocol, "read_message", side_effect=ConnectionError),
         ):
-            with self.assertRaises(protocol.AgentError):
+            with self.assertRaisesRegex(protocol.AgentError, "结果未知"):
                 client.call("bd2_mouse", operation="click", x=10, y=20)
         send.assert_called_once()
         self.assertIsNone(client._sock)
+
+    def test_idle_socket_recovers_before_sending_one_command(self):
+        client = BD2AgentClient(".")
+        old_socket, new_socket = Mock(), Mock()
+        client._sock, client._reader = old_socket, Mock()
+        client._last_reply_at = 1
+
+        def connect():
+            if client._sock is None:
+                client._sock, client._reader = new_socket, Mock()
+
+        with (
+            patch.object(client, "_connect", side_effect=connect) as connects,
+            patch.object(protocol, "send_message") as send,
+            patch.object(protocol, "read_message", side_effect=[
+                ConnectionError, ({"ok": True}, b""),
+            ]),
+            patch("src.child_session.compat.monotonic", return_value=17),
+        ):
+            self.assertTrue(client.call("bd2_mouse", operation="click")["ok"])
+        self.assertEqual(2, connects.call_count)
+        self.assertEqual([
+            call(old_socket, {"cmd": "ping"}),
+            call(new_socket, {"cmd": "bd2_mouse", "operation": "click"}),
+        ], send.call_args_list)
+
+    def test_public_agent_error_preserves_specific_reason_and_open_connection(self):
+        client = BD2AgentClient(".")
+        client._sock = old_socket = Mock()
+        with (
+            patch.object(client, "_connect"),
+            patch.object(protocol, "send_message"),
+            patch.object(protocol, "read_message", return_value=(
+                {"error_code": "close_timeout", "error": "游戏仍在运行"}, b"",
+            )),
+        ):
+            with self.assertRaisesRegex(ChildAgentCommandError, "游戏仍在运行") as error:
+                client.call("close_game")
+        self.assertEqual("close_timeout", error.exception.code)
+        self.assertIs(old_socket, client._sock)
 
     def test_request_requires_authentication_and_matching_protocol(self):
         agent = BD2Agent.__new__(BD2Agent)
@@ -345,12 +576,23 @@ class ChildSessionTest(unittest.TestCase):
             patch("src.child_session.compat.RemoteStarterWatcher", return_value=remote),
             patch.object(starter_guard, "StarterWizardWatcher") as host_watcher,
             patch.object(starter_guard, "monotonic", side_effect=[0, 0, 2]),
+            patch.object(protocol, "config_file", return_value="viewer-config"),
+            patch.object(protocol, "read_json", return_value={"bd2_launch": {
+                "path": manager.get_exe_path.return_value, "cwd": "C:\\Games",
+            }}),
+            patch("src.child_session.agent.private_json") as write_config,
         ):
-            global_config.get_config.return_value = {}
-            args = start_controller.StartController._launch_arguments(
-                controller, {"device": "windows"}
-            )
-            self.assertEqual(f'"{starter_launch_uri()}"', args)
+            for dx11 in (False, True):
+                global_config.get_config.return_value = {"Launch with DX11": dx11}
+                args = start_controller.StartController._launch_arguments(
+                    controller, {"device": "windows"}
+                )
+                flags = " -dx11 -d3d11 -force-d3d11" if dx11 else ""
+                self.assertEqual(f'"{starter_launch_uri()}"{flags}', args)
+                launch = write_config.call_args.args[1]["bd2_launch"]
+                self.assertEqual(args, launch["args"])
+            with self.assertRaisesRegex(ValueError, "启动路径已变化"):
+                authorize_starter_arguments(".", "C:\\Other\\Other.exe", "")
             self.assertTrue(starter_guard._wait_for_game_window(controller, module))
             host_watcher.assert_not_called()
 

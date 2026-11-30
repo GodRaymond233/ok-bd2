@@ -1544,6 +1544,18 @@ class QuickHuntInputRecoveryTest(unittest.TestCase):
                 )
                 self.assertEqual(int(not visible), self.task._save_flow_diagnostic.call_count)
 
+    def test_focus_rejection_rechecks_the_button_once(self):
+        from src.child_session.interaction import ChildInputNotSent
+
+        self.vision.ocr_boxes.side_effect = [[self.box(40)], [self.box(120)]]
+        self.vision.click_client.side_effect = [
+            ChildInputNotSent("foreground"), ChildInputNotSent("foreground"),
+        ]
+        self.assertFalse(self.task._quick_hunt_click_ocr(["光之洞穴"], None, 1, "洞穴入口"))
+        self.assertEqual(2, self.task.capture_frame.call_count)
+        points = [entry.args[0] for entry in self.vision.click_client.call_args_list]
+        self.assertEqual([(50, 15), (130, 15)], points)
+
 
 if __name__ == "__main__":
     unittest.main()

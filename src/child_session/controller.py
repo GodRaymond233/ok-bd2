@@ -14,7 +14,6 @@ from ok.util.config import Config
 from src.child_session.agent import private_json
 from src.child_session.compat import BD2AgentClient
 from src.child_session.paradesk import ParaDeskViewer
-from src.compat.starter_launch import starter_launch_arguments
 
 SESSION_OCCUPIED = "分身桌面已被占用，请先在 ParaDesk 关闭分身桌面"
 
@@ -149,8 +148,7 @@ class ChildSessionController:
             data = {
                 "window": host.window_spec(self.manager.windows_capture_config),
                 "close_apps": [], "elevate": False,
-                "bd2_launch": {"path": path, "args": starter_launch_arguments(path) or "",
-                               "cwd": os.path.dirname(path)},
+                "bd2_launch": {"path": path, "cwd": os.path.dirname(path)},
             }
             private_json(protocol.config_file(self.project), data)
             host.agent_script = lambda: str(Path(__file__).with_name("agent.py"))

@@ -1,6 +1,8 @@
 """Bind the framework's optional child-session path to the BD2 adapters."""
 
 import os
+from pathlib import Path
+from time import monotonic
 
 import numpy as np
 from ok.child_session import protocol, win_api
@@ -10,7 +12,15 @@ from ok.device.capture_methods.child_session import ChildSessionCaptureMethod
 from src.child_session.interaction import BD2ChildSessionInteraction
 
 
+class ChildAgentCommandError(protocol.AgentError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 class BD2AgentClient(AgentClient):
+    _last_reply_at = None
+
     def _connect(self):
         info = self.agent_info() or {}
         if (info.get("elevated") or info.get("session") != win_api.child_session_id()
@@ -26,20 +36,60 @@ class BD2AgentClient(AgentClient):
             if reply.get("bd2_agent") != 1 or reply.get("elevated"):
                 self.close()
                 raise protocol.AgentError("子会话运行的不是 BD2 专用 agent")
+            self._last_reply_at = monotonic()
 
     def request(self, cmd, **kwargs):
         # A lost reply cannot prove whether a click or launch already happened.
         with self._lock:
             try:
                 self._connect()
+                if self._last_reply_at is not None and monotonic() - self._last_reply_at >= 10:
+                    try:
+                        protocol.send_message(self._sock, {"cmd": "ping"})
+                        probe, _ = protocol.read_message(self._reader)
+                        if not probe.get("ok"):
+                            raise ConnectionError("agent heartbeat failed")
+                    except (OSError, ValueError, protocol.AgentError):
+                        self.close()
+                        self._connect()
+            except protocol.AgentError:
+                self.close()
+                raise
+            except (OSError, ValueError) as error:
+                self.close()
+                raise protocol.AgentError("无法连接分身代理，命令尚未发送") from error
+            try:
                 protocol.send_message(self._sock, dict(kwargs, cmd=cmd))
                 reply, payload = protocol.read_message(self._reader)
-                if reply.get("error"):
-                    raise protocol.AgentError(reply["error"])
-                return reply, payload
-            except (OSError, ValueError, ConnectionError, protocol.AgentError) as error:
+            except (OSError, ValueError, protocol.AgentError) as error:
                 self.close()
-                raise protocol.AgentError("子会话连接或命令失败，请检查查看器") from error
+                if cmd in {"bd2_mouse", "launch", "close_game", "quit"}:
+                    raise protocol.AgentError("分身命令结果未知，请先核对游戏状态") from error
+                raise protocol.AgentError("读取分身状态失败，请检查查看器") from error
+            self._last_reply_at = monotonic()
+            if reply.get("error"):
+                raise ChildAgentCommandError(reply["error"], reply.get("error_code"))
+            return reply, payload
+
+
+def normalized_path(value):
+    """Compare paths the way the viewer registered them (``Path.resolve``)."""
+    try:
+        return os.path.normcase(str(Path(str(value or "")).resolve()))
+    except (OSError, RuntimeError):
+        return os.path.normcase(os.path.abspath(str(value or "")))
+
+
+def authorize_starter_arguments(project, path, args):
+    """Update only the arguments for the executable already registered by the viewer."""
+    from src.child_session.agent import private_json
+
+    config_path = protocol.config_file(project)
+    config = protocol.read_json(config_path) or {}
+    launch = config.get("bd2_launch", {})
+    if normalized_path(path) != normalized_path(launch.get("path")):
+        raise ValueError("BD2 启动路径已变化，请重新连接分身")
+    private_json(config_path, {**config, "bd2_launch": {**launch, "args": args or ""}})
 
 
 class BD2ChildSessionCapture(ChildSessionCaptureMethod):
@@ -113,10 +163,13 @@ def enable_child_session():
 
     def arguments(self, device):
         args = original_args(self, device)
-        if og.device_manager.uses_child_session():
+        manager = og.device_manager
+        if manager.uses_child_session():
             from src.compat.starter_launch import starter_launch_arguments
 
-            args = starter_launch_arguments(og.device_manager.get_exe_path(device), args)
+            path = manager.get_exe_path(device)
+            args = starter_launch_arguments(path, args)
+            authorize_starter_arguments(manager.child_session_client().project_dir, path, args)
         return args
 
     start_controller.StartController._launch_arguments = arguments
@@ -125,13 +178,18 @@ def enable_child_session():
     def start(self, device, initial_refresh_done=False):
         from ok.core.events import communicate
 
-        client = og.device_manager.child_session_client()
+        manager = og.device_manager
+        client = manager.child_session_client()
         if client.try_call("ping") is None:
             communicate.starting_emulator.emit(
                 True, "请先在设备页连接子会话，完成 Windows 登录和游戏设置", 0
             )
             return False
-        return original_start(self, device, initial_refresh_done)
+        try:
+            return original_start(self, device, initial_refresh_done)
+        except (OSError, ValueError) as error:
+            communicate.starting_emulator.emit(True, f"无法启动分身游戏：{error}", 0)
+            return False
 
     start_controller.StartController._start_child_session = start
 

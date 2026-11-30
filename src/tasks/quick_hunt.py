@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.child_session.interaction import ChildInputNotSent
 from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
 from src.tasks.map_trade.models import TemplateSpec
@@ -1796,6 +1797,7 @@ class QuickHuntFeatureMixin:
         end_at = self._active_time(monotonic) + max(0.0, timeout)
         compiled = [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
         vision = self._quick_vision()
+        unsent = False
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
             for box in vision.ocr_boxes(frame, name, relative_roi=roi):
@@ -1809,6 +1811,13 @@ class QuickHuntFeatureMixin:
                     continue
                 try:
                     vision.click_client(point, frame.shape, after_sleep=0.8)
+                except ChildInputNotSent as error:
+                    if unsent:
+                        self.log_info(f"快速狩猎：{name}未点击：{error}")
+                        self._save_flow_diagnostic("quick_hunt_button_failed")
+                        return False
+                    unsent = True
+                    break
                 except InputTargetChanged:
                     # 鼠标松开后旧画面已过期，下一轮重新截图再找同一控件。
                     break

@@ -14,7 +14,7 @@ if __package__ in (None, ""):
 from ok.child_session import protocol, win_api
 from ok.child_session.agent_server import Agent, AgentLog, _single_instance
 
-from src.child_session.input import MouseInput
+from src.child_session.input import MouseInput, MouseInputNotSent
 from src.child_session.interaction import window_context
 
 
@@ -57,7 +57,6 @@ class BD2Agent(Agent):
         super().__init__(project_dir, log)
         self._command_lock = threading.Lock()
         self._connections = threading.BoundedSemaphore(4)
-        self._launch = protocol.read_json(protocol.config_file(project_dir)).get("bd2_launch", {})
 
     def window_info(self):
         import win32process
@@ -67,7 +66,42 @@ class BD2Agent(Agent):
         info = super().window_info()
         if info["hwnd"]:
             info["pid"] = win32process.GetWindowThreadProcessId(info["hwnd"])[1]
+            # 任务栏/通知区域是「始终置顶」的窗口，会盖住游戏右下角的按钮；
+            # 把游戏也置顶，保证前台就是整块完整可点的游戏画面。
+            self._keep_on_top(info["hwnd"])
         return info
+
+    def _keep_on_top(self, hwnd):
+        import win32con
+        import win32gui
+
+        try:
+            if win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST:
+                return
+            win32gui.SetWindowPos(
+                hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+            )
+        except Exception:
+            return
+        self._topmost_hwnd = hwnd
+        self.log(f"game window raised above taskbar hwnd={hwnd}")
+
+    def restore_window_level(self):
+        hwnd = getattr(self, "_topmost_hwnd", None)
+        if not hwnd:
+            return
+        self._topmost_hwnd = None
+        try:
+            import win32con
+            import win32gui
+
+            win32gui.SetWindowPos(
+                hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
+                win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
+            )
+        except Exception:
+            pass
 
     def handle(self, cmd, req):
         with self._command_lock:
@@ -100,9 +134,34 @@ class BD2Agent(Agent):
                 }
                 if operation not in allowed:
                     raise ValueError("不支持的鼠标操作")
-                getattr(self.input, operation)(
-                    info["hwnd"], **{key: req[key] for key in allowed[operation] if key in req}
-                )
+                try:
+                    getattr(self.input, operation)(
+                        info["hwnd"], **{key: req[key] for key in allowed[operation] if key in req}
+                    )
+                except MouseInputNotSent as error:
+                    import win32gui
+                    import win32process
+
+                    try:
+                        foreground = win32gui.GetForegroundWindow()
+                        _, pid = win32process.GetWindowThreadProcessId(foreground)
+                        window_class = win32gui.GetClassName(foreground)
+                        title = win32gui.GetWindowText(foreground)
+                        details = (
+                            f"foreground={foreground} pid={pid} class={window_class}"
+                            f" title={title!r} screen={info.get('screen')}"
+                        )
+                    except Exception:
+                        details = "foreground=unknown"
+                    self.log(
+                        f"bd2_mouse not sent: {error.code} {error.detail or ''}"
+                        f" game={info['hwnd']} {details}"
+                    )
+                    return {
+                        "ok": False,
+                        "input_not_sent": error.code,
+                        "input_not_sent_detail": error.detail,
+                    }, None
                 return {"ok": True}, None
             if cmd == "close_game":
                 import psutil
@@ -118,17 +177,29 @@ class BD2Agent(Agent):
                 if win_api.process_session_id(process.pid) != self.session:
                     raise ValueError("游戏不属于当前子会话")
                 win32gui.PostMessage(info["hwnd"], win32con.WM_CLOSE, 0, 0)
-                process.wait(timeout=8)
+                try:
+                    process.wait(timeout=8)
+                except psutil.TimeoutExpired:
+                    return {
+                        "error_code": "close_timeout",
+                        "error": "已请求关闭游戏，但游戏窗口尚未退出",
+                    }, None
                 return {"ok": True}, None
             if cmd == "launch":
+                config = protocol.read_json(protocol.config_file(self.project_dir)) or {}
+                launch = config.get("bd2_launch", {})
                 cwd = req.get("cwd")
-                if (os.path.normcase(os.path.abspath(req.get("path") or ""))
-                        != os.path.normcase(self._launch.get("path", ""))
-                        or (req.get("args") or "") != self._launch.get("args", "")
-                        or not cwd
-                        or os.path.normcase(os.path.abspath(cwd))
-                        != os.path.normcase(self._launch.get("cwd", ""))):
-                    raise ValueError("只允许按已配置的参数启动 BD2 Starter")
+                if (os.path.normcase(os.path.realpath(req.get("path") or ""))
+                        != os.path.normcase(os.path.realpath(launch.get("path", "")))
+                        or not isinstance(launch.get("args"), str)
+                        or (req.get("args") or "") != launch["args"]
+                        or not isinstance(cwd, str) or not cwd
+                        or os.path.normcase(os.path.realpath(cwd))
+                        != os.path.normcase(os.path.realpath(launch.get("cwd", "")))):
+                    return {
+                        "error_code": "launch_mismatch",
+                        "error": "BD2 启动路径或参数与子会话配置不一致",
+                    }, None
                 import psutil
 
                 from src import GAME_EXE
@@ -147,8 +218,7 @@ class BD2Agent(Agent):
                 warning = starter_preflight_warning()
                 if warning:
                     raise RuntimeError(warning)
-                os.startfile(self._launch["path"], arguments=self._launch["args"],
-                             cwd=self._launch["cwd"])
+                os.startfile(launch["path"], arguments=launch["args"], cwd=launch["cwd"])
                 return {"ok": True}, None
             if cmd == "starter_status":
                 from src.compat.starter_guard import StarterWizardWatcher
@@ -186,10 +256,12 @@ class BD2Agent(Agent):
                     try:
                         reply, payload = self.handle(cmd, req)
                     except Exception as error:
-                        if cmd == "bd2_mouse":
-                            self.log(f"bd2_mouse failed: {type(error).__name__}: {error}")
-                        # Request contents and exception strings may contain account information.
-                        reply, payload = {"error": "子会话命令失败，请检查查看器及游戏状态"}, None
+                        self.log(f"子会话命令失败: {type(error).__name__}")
+                        reply = {
+                            "error_code": type(error).__name__,
+                            "error": "子会话命令失败，请检查游戏状态",
+                        }
+                        payload = None
                     protocol.send_message(conn, reply, payload)
                     if cmd == "quit":
                         return
@@ -238,10 +310,17 @@ def main():
     try:
         protocol.write_json = private_json
         agent = BD2Agent(project, AgentLog(project))
+        # The framework starts these in its own agent entry point; this agent replaces
+        # it, so start them here too. Error boxes of packaged system apps otherwise
+        # appear over the game and take the foreground away from it.
+        threading.Thread(target=agent.close_startup_apps, daemon=True).start()
+        threading.Thread(target=agent.dismiss_system_app_errors, daemon=True).start()
         agent.serve()
     finally:
-        if agent and hasattr(agent, "_starter_watcher"):
-            agent._starter_watcher.__exit__(None, None, None)
+        if agent:
+            agent.restore_window_level()
+            if hasattr(agent, "_starter_watcher"):
+                agent._starter_watcher.__exit__(None, None, None)
         ctypes.windll.kernel32.CloseHandle(mutex)
     return 0
 
