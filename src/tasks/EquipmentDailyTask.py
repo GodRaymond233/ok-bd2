@@ -6,6 +6,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+from src.diagnostics.runtime import capture_failure_frame
 from src.icons import TaskIcon
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import TEMPLATE_DIR, BaseBD2Task
@@ -270,6 +271,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                 if selected is not None:
                     if dismantle_selection_matches(fresh.frame, selected.frame, target):
                         return selected
+                    self._record_selection_failure(fresh, selected, target)
                     self._leave_selection_page(selected)
                     return None
                 screen = self._read_equipment()
@@ -277,6 +279,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     not unselected_page(screen)
                     or float(np.abs(self._grid_sample(screen.frame) - grid).mean()) >= 0.7
                 ):
+                    self._record_selection_failure(fresh, screen, target)
                     return None
             if saw_equipment and stable_scrolls >= 2:
                 return DISMANTLE_SKIPPED
@@ -289,6 +292,20 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             stable = float(np.abs(self._grid_sample(screen.frame) - grid).mean()) < 0.7
             stable_scrolls = stable_scrolls + 1 if stable else 0
         return None
+
+    def _record_selection_failure(self, before, after, target):
+        grades = [
+            grade for grade, source in self._grade_templates.items()
+            if target in dismantle_grade_points(before.frame, {grade: source})
+        ]
+        evidence = {
+            "目标品质": "/".join(grades), "目标位置": target, "已选件数": after.selection_count,
+        }
+        self.info_set(DISMANTLE_STEP, f"选中装备复核失败，{evidence}")
+        capture_failure_frame(
+            self, "dismantle_before_selection", before.frame, recognition=evidence,
+        )
+        capture_failure_frame(self, "dismantle_after_selection", after.frame, recognition=evidence)
 
     def _record_step(self, step, cycle, state, evidence=None, *, attempt=None):
         if attempt is not None:
@@ -374,18 +391,25 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _open_dismantle_dialog(self, selected, before):
         screen = selected
-        for attempt in range(2):
+        for _ in range(2):
             check = dismantle_check_point(screen.frame)
             if check is None:
-                return None
+                break
             self.operate_click(*check, name="核对分解选择", after_sleep=0.5)
             dialog = self._wait_equipment(lambda view: view.dismantle_dialog is not None)
             if dialog is not None:
                 return dialog
-            if attempt == 0:
-                screen = self._read_equipment()
-                if screen.inventory != before or screen.selection_count != 1:
-                    return None
+            screen = self._read_equipment()
+            if screen.dismantle_dialog is not None:
+                return screen
+            if screen.inventory != before or screen.selection_count != 1:
+                break
+        evidence = {"已选件数": screen.selection_count, "库存": screen.inventory}
+        self.info_set(DISMANTLE_STEP, f"分解核对弹窗未确认，{evidence}")
+        capture_failure_frame(self, "dismantle_selected", selected.frame, recognition=evidence)
+        capture_failure_frame(
+            self, "dismantle_dialog_unconfirmed", screen.frame, recognition=evidence,
+        )
         return None
 
     def _enter_dismantle_selection(self, inventory):

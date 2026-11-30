@@ -199,7 +199,9 @@ class EquipmentFlowTest(unittest.TestCase):
         ):
             with self.subTest(labels=labels):
                 task = self.task()
-                selecting = SimpleNamespace(inventory=(100, 500), frame=frame, selection_count=0)
+                selecting = SimpleNamespace(
+                    inventory=(100, 500), frame=frame, selection_count=0, dismantle_dialog=None,
+                )
                 selected = SimpleNamespace(inventory=(100, 500), frame=frame, selection_count=1)
                 dialog = equipment_screen(labels)
                 parsed = dialog.dismantle_dialog
@@ -249,6 +251,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 task = self.task()
                 task._wait_equipment = Mock(side_effect=[None, dialog])
                 task._read_equipment = Mock(return_value=reread)
+                reread.dismantle_dialog = None
                 with patch(
                     "src.tasks.EquipmentDailyTask.dismantle_check_point",
                     return_value=(0.926, 0.931),
@@ -968,7 +971,13 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
                 task._wait_equipment = Mock(return_value=after)
                 task._read_equipment = Mock(return_value=before)
                 task._leave_selection_page = Mock()
-                selected = task._scan_selection_tab(before, before.inventory)
+                task.info_set = Mock()
+                with patch("src.tasks.EquipmentDailyTask.capture_failure_frame") as capture:
+                    selected = task._scan_selection_tab(before, before.inventory)
+                self.assertEqual(
+                    [call.args[1] for call in capture.call_args_list],
+                    [] if valid else ["dismantle_before_selection", "dismantle_after_selection"],
+                )
                 self.assertIs(selected, after if valid else None)
                 self.assertEqual(int(not valid), task._leave_selection_page.call_count)
 

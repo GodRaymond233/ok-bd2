@@ -194,11 +194,15 @@ def season_pass_view(frame, boxes):
     tabs = tuple(tabs)
     selected = [text for box, text in cards
                 if _pass_card_selected(frame, _point(box, width, height)[1])]
-    if len(selected) != 1:
-        guides = [box for box, text in labels if text.startswith("指南通行证")
-                  and _in(box, width, height, (.165, .30, .276, .38))]
-        if len(guides) == 1 and _pass_card_selected(frame, _point(guides[0], width, height)[1]):
-            return RewardView("list", tabs=tabs)
+    other_selected = [
+        box for box, text in labels if _in(box, width, height, (.165, .30, .276, .73))
+        and (text.endswith("回归通行证") or
+             (text.startswith("指南通行证") and _point(box, width, height)[1] < .38))
+        and _pass_card_selected(frame, _point(box, width, height)[1])
+    ]
+    if not selected and len(other_selected) == 1:
+        return RewardView("list", tabs=tabs)
+    if len(selected) != 1 or other_selected:
         return RewardView()
 
     section = selected[0]

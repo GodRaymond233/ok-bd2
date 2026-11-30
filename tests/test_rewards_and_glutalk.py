@@ -386,15 +386,19 @@ class SeasonPassViewTest(unittest.TestCase):
         button, dismiss = (0.749, 0.707), (0.50, 0.91)
         guide = season_pass_view(pass_frame(183), pass_boxes)
         tabs = guide.tabs
+        returning = season_pass_view(
+            pass_frame(467), pass_boxes + boxes([("欢迎回归通行证", .213, .719)]),
+        )
+        self.assertEqual(("list", tabs, None), (returning.state, returning.tabs, returning.point))
         available = RewardView("claim", section_one, button, tabs)
         cleared = RewardView("empty", section_one, button, tabs)
         other = season_pass_view(pass_frame(396, 128), pass_boxes)
         popup = RewardView("popup", point=dismiss)
         frames = iter(
             [
-                guide,
-                guide,
-                guide,
+                returning,
+                returning,
+                returning,
                 available,
                 available,
                 popup,

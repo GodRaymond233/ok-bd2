@@ -785,6 +785,15 @@ function createWindow(): BrowserWindow {
   window.on("maximize", rememberWindow);
   window.on("unmaximize", rememberWindow);
   const contents = window.webContents;
+  const startupMessages = new Set([
+    "okbd2: ui mounted", "okbd2: language loaded", "okbd2: language unavailable", "okbd2: entry script failed",
+  ]);
+  contents.on("console-message", (event) => {
+    if (startupMessages.has(event.message)) log.info(event.message);
+  });
+  contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame) log.warn(`main document load failed (${code})`);
+  });
   const guard = (event: Electron.Event, url: string) => {
     if (!navigationAllowed(url, coreOrigin(), STATUS_PAGE)) {
       event.preventDefault();
@@ -806,6 +815,8 @@ function createWindow(): BrowserWindow {
     contents.setZoomFactor(desktopState.zoom / 100);
     if (isStatusPage(contents.getURL(), STATUS_PAGE)) {
       contents.send("shell:status", status);
+    } else {
+      log.info("client document loaded");
     }
   });
   contents.on("render-process-gone", (_event, details) => {

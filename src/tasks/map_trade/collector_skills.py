@@ -23,6 +23,7 @@ from src.tasks.map_trade.action_icons import (
 )
 from src.tasks.map_trade.collector_constants import (
     ABSORB_ACTION,
+    ABSORB_COUNTDOWN_REREAD_SECONDS,
     ABSORB_SEARCH_MARGIN_SECONDS,
     ACTION_FAILURE_FEEDBACK,
     ACTION_FEEDBACK_CHARACTER_RATIO,
@@ -922,6 +923,10 @@ class SkillExecutionMixin:
                 elif preparations_left:
                     preparations_left -= 1
                 else:
+                    if action is ABSORB_ACTION and not result.review_required:
+                        return SkillExecutionResult(
+                            False, message=f"吸收准备次数用尽，未发出新点击：{result.message}",
+                        )
                     break
                 self.task.sleep(PRESS_AGAIN_PAUSE_SECONDS)
             if not result.completed:
@@ -1226,11 +1231,15 @@ class SkillExecutionMixin:
         if action is ABSORB_ACTION:
             seconds = self._read_search_countdown(frame)
             search = self.action_icons.detect(frame, SEARCH_ICON)
-            remaining = (seconds or 0) - (monotonic() - observed_at)
-            if (
-                search.state is ActionIconState.AVAILABLE
-                or remaining < ABSORB_SEARCH_MARGIN_SECONDS
-            ):
+            expires_at = observed_at + (seconds or 0)
+            if (seconds is None and existing is None
+                    and search.state is not ActionIconState.AVAILABLE):
+                reread = self._reread_absorb_preparation(prepared, card_id, map_role)
+                if isinstance(reread, SkillExecutionResult):
+                    return reread
+                frame, fresh, expires_at = reread
+            if (search.state is ActionIconState.AVAILABLE
+                    or expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS):
                 return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
         retrying = existing is not None and existing.get("state") in {"armed", "clicked", "blocked"}
         if suppression_retry and not retrying:
@@ -1291,6 +1300,10 @@ class SkillExecutionMixin:
                 False, message=f"{action.name}额度或补点预算不足，当前动作待核验",
                 review_required=True,
             )
+        if (action is ABSORB_ACTION and not retrying
+                and expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS):
+            self.progress.mark_action_unsent(card_id, map_role, action.name)
+            return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
         try:
             self.vision.click_client(
                 fresh.match.center,
@@ -1924,6 +1937,45 @@ class SkillExecutionMixin:
 
     def _search_running(self) -> bool:
         return self._read_search_countdown(self.vision.capture()) is not None
+
+    def _reread_absorb_preparation(self, prepared, card_id, map_role):
+        detection, before, generation = prepared
+        target = self._collection_target
+        deadline = monotonic() + ABSORB_COUNTDOWN_REREAD_SECONDS
+        while True:
+            self.task.sleep(SEARCH_COUNTDOWN_INTERVAL)
+            observed_at = monotonic()
+            frame, recovered = self._capture_skill_field()
+            fresh = self.action_icons.detect(frame, ABSORB_ACTION.icon)
+            if (recovered or generation != self._skill_field_generation
+                    or self._collection_target != target
+                    or not self._action_detection_is_stable(detection, fresh)):
+                return SkillExecutionResult(
+                    False, message="吸收复读时场景或图标变化", press_again=True,
+                )
+            seconds = self._read_search_countdown(frame)
+            search = self.action_icons.detect(frame, SEARCH_ICON)
+            if monotonic() >= deadline or search.state is ActionIconState.AVAILABLE:
+                break
+            if seconds is None:
+                continue
+            expires_at = observed_at + seconds
+            if expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS:
+                break
+            count = self._read_count(ABSORB_ACTION, fresh, frame=frame, require_fraction=True)
+            if count != before:
+                return SkillExecutionResult(
+                    False, message="吸收复读次数与准备基线不符", press_again=True,
+                )
+            if self.progress.get_action_record(card_id, map_role, ABSORB_ACTION.name) is not None:
+                return SkillExecutionResult(
+                    False, message="吸收复读时账本已变化", review_required=True,
+                )
+            if monotonic() <= deadline:
+                self._status("吸收提交前复读", f"倒计时 {seconds} 秒，次数 {count[0]}/{count[1]}")
+                return frame, fresh, expires_at
+            break
+        return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
 
     def _renew_search_for_absorb(self, *, card_id, map_role) -> SkillExecutionResult:
         """等低余量探查结束并重开；重开后丢弃旧吸收准备，重新核对次数和图标。"""

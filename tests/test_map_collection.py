@@ -774,6 +774,28 @@ class CollectionSkillTest(unittest.TestCase):
                         collector._capture_skill_field.assert_not_called()
                 collector.vision.click_client.assert_not_called()
 
+    def test_absorb_rereads_missing_timer_before_first_submission(self):
+        card, role = "Q_sp1", CollectionMapRole.BATTLE_AREA_1
+        for seconds, count, expected in ((5, (4, 21), 1), (1, (4, 21), 0), (5, (5, 21), 0)):
+            with self.subTest(seconds=seconds, count=count):
+                collector, clicks, _, progress = self._skill_collector(
+                    {ABSORB_ICON.name: ActionIconState.AVAILABLE}, {},
+                )
+                progress.reconcile_pending("吸收", (4, 21))
+                detection = collector.action_icons.detect(collector.vision.capture(), ABSORB_ICON)
+                collector._read_search_countdown = Mock(side_effect=[None, None, seconds])
+                collector._read_count = Mock(return_value=count)
+                collector._renew_search_for_absorb = Mock(return_value=SkillExecutionResult(False))
+                result = collector._click_prepared_action(
+                    ABSORB_ACTION, (detection, (4, 21), collector._skill_field_generation),
+                    card_id=card, map_role=role,
+                )
+                self.assertEqual(expected, len(clicks))
+                self.assertEqual(result is None, bool(expected))
+                self.assertEqual(
+                    progress.get_action_record(card, role, "吸收") is not None, bool(expected),
+                )
+
     def test_countdown_accepts_only_a_positive_timer_with_optional_closing_arc(self):
         collector, *_ = self._skill_collector({}, {})
         for text, expected in (

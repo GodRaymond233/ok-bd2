@@ -556,7 +556,7 @@ class TradeNavigationMixin:
             return NavigationResult(
                 False,
                 state,
-                "当前页面没有已确认的安全返回路径，未执行点击",
+                "当前页面没有已确认的安全返回路径；如在设置页，请退出设置并回到主页或剧情箱庭后重试",
             )
 
         if self._click_chapter_home_button() is False:

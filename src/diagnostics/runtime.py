@@ -250,7 +250,12 @@ class RuntimeEvidence(logging.Filter):
             )
             item["detail_omitted"] = "exception/detail exceeded 64KiB"
         if outcome in ("failed", "exception"):
-            if not run.get("child_failed"):
+            # A task can already have filled both slots with the actual failure frames.
+            frames = run.get("frames", ())
+            if not run.get("child_failed") and not (
+                len(frames) >= FAILURE_FRAME_COUNT and
+                all(f.get("source") == "provided_frame" and f.get("data") for f in frames)
+            ):
                 self.capture_frame(run, f"task_{outcome}")
             item["frames"] = list(run.get("frames", ()))
             if run.get("frames_omitted"):

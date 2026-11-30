@@ -1,5 +1,15 @@
+/// <reference lib="dom" />
 // The only bridge from pages to the shell. The main process checks the sender again.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+
+window.addEventListener("error", (event) => {
+  if (!(event.target instanceof HTMLScriptElement)) return;
+  const status = document.getElementById("startup-status");
+  if (status) {
+    status.textContent = "ok-bd2 界面加载失败，请重新启动并查看 desktop-shell.log。";
+    console.info("okbd2: entry script failed");
+  }
+}, true);
 
 contextBridge.exposeInMainWorld("okbd2Shell", {
   getStatus: () => ipcRenderer.invoke("shell:get-status"),

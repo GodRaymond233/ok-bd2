@@ -156,6 +156,22 @@ export function App() {
   const [page, setPage] = useState<Page>("daily");
   const [language, setLanguageChoice] = useState<LanguagePreference>(languagePreference);
   const [shownLanguage, setShownLanguage] = useState<Language>(currentLanguage);
+  const languageRevision = useRef(0);
+  useEffect(() => {
+    console.info("okbd2: ui mounted");
+    const controller = new AbortController();
+    const revision = languageRevision.current;
+    void api.language(controller.signal).then((state) => {
+      if (controller.signal.aborted || revision !== languageRevision.current) return;
+      applyLanguage(state);
+      setLanguageChoice(languagePreference());
+      setShownLanguage(currentLanguage());
+      console.info("okbd2: language loaded");
+    }).catch(() => {
+      if (!controller.signal.aborted) console.info("okbd2: language unavailable");
+    });
+    return () => controller.abort();
+  }, []);
   const rail = useSlider<HTMLElement>('.nav[aria-current="page"]', `${page}:${shownLanguage}`);
   const [railWidth, setRailWidth] = useState(storedRailWidth);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -529,7 +545,10 @@ export function App() {
     notify: (text) => setToast({ text, error: false }),
     language,
     setLanguage: async (next) => {
-      applyLanguage(await api.setLanguage(next));
+      const revision = ++languageRevision.current;
+      const state = await api.setLanguage(next);
+      if (languageRevision.current !== revision) return;
+      applyLanguage(state);
       setLanguageChoice(next);
       setShownLanguage(currentLanguage());
     },
