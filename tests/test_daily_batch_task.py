@@ -164,6 +164,9 @@ class DailyBatchTaskTest(unittest.TestCase):
                     task, _ = self.make_task(
                         {PVPTask: pvp, _ChildTask: later}, specs, {"启用": True}
                     )
+                    from src.tasks.run_history import default_store
+
+                    previous = default_store().last_run(pvp.name)
                     with (
                         mock.patch(
                             "src.tasks.PVPTask.pvp_settlement_end_ts",
@@ -184,9 +187,16 @@ class DailyBatchTaskTest(unittest.TestCase):
                     self.assertEqual(
                         {"reason": "settlement", "minutes": None}, task.skip_reasons()["自动PVP"]
                     )
-                    from src.tasks.run_history import default_store
-
-                    self.assertIsNone(default_store().last_run(pvp.name))
+                    record = default_store().last_run(pvp.name)
+                    if not crosses_during_run:
+                        self.assertEqual(previous, record)
+                    else:
+                        # 休战跳过会留一条「已跳过」记录，但不算今日完成。
+                        self.assertEqual(
+                            (True, False, "赛季结算"),
+                            (record["skipped"], record["ok"], record["status"]),
+                        )
+                        self.assertFalse(default_store().is_completed(pvp.name))
 
     def test_progress_is_published_after_each_child(self):
         class First:
@@ -379,6 +389,14 @@ class DailyBatchTaskTest(unittest.TestCase):
                 self.assertFalse(run_history.default_store().is_completed(child.name))
             self.assertEqual(2, shutdown.call_count)
         self.assertEqual(2, len(calls))
+
+        # 跳过留在运行记录里（界面显示已跳过），但仍不算今日完成。
+        record = run_history.default_store().last_run(child.name)
+        self.assertEqual(
+            (True, False, "免费鲜血鸡尾酒已耗尽"),
+            (record["skipped"], record["ok"], record["status"]),
+        )
+        self.assertFalse(run_history.default_store().is_completed(child.name))
 
         run_history.record_finished_task(child, True)
         self.assertIsNone(scheduler.default_store().next_run(child.name))

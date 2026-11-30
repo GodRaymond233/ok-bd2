@@ -55,6 +55,16 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
             task = None
         name = str(getattr(task, "name", None) or child.config_key)
         record = store.last_run(name)
+        last = None
+        if record is not None:
+            last = {
+                "finished": record["finished"],
+                "duration": record.get("duration"),
+                "ok": bool(record.get("ok")),
+                "status": str(record.get("status") or ""),
+            }
+            if record.get("skipped"):
+                last["skipped"] = True
         items.append(
             {
                 "key": child.config_key,
@@ -67,14 +77,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 ),
                 "completion": completion_state(task, store, now) if task is not None else None,
                 "weekly": name in WEEKLY_TASK_NAMES,
-                "last": None
-                if record is None
-                else {
-                    "finished": record["finished"],
-                    "duration": record.get("duration"),
-                    "ok": bool(record.get("ok")),
-                    "status": str(record.get("status") or ""),
-                },
+                "last": last,
             }
         )
     return items

@@ -325,6 +325,7 @@ class DailyBatchTask(BaseTask):
             child_started = time.time()
             child_result = None
             child_finished = None
+            skip_reason = None
             try:
                 # The switches on this card are authoritative for this run. Keep
                 # the child task's persisted configuration unchanged while making
@@ -339,14 +340,16 @@ class DailyBatchTask(BaseTask):
                     cocktail_skip = info.get("PVP 跳过原因")
                     if info.get("PVP 结算休战") or cocktail_skip:
                         child_result = None
+                        skip_reason = cocktail_skip or "赛季结算"
                         skipped.append(child.config_key)
                         self._skip_reasons[child.config_key] = {
                             "reason": "cocktail" if cocktail_skip else "settlement",
                             "minutes": None,
                         }
                         publish_outcome()
-                        reason = cocktail_skip or "赛季结算"
-                        self.log_info(f"一键完成日常：{child.config_key} {reason}，本次跳过。")
+                        self.log_info(
+                            f"一键完成日常：{child.config_key} {skip_reason}，本次跳过。"
+                        )
                     elif child_result:
                         completed.append(child.config_key)
                         publish_outcome()
@@ -373,19 +376,21 @@ class DailyBatchTask(BaseTask):
                 )
             finally:
                 task.config = original_config
-                if child_result is not None:
+                if child_result is not None or skip_reason:
                     try:
                         history.record_task_done(
                             task,
                             finished=child_finished,
                             started=child_started,
                             ok=child_result,
+                            skipped=bool(skip_reason),
                         )
                     except Exception as exc:
                         self.log_error(
                             f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
                         )
-                    self._delay_child_schedule(schedule_store, str(task.name), child_result)
+                    if child_result is not None:
+                        self._delay_child_schedule(schedule_store, str(task.name), child_result)
                 self.executor.reset_scene(check_enabled=False)
 
         self.info_set("当前子任务", "-")

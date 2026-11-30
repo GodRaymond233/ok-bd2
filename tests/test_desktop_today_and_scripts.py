@@ -102,6 +102,7 @@ class TodaySummaryTest(unittest.TestCase):
             items[0]["last"],
         )
         self.assertFalse(items[1]["last"]["ok"])
+        self.assertNotIn("skipped", items[1]["last"])
         self.assertIsNone(items[2]["last"])
 
         def beijing(ts):
@@ -114,6 +115,28 @@ class TodaySummaryTest(unittest.TestCase):
                 "collection_week": "10-26 08:00 Mon",
             },
             {key: beijing(value) for key, value in refresh_times(NOW).items()},
+        )
+
+    def test_skipped_run_keeps_previous_completion_and_exposes_reason(self):
+        executor, children = _batch_executor()
+        task = children[_Daily]
+        task.name = "镜中之战"
+        _record(self.store, task, NOW - 600)
+        _record(self.store, task, NOW - 300, **{"PVP 跳过原因": "免费鲜血鸡尾酒已用尽"})
+
+        item = batch_items(executor, self.store, NOW)[0]
+
+        self.assertTrue(item["done"])
+        self.assertEqual("today", item["completion"])
+        self.assertEqual(
+            {
+                "finished": NOW - 300,
+                "duration": 60,
+                "ok": False,
+                "status": "免费鲜血鸡尾酒已用尽",
+                "skipped": True,
+            },
+            item["last"],
         )
 
 

@@ -65,11 +65,13 @@ function RunDivider({ row, onOnly, only }: { row: Extract<LogRow, { kind: "run" 
     );
   }
   return (
-    <div className={run.ok ? "ldiv" : "ldiv bad"}>
+    <div className={run.ok || run.skipped ? "ldiv" : "ldiv bad"}>
       <Icon name="stop" />
       <b>{coreText(run.task)}</b>
       <span>
-        {t("结束")} · {run.ok ? t("成功") : coreText(run.status) || t("未成功")}
+        {t("结束")} · {run.skipped
+          ? `${t("已跳过")}${run.status ? ` · ${coreText(run.status)}` : ""}`
+          : run.ok ? t("成功") : coreText(run.status) || t("未成功")}
         {run.duration ? ` · ${t("用时 {time}", { time: durationText(run.duration) })}` : ""}
       </span>
     </div>

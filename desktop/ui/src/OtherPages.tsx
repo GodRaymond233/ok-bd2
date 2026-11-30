@@ -16,7 +16,7 @@ const OUTCOME = {
 } as const;
 
 function Outcome({ run }: { run: HistoryRun }) {
-  const [className, text] = OUTCOME[runOutcome(run)];
+  const [className, text] = run.skipped ? (["chip", "已跳过"] as const) : OUTCOME[runOutcome(run)];
   return <span className={className}>{t(text)}</span>;
 }
 
@@ -43,7 +43,8 @@ export function RecordsPage({ core }: { core: Core }) {
   const midnight = Math.floor((core.now + 8 * 3600) / 86400) * 86400 - 8 * 3600;
   const after = days === "all" ? 0 : midnight - (Number(days) - 1) * 86400;
   const filtered = runs.filter((run) => (!task || run.task === task)
-    && (outcome === "all" || run.ok === (outcome === "ok")) && run.finished >= after
+    && (outcome === "all" || (outcome === "ok" ? run.ok : !run.ok && !run.skipped))
+    && run.finished >= after
     && `${run.task} ${run.status} ${Object.values(run.details ?? {}).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <div className="page records-page">
@@ -80,7 +81,7 @@ export function RecordsPage({ core }: { core: Core }) {
         <p>{t("开始：{time}", { time: selected.started ? timestamp(selected.started) : t("未记录") })}　{t("结束：{time}", { time: timestamp(selected.finished) })}</p>
         <p>{coreText(selected.status) || t("未记录状态")}</p>
         {Object.entries(selected.details ?? {}).map(([key, value]) => <div key={key}><b>{key === "Error" ? t("错误") : coreText(key)}</b><pre className="record-text">{coreText(value)}</pre></div>)}
-        {!selected.ok && !Object.keys(selected.details ?? {}).length && <p className="ds">{t("这条记录没有额外错误详情，请结合对应日志检查。")}</p>}
+        {!selected.ok && !selected.skipped && !Object.keys(selected.details ?? {}).length && <p className="ds">{t("这条记录没有额外错误详情，请结合对应日志检查。")}</p>}
         </div>
       </ConfirmDialog>}
     </div>

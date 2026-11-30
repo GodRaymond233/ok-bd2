@@ -78,6 +78,11 @@ function idleRow(item: TodayItem, now: number): Row {
     return { ...base, icon: "done", text: completedText(item, now), tone: "" };
   }
   const last = item.last;
+  if (last && last.skipped) {
+    // 跳过（免费鸡尾酒耗尽、赛季结算）是正常结束，不是失败。
+    const reason = last.status ? ` · ${coreText(last.status)}` : "";
+    return { ...base, icon: "skip", text: `${t("{when} 已跳过", { when: whenText(last.finished, now) })}${reason}`, tone: "" };
+  }
   if (last && !last.ok) {
     const reason = last.status ? ` · ${coreText(last.status)}` : "";
     return { ...base, icon: "warn", text: `${t("{when} 未成功", { when: whenText(last.finished, now) })}${reason}`, tone: "bad" };

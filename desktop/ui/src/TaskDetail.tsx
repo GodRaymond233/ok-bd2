@@ -50,15 +50,16 @@ export function HistoryList({ core, runs }: { core: Core; runs: HistoryRun[] | n
       {runs?.length === 0 && <div className="r">{t("还没有运行记录")}</div>}
       {runs?.map((run) => {
         const outcome = runOutcome(run);
+        const skipped = Boolean(run.skipped);
         return (
           <div key={`${run.finished}`} className="r">
-            <span className={outcome === "ok" ? "d" : outcome === "stopped" ? "d off" : "d bad"} />
+            <span className={skipped ? "d off" : outcome === "ok" ? "d" : outcome === "stopped" ? "d off" : "d bad"} />
             <span className="w">{whenText(run.finished, core.now)}</span>
-            <span className={outcome === "bad" ? "s bad" : "s"} title={coreText(run.status)}>
-              {outcome === "ok" ? t("成功") : outcome === "stopped" ? t("已中止") : t("未成功")}
+            <span className={outcome === "bad" && !skipped ? "s bad" : "s"} title={coreText(run.status)}>
+              {skipped ? t("已跳过") : outcome === "ok" ? t("成功") : outcome === "stopped" ? t("已中止") : t("未成功")}
               {run.duration ? ` · ${durationText(run.duration)}` : ""}
             </span>
-            {outcome === "bad" && run.status && <span className="why-line">{coreText(run.status)}</span>}
+            {outcome === "bad" && !skipped && run.status && <span className="why-line">{coreText(run.status)}</span>}
             <button type="button" className="linkbtn" aria-label={t("查看这次的日志 {when}", { when: whenText(run.finished, core.now) })} onClick={() => core.openLogs(run)}>
               {t("日志")}
             </button>
@@ -135,6 +136,14 @@ export function TaskDetail({
     const label = seal === "pause" ? t("已暂停") : seal === "stopping" ? t("正在停止") : inBatch ? t("一键完成日常执行中") : t("运行中");
     const more = inBatch ? stage : task.start_time > 0 && !childRunning ? t("已运行 {time}", { time: elapsedText(core.now - task.start_time) }) : "";
     line = <span className={seal === "pause" ? "st held" : "st live"}>{label}{more ? ` · ${more}` : ""}</span>;
+  } else if (last?.skipped) {
+    line = (
+      <span className="st">
+        {t("上次运行")} · {t("已跳过")}
+        {last.status ? ` · ${coreText(last.status)}` : ""}
+        {last.duration ? ` · ${t("耗时 {time}", { time: durationText(last.duration) })}` : ""}
+      </span>
+    );
   } else if (last && outcome) {
     const text = { ok: "{when} 完成", stopped: "{when} 已中止", bad: "{when} 未成功" } as const;
     line = (

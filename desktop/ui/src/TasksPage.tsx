@@ -64,7 +64,7 @@ function Status({ core, task }: { core: Core; task: TaskPayload }) {
   if (item?.done) {
     return <span className="mk ok" title={t("今日已完成")}><Icon name="check" /></span>;
   }
-  if (item?.last && !item.last.ok && item.last.status !== "已中止") {
+  if (item?.last && !item.last.ok && !item.last.skipped && item.last.status !== "已中止") {
     return <span className="mk bad" title={t("上次未成功")}><Icon name="alert" /></span>;
   }
   return null;

@@ -53,6 +53,16 @@ test("before a run each row tells its last result", () => {
   ]);
 });
 
+test("a skipped last run reads 已跳过 instead of a failure", () => {
+  const data = today();
+  data.items[4].last = { finished: AT(9, 40), duration: 8, ok: false, skipped: true, status: "免费鲜血鸡尾酒已耗尽" };
+  const rows = dailyProgressRows(data, null, [], null, () => "", NOW);
+  assert.deepEqual(
+    [rows[4].icon, rows[4].text, rows[4].tone],
+    ["skip", "今天 09:40 已跳过 · 免费鲜血鸡尾酒已耗尽", ""],
+  );
+});
+
 test("during a run the checklist is the progress", () => {
   const data = today();
   const batch = task({
