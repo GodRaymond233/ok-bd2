@@ -187,6 +187,8 @@ export interface LastRun {
   duration: number | null;
   ok: boolean;
   status: string;
+  /** The run did nothing on purpose (免费鸡尾酒耗尽、赛季结算): 已跳过, not a failure. */
+  skipped?: boolean;
 }
 
 export interface TodayItem {
@@ -250,6 +252,7 @@ export interface HistoryRun {
   duration: number | null;
   ok: boolean;
   status: string;
+  skipped?: boolean;
   details?: Record<string, string>;
 }
 

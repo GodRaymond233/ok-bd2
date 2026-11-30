@@ -74,6 +74,8 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                     "duration": record.get("duration"),
                     "ok": bool(record.get("ok")),
                     "status": str(record.get("status") or ""),
+                    # 跳过（免费鸡尾酒耗尽/赛季结算）不是失败，界面按「已跳过」显示。
+                    "skipped": bool(record.get("skipped")),
                 },
             }
         )

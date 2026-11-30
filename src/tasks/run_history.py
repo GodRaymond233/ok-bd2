@@ -366,24 +366,36 @@ class RunHistoryStore:
         started: float | None = None,
         ok: bool | None = None,
         status: str | None = None,
+        skipped: bool = False,
     ) -> None:
-        """Record a finished run, accepting explicit timing/results for batch children."""
+        """Record a finished run, accepting explicit timing/results for batch children.
+
+        ``skipped`` keeps a run that did nothing in the history so the UI can say
+        「已跳过」, without advancing ``completed``: 免费鲜血鸡尾酒耗尽、赛季结算
+        都不算今日完成。
+        """
         if task is None or not getattr(task, "name", None):
             return
         info = task_info_snapshot(task)
-        if info.get("PVP 结算休战") or info.get("PVP 跳过原因"):
-            return
+        # 调用方明确给了结果（例如异常中止的「失败」「已中止」）时不再按跳过记账。
+        skipped = bool(skipped or (status is None and (
+            info.get("PVP 结算休战") or info.get("PVP 跳过原因"))))
         finished = time.time() if finished is None else finished
         if started is None:
             started = getattr(task, "start_time", 0) or 0
         duration = max(0.0, finished - started) if started else None
-        status = str(info.get("状态", "")) if status is None else status
+        if status is None:
+            if skipped:
+                status = str(info.get("PVP 跳过原因") or "赛季结算")
+            else:
+                status = str(info.get("状态", ""))
         with self._lock:
             previous = self._records.get(str(task.name), {})
-            successful = _is_successful_run(info) if ok is None else bool(ok)
+            successful = False if skipped else (
+                _is_successful_run(info) if ok is None else bool(ok))
             completed = previous.get(
                 "completed", previous.get("finished", 0) if previous.get("ok") else 0)
-            self._records[str(task.name)] = {
+            record = {
                 "finished": finished,
                 "duration": duration,
                 "status": status,
@@ -394,19 +406,23 @@ class RunHistoryStore:
                 "daily_cycle": (info.get("日常周期") if successful
                                 else previous.get("daily_cycle")),
             }
-            self._recent.append(
-                {
-                    "task": str(task.name),
-                    "started": started or None,
-                    "finished": finished,
-                    "duration": duration,
-                    "ok": successful,
-                    "status": status,
-                    "details": {key: str(info[key])[:4000]
-                                for key in ("Error", "结果", "失败", "当前阶段")
-                                if info.get(key) not in (None, "", "-")},
-                }
-            )
+            if skipped:
+                record["skipped"] = True
+            self._records[str(task.name)] = record
+            recent = {
+                "task": str(task.name),
+                "started": started or None,
+                "finished": finished,
+                "duration": duration,
+                "ok": successful,
+                "status": status,
+                "details": {key: str(info[key])[:4000]
+                            for key in ("Error", "结果", "失败", "当前阶段")
+                            if info.get(key) not in (None, "", "-")},
+            }
+            if skipped:
+                recent["skipped"] = True
+            self._recent.append(recent)
             del self._recent[:-RECENT_LIMIT]
             if task.name == "每周跑图":
                 self._records[str(task.name)]["collection_period"] = (
@@ -467,18 +483,21 @@ def record_finished_task(task, result):
     """Persist the business outcome and its schedule before optional navigation."""
     if not getattr(task, "name", None) or getattr(task, "_start_after_login", False):
         return
-    if task_info_snapshot(task).get("PVP 跳过原因"):
-        return
     from src.tasks import scheduler
 
+    info = task_info_snapshot(task)
+    skipped = bool(info.get("PVP 结算休战") or info.get("PVP 跳过原因"))
     name = str(task.name)
     try:
         history = default_store()
-        history.record_task_done(task, ok=False if result is False else None)
+        history.record_task_done(task, ok=False if result is False else None, skipped=skipped)
         record = history.last_run(name)
     except Exception as exc:
         logger.error(f"record run history failed: {exc}")
         record = None
+    if skipped:
+        # 跳过不参与调度：免费鸡尾酒耗尽或赛季休战期间重跑没有意义，保留原 next_run。
+        return
     try:
         ok = (bool(record["ok"]) if record is not None
               else result is not False and is_successful_run(task_info_snapshot(task)))

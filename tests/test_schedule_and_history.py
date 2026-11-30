@@ -40,6 +40,52 @@ class ScheduleHistoryTest(unittest.TestCase):
         self.enterContext(patch.object(run_history, "default_store", return_value=self.store))
         self.enterContext(patch.object(scheduler, "default_store", return_value=self.schedule))
 
+    def test_pvp_skip_is_shown_but_does_not_count_as_today_done(self):
+        name = "镜中之战"
+        task = task_record(name, {"状态": "完成"})
+        finished = beijing(18, 12)
+        self.store.record_task_done(task, finished=finished, ok=True)
+        task.info = {
+            "状态": "免费鲜血鸡尾酒已耗尽，已跳过。",
+            "PVP 跳过原因": "免费鲜血鸡尾酒已耗尽",
+        }
+        self.store.record_task_done(task, finished=finished + 60)
+        record = self.store.last_run(name)
+        self.assertEqual(
+            (True, False, "免费鲜血鸡尾酒已耗尽"),
+            (record["skipped"], record["ok"], record["status"]),
+        )
+        # 之前那次真正的完成时间必须保留，否则今日页会把 PVP 判成未完成。
+        self.assertEqual(finished, record["completed"])
+        self.assertTrue(self.store.is_completed(name, now=finished + 120))
+        # 跳过不参与调度：免费鸡尾酒耗尽时重跑没有意义。
+        record_finished_task(task, True)
+        self.assertIsNone(self.schedule.next_run(name))
+
+    def test_today_items_expose_a_skipped_last_run(self):
+        from src.tasks import today as today_module
+
+        finished = beijing(18, 12)
+        task = task_record("镜中之战", {})
+        batch = SimpleNamespace(
+            name="一键完成日常",
+            config={},
+            child_tasks=[SimpleNamespace(task_class=object, config_key="自动PVP")],
+        )
+        executor = SimpleNamespace(
+            onetime_tasks=[batch],
+            get_task_by_class=lambda _class: task,
+        )
+        self.store.record_task_done(
+            task_record("镜中之战", {"PVP 跳过原因": "免费鲜血鸡尾酒已耗尽"}),
+            finished=finished,
+        )
+        items = today_module.batch_items(executor, self.store, now=finished + 60)
+        self.assertEqual(
+            {"ok": False, "skipped": True, "status": "免费鲜血鸡尾酒已耗尽"},
+            {key: items[0]["last"][key] for key in ("ok", "skipped", "status")},
+        )
+
     def test_run_outcome_classification(self):
         for name, info, ok in (
             ("每日跑商", {"状态": "跑商完成。", "Error": "boom"}, False),
@@ -233,7 +279,13 @@ class ScheduleHistoryTest(unittest.TestCase):
             self.assertFalse(self.schedule.is_due(name, now=closes, scope="changed"))
             task.info = {"状态": "赛季结算，PVP未执行，本次跳过。", "PVP 结算休战": True}
             self.store.record_task_done(task, finished=opens - 60, ok=True)
-            self.assertEqual(previous, self.store.last_run(name))
+            skipped = self.store.last_run(name)
+            # 跳过会覆盖界面上的上次结果（显示已跳过），但完成时间仍属于上一轮。
+            self.assertEqual(
+                (False, True, "赛季结算"),
+                (skipped["ok"], skipped["skipped"], skipped["status"]),
+            )
+            self.assertEqual(previous["completed"], skipped["completed"])
             self.assertFalse(self.store.is_completed(name, now=opens))
             self.assertEqual(
                 opens, self.schedule.delay_after_record(name, False, self.store, now=opens - 60)
