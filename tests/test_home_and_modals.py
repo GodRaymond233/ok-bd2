@@ -27,6 +27,7 @@ from src.utils.home_confirmation import (
     modal_close_glyph,
     modal_close_point,
     modal_panel_bbox,
+    scene_fixed_home_point,
     scene_home_button_point,
 )
 from src.utils.vision_models import MatchResult
@@ -92,6 +93,33 @@ class HomeConfirmationTest(unittest.TestCase):
                     (selected is not None, selected, expected_text),
                     (result.matched, result.selected_scale, result.text),
                 )
+
+
+class SceneFixedHomePointTest(unittest.TestCase):
+    def test_known_scene_title_returns_the_calibrated_point(self):
+        for text in ("格鲁菲餐厅", "格鲁菲餐厅 Lv.18", "格鲁菲餐厅Lv.18"):
+            with self.subTest(text=text):
+                self.assertEqual((0.9365, 0.0555), scene_fixed_home_point(text))
+        for text in ("我的小屋", "经营管理", "", None):
+            with self.subTest(text=text):
+                self.assertIsNone(scene_fixed_home_point(text))
+
+    def test_home_scan_uses_the_fixed_point_for_a_known_scene(self):
+        boxes = [SimpleNamespace(name="格鲁菲餐厅 Lv.18")]
+        task = home_task(boxes=boxes)
+        task._read_home_confirmation_signals = lambda *_: (False, 0, 210.0, "")
+        task._match_house_button = lambda _: None
+        home, hint = task._home_scan(np.zeros((100, 100, 3), np.uint8))
+        self.assertEqual((False, True), (home, hint))
+        self.assertEqual((0.9365, 0.0555), task._scene_home_point)
+
+    def test_home_scan_keeps_the_geometric_path_for_unknown_scenes(self):
+        task = home_task(boxes=[SimpleNamespace(name="我的小屋")])
+        task._read_home_confirmation_signals = lambda *_: (False, 0, 210.0, "")
+        task._match_house_button = lambda _: None
+        home, hint = task._home_scan(np.zeros((100, 100, 3), np.uint8))
+        self.assertEqual((False, False), (home, hint))
+        self.assertIsNone(task._scene_home_point)
 
 
 class ReturnHomeTest(unittest.TestCase):
@@ -169,6 +197,23 @@ class ReturnHomeTest(unittest.TestCase):
                     self.assertEqual(captures, task.capture_frame.call_count)
                     task.log_warning.assert_called_once()
                     self.assertTrue(task.log_warning.call_args.kwargs["notify"])
+
+    def test_home_click_relocates_once_when_input_was_not_sent(self):
+        hint, home = (False, True), (True, False)
+        house = MatchResult(0.95, (40, 20), (20, 20))
+        task, _ = self._task([hint] * 6 + [home], house_match=house)
+        task.config["自动返回主页最大步数"] = 3
+        attempts = []
+
+        def operate_click(x, y, **_):
+            attempts.append((x, y))
+            if len(attempts) == 1:
+                raise InputTargetChanged("子会话游戏未取得前台")
+
+        task.operate_click = operate_click
+        self.assertTrue(task.auto_return_main_home())
+        self.assertEqual(2, len(attempts))
+        self.assertEqual(attempts[0], attempts[1])
 
     def test_daily_recovery_observes_home_in_cooldown_and_propagates_stop(self):
         task, clicks = self._task([(True, False)])

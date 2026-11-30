@@ -6,8 +6,13 @@ from unittest.mock import Mock, call, patch
 import cv2
 import numpy as np
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
-from src.tasks.BaseBD2Task import CartridgeSpecialPageResult
+from src.tasks.BaseBD2Task import (
+    CARTRIDGE_RECENT_ENTRY_POINT,
+    BaseBD2Task,
+    CartridgeSpecialPageResult,
+)
 from src.tasks.map_trade.models import MatchResult
 from src.tasks.map_trade.navigator_constants import QUICK_SWITCH_TEMPLATE as NAVIGATOR_SWITCH
 from src.tasks.PVPTask import QUICK_PACK_TEMPLATE
@@ -454,3 +459,30 @@ class SquareGoddessTest(StageHistoryTestCase):
                     [call(*SQUARE_HOME_POINT, after_sleep=1.0)] * clicks,
                     task.operate_click.call_args_list,
                 )
+
+
+class RecentCartridgeEntryRetryTest(unittest.TestCase):
+    """分身明确回报「点击没发出」时补点一次，其它异常照旧直接停下。"""
+
+    def task(self):
+        task = object.__new__(BaseBD2Task)
+        task.info_set = Mock()
+        task.sleep = Mock()
+        return task
+
+    def test_unsent_click_is_retried_once_at_the_same_entry_point(self):
+        task = self.task()
+        task.operate_click = Mock(side_effect=[InputTargetChanged("pointer_changed"), True])
+        self.assertIs(True, task._click_recent_cartridge_entry())
+        self.assertEqual(2, task.operate_click.call_count)
+        for click in task.operate_click.call_args_list:
+            self.assertEqual(CARTRIDGE_RECENT_ENTRY_POINT, click.args)
+
+    def test_other_failures_still_stop_immediately(self):
+        task = self.task()
+        error = RuntimeError("boom")
+        task.operate_click = Mock(side_effect=error)
+        with self.assertRaises(RuntimeError):
+            task._click_recent_cartridge_entry()
+        task.operate_click.assert_called_once()
+        task.sleep.assert_not_called()

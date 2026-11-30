@@ -29,15 +29,16 @@ class InputTargetChanged(RuntimeError):
     input_not_dispatched = True
 
 
-def retry_unsent_step(task, observe_and_act, *args, **kwargs):
+def retry_unsent_step(task, observe_and_act, *args, attempts=3, **kwargs):
     """Retry only steps that reacquire their target from the current screen."""
-    for attempt in range(3):
+    attempts = max(1, int(attempts))
+    for attempt in range(attempts):
         try:
             return observe_and_act(*args, **kwargs)
         except InputTargetChanged as error:
-            if not error.input_not_dispatched or attempt == 2:
+            if not error.input_not_dispatched or attempt + 1 >= attempts:
                 raise
-            task.info_set("输入恢复", f"原地重新识别（{attempt + 1}/2）")
+            task.info_set("输入恢复", f"原地重新识别（{attempt + 1}/{attempts - 1}）")
             task.sleep(.3)
 
 

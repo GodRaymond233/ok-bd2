@@ -119,6 +119,11 @@ RETURN_HOME_BADGE_OCR_SCALE = 2.0
 # 场景返回控件改用几何判据（不依赖 OCR、不依赖模板文件）。所有尺寸都以
 # 帧高为基准做归一化，1080p / 1440p / 4K 共用同一套阈值。
 SCENE_HOME_BUTTON_RELATIVE_ROI = (0.895, 0.010, 0.995, 0.140)
+# 已知场景的「回主页」按钮固定相对坐标（以左上角标题 OCR 确认场景）。
+# 格鲁菲餐厅右上角是「空心房子 + 白底黑 H」，亮桌布会把按钮和背景糊在一起，
+# 2026-11-30 实机 2560x1440 的实际捕捉帧上几何判据认不出（失败截图可见按钮
+# 就在原位），但按钮本身位置固定，所以这里用「标题 + 固定点」兜底。
+SCENE_FIXED_HOME_POINTS = {"格鲁菲餐厅": (0.9365, 0.0555)}
 SCENE_HOME_BUTTON_WHITE_MIN = 200
 SCENE_HOME_BUTTON_WHITE_MAX_SPREAD = 30
 # H 方块的宽/高（占帧高的比例）：4K 实测 36x38 -> 0.0167 / 0.0176；
@@ -573,6 +578,23 @@ def scene_home_button_point(frame) -> tuple[float, float] | None:
         return None
     _score, point_x, point_y = best
     return (point_x, point_y)
+
+
+def scene_fixed_home_point(text: object) -> tuple[float, float] | None:
+    """Return the calibrated return point for a known scene title, if any.
+
+    The title is the scene's own header (e.g. ``格鲁菲餐厅``); the point is the
+    same top-right button that :func:`scene_home_button_point` looks for. Using
+    the title first makes the click independent of how the button renders on
+    bright backgrounds.
+    """
+    normalized = normalize_ocr_text(text)
+    if not normalized:
+        return None
+    for title, point in SCENE_FIXED_HOME_POINTS.items():
+        if normalize_ocr_text(title) in normalized:
+            return point
+    return None
 
 
 def home_left_column_p95_brightness(frame, panel=None) -> float:

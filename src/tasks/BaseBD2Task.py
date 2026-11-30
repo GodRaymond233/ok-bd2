@@ -22,7 +22,7 @@ from src.diagnostics.runtime import (
     task_error,
     task_stopped,
 )
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
 from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.task_notifications import log_task_completion
@@ -47,6 +47,7 @@ from src.utils.home_confirmation import (
     news_back_point,
     news_page_detected,
     read_home_signals,
+    scene_fixed_home_point,
     scene_home_button_point,
     wide_upper_right_button_at,
 )
@@ -475,6 +476,7 @@ class BaseBD2Task(BaseTask):
         scene_clicks = 0
         self._scene_home_point = None
         activity_clicks = {}
+        not_sent_retries = 0
         failure_reason = "未能确认主页或返回控件。"
 
         for step in range(1, step_limit + 1):
@@ -615,6 +617,12 @@ class BaseBD2Task(BaseTask):
                 except (TaskDisabledException, FinishedException):
                     raise
                 except Exception as exc:
+                    if getattr(exc, "input_not_dispatched", False) and not_sent_retries < 1:
+                        # Nothing was pressed; re-locate on the next step instead of giving up.
+                        not_sent_retries += 1
+                        self.info_set("自动返回主页", "点击未发送，重新识别后补点（1/1）")
+                        self.sleep(0.5)
+                        continue
                     failure_reason = f"点击房子按钮失败：{exc}"
                     break
                 acted = True
@@ -804,6 +812,18 @@ class BaseBD2Task(BaseTask):
             self._scene_home_point = None
             return True, False
 
+        # 已知场景（格鲁菲餐厅）先认标题、再点固定比例点：同一个场景里回主页按钮
+        # 位置不变，这样就不依赖按钮在亮桌布上的成像质量（2026-11-30 实机在
+        # 2560x1440 的餐厅帧上几何判据认不出，任务因此中止整批日常）。
+        fixed = self._scene_fixed_home_point(frame)
+        if fixed is not None:
+            self._scene_home_point = fixed
+            self.info_set(
+                "自动返回主页 固定返回点",
+                f"{fixed[0] * 100:.2f}%,{fixed[1] * 100:.2f}%",
+            )
+            return False, True
+
         if self._match_house_button(frame) is not None:
             self._scene_home_point = None
             return False, True
@@ -827,6 +847,30 @@ class BaseBD2Task(BaseTask):
             return False, True
 
         return False, False
+
+    def _scene_fixed_home_point(self, frame) -> tuple[float, float] | None:
+        """Read a known scene header and return its fixed return-home point."""
+        try:
+            boxes = self.ocr(
+                x=0.0,
+                y=0.0,
+                to_x=0.30,
+                to_y=0.14,
+                target_height=1080,
+                frame=frame,
+                threshold=0.2,
+                name="场景标题",
+                log=False,
+            )
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception:
+            return None
+        for box in boxes:
+            point = scene_fixed_home_point(getattr(box, "name", ""))
+            if point is not None:
+                return point
+        return None
 
     def _stable_scene_point(self, first, second) -> tuple[float, float] | None:
         """Return the averaged scene return point when two frames agree."""
@@ -1481,6 +1525,25 @@ class BaseBD2Task(BaseTask):
             return self.recover_daily_home()
         return False
 
+    def click_relocating_unsent(self, click: Callable[[], Any], attempts: int = 2):
+        """Click, and when the input layer proved nothing was sent, re-locate and retry.
+
+        The retry re-runs the whole locate step on a fresh frame, so a window that lost
+        the foreground (or moved) is found again instead of replaying old coordinates.
+        """
+        return retry_unsent_step(self, click, attempts=attempts)
+
+    def _click_recent_cartridge_entry(self):
+        """Click the fixed recent-cartridge entry, retrying only an unsent input.
+
+        分身偶尔会在窗口置顶/激活的瞬间拒收固定点点击，并明确回报「按钮没按下」。
+        这时重新点同一个位置是安全的；不重试会让镜中之战、广场女神像这类任务
+        仅因一次瞬时拒收直接判失败。
+        """
+        return self.click_relocating_unsent(
+            lambda: self.operate_click(*CARTRIDGE_RECENT_ENTRY_POINT, after_sleep=0.0)
+        )
+
     def open_cartridge_quick_switcher(
         self,
         ensure_home: Callable[[], bool],
@@ -1502,7 +1565,7 @@ class BaseBD2Task(BaseTask):
 
         self._sleep_after_recognition()
         self.info_set("当前阶段", "点击最近卡带")
-        self.operate_click(*CARTRIDGE_RECENT_ENTRY_POINT, after_sleep=0.0)
+        self._click_recent_cartridge_entry()
         entry_options = (
             {"entry_ready": entry_ready}
             if entry_ready is not None and not recent_cartridge_is_pvp else {}
@@ -1565,7 +1628,7 @@ class BaseBD2Task(BaseTask):
             return False
         self._sleep_after_recognition()
         self.info_set("当前阶段", "点击最近卡带")
-        self.operate_click(*CARTRIDGE_RECENT_ENTRY_POINT, after_sleep=0.0)
+        self._click_recent_cartridge_entry()
         if self._handle_recent_cartridge_special_pages(
             allow_pvp_pages=False,
             **({"entry_ready": entry_ready} if entry_ready is not None else {}),
