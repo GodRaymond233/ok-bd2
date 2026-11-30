@@ -210,20 +210,26 @@ class SquareGoddessTask(BaseBD2Task):
 
     def _enter_square_from_home(self) -> bool:
         self.info_set("当前阶段", "打开卡带快速切换")
+        def click_quick_switch():
+            # 前台丢失时代理会明确回「未发送」，此时重新截图定位再点一次是安全的。
+            return self.click_relocating_unsent(
+                lambda: self._click_template_until(
+                    replace(
+                        QUICK_SWITCH_TEMPLATE,
+                        roi=None,
+                        candidate_center_roi=None,
+                        relative_rois=(),
+                    ),
+                    timeout=float(self.config.get("快速卡带等待秒数", 10.0)),
+                    name="快速切换按钮",
+                    after_sleep=0.0,
+                    stabilize=True,
+                )
+            )
+
         if not self.open_cartridge_quick_switcher(
             ensure_home=self._wait_for_cartridge_home,
-            click_quick_switch=lambda: self._click_template_until(
-                replace(
-                    QUICK_SWITCH_TEMPLATE,
-                    roi=None,
-                    candidate_center_roi=None,
-                    relative_rois=(),
-                ),
-                timeout=float(self.config.get("快速卡带等待秒数", 10.0)),
-                name="快速切换按钮",
-                after_sleep=0.0,
-                stabilize=True,
-            ),
+            click_quick_switch=click_quick_switch,
             confirm_quick_switch_page=self._wait_for_quick_switch_page,
         ):
             self.log_info("广场女神像：未能从主页打开卡带快速切换页面。")

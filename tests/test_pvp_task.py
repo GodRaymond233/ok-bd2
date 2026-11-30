@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import (
     FIEND_HUNT_REWARD_DISMISS_TEXT,
@@ -94,6 +95,21 @@ def boxes(*texts):
 
 
 class RecentCartridgeTest(unittest.TestCase):
+    def test_pvp_switch_relocates_once_only_when_input_was_not_sent(self):
+        for error, expected_attempts in (
+            (InputTargetChanged("foreground"), 2), (RuntimeError("unknown"), 1),
+        ):
+            with self.subTest(error=error):
+                task = pvp_task()
+                task._click_template_until = Mock(side_effect=[error, False])
+                task.open_cartridge_quick_switcher = lambda **kw: kw["click_quick_switch"]()
+                if expected_attempts == 2:
+                    self.assertFalse(task._enter_pvp_from_home())
+                else:
+                    with self.assertRaises(RuntimeError):
+                        task._enter_pvp_from_home()
+                self.assertEqual(expected_attempts, task._click_template_until.call_count)
+
     def make_task(self, screens, *, size=(1920, 1080), recent_pvp=False):
         task = object.__new__(SquareGoddessTask)
         task._executor = SimpleNamespace(method=SimpleNamespace(width=size[0], height=size[1]))
