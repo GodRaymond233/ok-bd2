@@ -1484,7 +1484,17 @@ class BaseBD2Task(BaseTask):
                 if self.dismiss_fullscreen_news_page(frame, context=context):
                     return True
             self.info_set("主页临时公告", f"{context}：首页被遮挡，等待可识别的关闭控件。")
-        return dimmed_home
+            return True
+
+        if "7天" not in notice:
+            return False
+        full_notice = normalize_ocr_text(self._quick_vision().ocr_text(frame, "返回主页公告全图"))
+        if "7天内不再显示" in full_notice and any(
+            word in full_notice for word in ("事前预约", "事前預約")
+        ):
+            self.info_set("主页临时公告", f"{context}：发现预约公告，等待可识别的关闭控件。")
+            return True
+        return False
 
     def _frame_confirms_home(self, frame, name: str) -> bool:
         return self._read_home_confirmation_signals(frame, name)[0]

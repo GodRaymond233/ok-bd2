@@ -562,6 +562,24 @@ class HomeModalTest(unittest.TestCase):
         self.assertIsNone(modal_panel_bbox(mid_backdrop))
         self.assertIsNone(modal_panel_bbox(_dimmed_frame(70)))
 
+    def test_dimmed_prereg_popup_full_frame_ocr_waits_without_a_close_control(self):
+        task = home_task()
+        frame = _dimmed_frame(52)
+
+        def fake_ocr(_frame, name, **_kwargs):
+            if name == "返回主页公告":
+                return "7天 * ANNIVERSARY 5TH CHRISTMAS OPERATION: ICTT"
+            if name == "返回主页公告全图":
+                return "7天内不再显示 棕色尘埃2 事前预约启动！"
+            return ""
+
+        task._quick_vision = lambda: SimpleNamespace(ocr_text=fake_ocr)
+        with patch("src.tasks.BaseBD2Task.monotonic", return_value=10.0):
+            self.assertTrue(
+                task.dismiss_home_announcement(frame, (False, 0, 52.0, ""), "自动登录")
+            )
+        self.assertEqual([], task.clicks)
+
     def test_announcement_waits_for_a_recognized_control(self):
         for kind, frame in (
             (BaseBD2Task, _popup_frame(with_glyph=False)),
