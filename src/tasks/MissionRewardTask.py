@@ -209,7 +209,8 @@ class MissionRewardTask(MailboxTaskBase):
         view = self._wait_pass_page()
         if view is None:
             return self._fail("进入通行证页")
-        sections = tuple(name for name, _ in view.tabs)
+        ordered_tabs = sorted(view.tabs, key=lambda item: item[1][1])
+        sections = tuple(name for name, _ in ordered_tabs[:2])
         if not sections:
             self.info_set("通行证领奖", "当前没有可检查的赛季或角色通行证")
         for index, section in enumerate(sections):
