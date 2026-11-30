@@ -21,7 +21,6 @@ from src.tasks.equipment_daily import (
     REFINE_SKIPPED,
     REFINE_STEP,
     EquipmentScreen,
-    dismantle_card_selected,
     dismantle_grade_points,
     equipment_ready_for_season_pass,
 )
@@ -161,6 +160,7 @@ class EquipmentFlowTest(unittest.TestCase):
         task.log_completion = Mock()
         task.operate_click = Mock()
         task.log_warning = Mock()
+        task.sleep = Mock()
         task._grade_templates = {grade: object() for grade in DISMANTLE_GRADE_FILES}
         task.capture_frame = Mock(side_effect=RuntimeError("no frame"))
         task._open_inventory = Mock(return_value=object())
@@ -216,15 +216,9 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._scroll_to_bottom = Mock(return_value=selecting)
                 task._grade_points = Mock(return_value=points)
                 task._record_step = Mock()
-                with (
-                    patch(
-                        "src.tasks.EquipmentDailyTask.dismantle_selection_matches",
-                        return_value=True,
-                    ),
-                    patch(
-                        "src.tasks.EquipmentDailyTask.dismantle_check_point",
-                        return_value=(0.93, 0.93),
-                    ),
+                with patch(
+                    "src.tasks.EquipmentDailyTask.dismantle_check_point",
+                    return_value=(0.93, 0.93),
                 ):
                     self.assertFalse(task._dismantle_once(inventory, "cycle"))
                 task._record_step.assert_not_called()
@@ -262,6 +256,117 @@ class EquipmentFlowTest(unittest.TestCase):
                     ["核对分解选择"] * expected_clicks,
                     [c.kwargs["name"] for c in task.operate_click.call_args_list],
                 )
+
+    def test_dismantle_reward_accepts_only_powder_only_dialogs(self):
+        title, cancel = ("分解", 0.5, 0.419), ("取消", 0.455, 0.589)
+        confirm = ("分解", 0.544, 0.589)
+        powder_only = "共分解1个装备。通过分解可以获得3个精炼粉末。"
+        with_stone = "共分解1个装备。通过分解可以获得55个精炼粉末 / 5个精炼石。"
+        with_crystal = "共分解1个装备。通过分解可以获得156个精炼粉末 / 45个精炼水晶。"
+        garbled_stone = "共分解1个装备。通过分解可以获得55个精炼粉末 / 5个精炼右。"
+        sr_notice = "共分解1个装备。通过分解可以获得720个精炼粉末。"
+        for text, extra, accepted in (
+            (powder_only, (), True),
+            (with_stone, (), False),
+            (with_crystal, (), False),
+            (garbled_stone, (), False),
+            (sr_notice, (("SR以上装备", 0.5, 0.5),), False),
+        ):
+            with self.subTest(text=text):
+                screen = equipment_screen((title, (text, 0.496, 0.468), *extra, cancel, confirm))
+                reward = screen.dismantle_reward
+                self.assertEqual(1, reward[0])
+                self.assertEqual(accepted, reward[3])
+                self.assertEqual(screen.dismantle_dialog, reward[:2])
+
+    def test_dismantle_cancels_non_n_dialog_and_reselects_with_longer_wait(self):
+        before = (438, 1000)
+        bag = equipment_screen((("装备438/1000", 0.20, 0.05), ("一键分解", 0.89, 0.93)))
+        selecting = equipment_screen(
+            (
+                ("装备438/1000", 0.20, 0.05),
+                ("请选择需要分解的装备。", 0.45, 0.915),
+                ("1/2000", 0.40, 0.96),
+            )
+        )
+        selected = SimpleNamespace(inventory=before, frame=selecting.frame, selection_count=1)
+        headers = (("分解", 0.5, 0.419),  ("取消", 0.455, 0.589), ("分解", 0.544, 0.589))
+        crystal = equipment_screen(
+            (
+                headers[0],
+                ("共分解1个装备。通过分解可以获得156个精炼粉末 / 45个精炼水晶。", 0.496, 0.468),
+                *headers[1:],
+            )
+        )
+        powder = equipment_screen(
+            (
+                headers[0],
+                ("共分解1个装备。通过分解可以获得3个精炼粉末。", 0.496, 0.468),
+                *headers[1:],
+            )
+        )
+        task = self.task()
+        task._enter_dismantle_selection = Mock(return_value=selecting)
+        task._scan_selection_tab = Mock(return_value=selected)
+        task._open_dismantle_dialog = Mock(side_effect=[crystal, powder])
+        task._read_equipment = Mock(return_value=selecting)
+        task._leave_selection_page = Mock(return_value=bag)
+        task._record_step = Mock()
+        task._close_dismantle_result = Mock(return_value=bag)
+        with (
+            patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value="cycle"),
+            patch("src.tasks.EquipmentDailyTask.capture_failure_frame") as capture,
+        ):
+            self.assertTrue(task._dismantle_once(bag, "cycle"))
+        self.assertEqual(
+            ["dismantle_after_selection", "dismantle_reward_mismatch"],
+            [entry.args[1] for entry in capture.call_args_list],
+        )
+        self.assertEqual(
+            [call(selecting, before, 0.5), call(selecting, before, 2.0)],
+            task._scan_selection_tab.call_args_list,
+        )
+        self.assertEqual(
+            ["取消非 N 级分解", "分解一件装备"],
+            [c.kwargs["name"] for c in task.operate_click.call_args_list],
+        )
+        task._leave_selection_page.assert_called_once_with(selecting)
+        self.assertEqual(1, task._record_step.call_count)
+
+    def test_refine_balances_reads_both_the_top_right_and_top_center_layouts(self):
+        # 旧版客户端把粉末/金币贴右上角；2026-11-30 实机的新版把它们排在顶部中间。
+        top_right = equipment_screen((
+            ("321,581", 0.815, 0.053), ("2,820,083", 0.903, 0.053),
+        ))
+        top_center = equipment_screen((
+            ("1,015,101", 0.4635, 0.0514), ("3,391,827", 0.5526, 0.0523),
+        ))
+        both = equipment_screen((
+            ("321,581", 0.815, 0.053), ("2,820,083", 0.903, 0.053),
+            ("1,015,101", 0.4635, 0.0514), ("3,391,827", 0.5526, 0.0523),
+        ))
+        self.assertEqual((321581, 2820083), top_right.refine_currency_amounts())
+        self.assertEqual((1015101, 3391827), top_center.refine_currency_amounts())
+        # 两套布局同时在画面里时仍以右上角为准，保持旧客户端行为。
+        self.assertEqual((321581, 2820083), both.refine_currency_amounts())
+
+    def test_refinement_confirmation_retries_the_top_center_balance_layout(self):
+        task = self.task()
+        page = equipment_screen((("精炼装备分数", 0.194, 0.048),))
+        task._read_equipment = Mock(return_value=page)
+        task.ocr = Mock(return_value=[
+            SimpleNamespace(
+                name="1,015,101", x=0.4635 * 1920 - 12, y=0.0514 * 1080 - 8, width=24, height=16
+            ),
+            SimpleNamespace(
+                name="3,391,827", x=0.5526 * 1920 - 12, y=0.0523 * 1080 - 8, width=24, height=16
+            ),
+        ])
+        self.assertTrue(task._confirm_refinement([1015101, 3391827]))
+        self.assertEqual(
+            "已复核粉末余量 1015101、金币余量 3391827",
+            [c.args[1] for c in task.info_set.call_args_list if c.args[0] == "精炼扣款复核"][-1],
+        )
 
     def test_refine_once_requires_matching_scores_cost_and_exclusive_detail(self):
         grid = equipment_screen((
@@ -884,38 +989,6 @@ class QuickSuppressionTaskTest(unittest.TestCase):
 
 
 class DismantleScrollBounceAndClipTest(unittest.TestCase):
-    def test_dismantle_card_selected_tolerates_viewport_clipped_rows(self):
-        gold_bgr = (30, 170, 210)
-
-        def draw_gold_edges(center_x, center_y, *, top=True, bottom=True, left=True, right=True):
-            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-            if top:
-                frame[center_y - 58 : center_y - 54, center_x - 45 : center_x + 45] = gold_bgr
-            if bottom:
-                frame[center_y + 54 : center_y + 58, center_x - 45 : center_x + 45] = gold_bgr
-            if left:
-                frame[center_y - 45 : center_y + 45, center_x - 58 : center_x - 54] = gold_bgr
-            if right:
-                frame[center_y - 45 : center_y + 45, center_x + 54 : center_x + 58] = gold_bgr
-            return frame
-
-        interior = (0.735, 0.50)
-        ix, iy = round(interior[0] * 1920), round(interior[1] * 1080)
-        self.assertTrue(dismantle_card_selected(draw_gold_edges(ix, iy), interior))
-        self.assertFalse(dismantle_card_selected(draw_gold_edges(ix, iy, top=False), interior))
-
-        clipped_top = (0.735, 0.202)
-        cx, cy = round(clipped_top[0] * 1920), round(clipped_top[1] * 1080)
-        self.assertTrue(
-            dismantle_card_selected(draw_gold_edges(cx, cy, top=False), clipped_top)
-        )
-        self.assertFalse(
-            dismantle_card_selected(draw_gold_edges(cx, cy, bottom=False), clipped_top)
-        )
-        self.assertFalse(
-            dismantle_card_selected(draw_gold_edges(cx, cy, top=False, left=False), clipped_top)
-        )
-
     def test_scroll_to_bottom_settles_bounce_and_scan_tolerates_snap_back(self):
         def grid_frame(row_y_list):
             frame = np.full((1080, 1920, 3), 25, dtype=np.uint8)
@@ -954,32 +1027,22 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
         h, w = badge.shape[:2]
         before = grid_frame([])
         before.frame[485:485 + h, 811:811 + w] = badge
-        target, = task._grade_points(before.frame)
-        x, y = round(target[0] * 1920), round(target[1] * 1080) + 32
-        task.operate_click = Mock()
-        for shift, valid in ((32, True), (-98, False)):
+        # 选中计数变成 1 就是画面实证：列表滚到哪一行、卡片被选中的高亮怎么画，
+        # 都不再影响判定；是不是 N 级交给分解确认弹窗的奖励文字复核。
+        for shift in (32, -98):
             with self.subTest(shift=shift):
                 after = grid_frame([])
                 after.selection_count = 1
                 top = 485 + shift
                 after.frame[top:top + h, 811:811 + w] = badge // 2
-                gold = (30, 170, 210)
-                after.frame[y - 58:y - 54, x - 45:x + 45] = (50, 112, 142)
-                after.frame[y + 54:y + 58, x - 45:x + 45] = gold
-                after.frame[y - 45:y + 45, x - 58:x - 54] = gold
-                after.frame[y - 45:y + 45, x + 54:x + 58] = gold
                 task._wait_equipment = Mock(return_value=after)
                 task._read_equipment = Mock(return_value=before)
+                task.operate_click = Mock()
                 task._leave_selection_page = Mock()
-                task.info_set = Mock()
-                with patch("src.tasks.EquipmentDailyTask.capture_failure_frame") as capture:
-                    selected = task._scan_selection_tab(before, before.inventory)
-                self.assertEqual(
-                    [call.args[1] for call in capture.call_args_list],
-                    [] if valid else ["dismantle_before_selection", "dismantle_after_selection"],
-                )
-                self.assertIs(selected, after if valid else None)
-                self.assertEqual(int(not valid), task._leave_selection_page.call_count)
+                selected = task._scan_selection_tab(before, before.inventory)
+                self.assertIs(selected, after)
+                self.assertEqual(1, task.operate_click.call_count)
+                task._leave_selection_page.assert_not_called()
 
 
 class ActivityBannerFallbackTest(unittest.TestCase):
