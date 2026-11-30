@@ -1226,10 +1226,17 @@ class ProgressStore:
             return True
         return False
 
-    def arm_action_retry(self, card_id, map_role, action, baseline) -> bool:
+    def has_only_reservation(self, card_id, map_role, action) -> bool:
+        record = self.get_action_record(card_id, map_role, action)
+        return bool(record and record.get("reservation") and not any(
+            other is not record and other.get("action") == action and other.get("reservation")
+            for other in self.state.action_records.values()
+        ))
+
+    def can_retry_action(self, card_id, map_role, action, baseline) -> bool:
         record = self.get_action_record(card_id, map_role, action)
         if (
-            action != "吸收" or record is None
+            action not in {"吸收", "压制"} or record is None
             or record.get("state") not in {"armed", "clicked", "blocked"}
             or record.get("retry_used") or record.get("attempts") != 1
             or record.get("baseline") != list(baseline)
@@ -1239,6 +1246,15 @@ class ProgressStore:
             or not self.can_reserve_action(action)
         ):
             return False
+        return action == "吸收" or (
+            record["state"] == "blocked" and bool(record.get("clicked_at"))
+            and self.has_only_reservation(card_id, map_role, action)
+        )
+
+    def arm_action_retry(self, card_id, map_role, action, baseline) -> bool:
+        if not self.can_retry_action(card_id, map_role, action, baseline):
+            return False
+        record = self.get_action_record(card_id, map_role, action)
         previous = deepcopy(self.state)
         try:
             self._archive_attempt(self.action_key(card_id, map_role, action), record,
@@ -1262,8 +1278,7 @@ class ProgressStore:
             or record.get("retry_used") or baseline is None
             or tuple(baseline) != self.trusted_action_baseline(action)
             or observed != (baseline[0] + 1, baseline[1])
-            or sum(bool(other.get("reservation")) for other in self.state.action_records.values()
-                   if other.get("action") == action) != 1
+            or not self.has_only_reservation(card_id, map_role, action)
         ):
             return False
         self.mark_action_local_done(card_id, map_role, action, pending=False, observed=observed)

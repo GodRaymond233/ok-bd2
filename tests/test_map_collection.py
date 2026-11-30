@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -1159,6 +1159,9 @@ class CollectionSkillTest(unittest.TestCase):
         role = CollectionMapRole.BATTLE_AREA_1
         for case, free, expected in (
             ("both", True, 2),
+            ("late_banner", True, 2),
+            ("changed_count", False, 1),
+            ("wrong_map", False, 1),
             ("exhausted", False, 0),
             ("unresolved", False, 0),
             ("failed_summon", False, 1),
@@ -1170,13 +1173,17 @@ class CollectionSkillTest(unittest.TestCase):
                     {a.icon.name: ActionIconState.AVAILABLE for a in BATTLE_ACTIONS},
                     {
                         "召集": ((0, 21), (1, 21)),
-                        "压制": ((21, 21),) if case == "exhausted" else ((0, 21), (1, 21)),
+                        "压制": ((21, 21),) if case == "exhausted" else ((0, 21), (0, 21), (1, 21)),
                     },
                 )
                 collector._open_skill_menu = Mock(return_value=True)
+                card = CARD_BY_ID["Q_sp1"]
+                collector._collection_target = (card, card.targets[1])
+                collector.navigator.current_collection_target = lambda _: (
+                    "other" if case == "wrong_map" else role.value
+                )
                 now = 0.0
                 click_times = []
-                clear_samples = []
 
                 def sleep(seconds):
                     nonlocal now
@@ -1193,21 +1200,20 @@ class CollectionSkillTest(unittest.TestCase):
                     events.append(
                         ("post" if kwargs.get("allow_single") else "prepare", action.name)
                     )
+                    if case == "changed_count" and action is SUPPRESS_ACTION and clicks:
+                        return CountWindowObservation((1, 21), True)
                     return count(action, *args, **kwargs)
 
                 def observe(action):
                     events.append(("feedback", action.name))
+                    if case == "failed_summon" and action is SUMMON_ACTION:
+                        return SkillFeedbackObservation("无可召集的战场怪物", "failure", 1.0)
                     return feedback(action)
 
                 def banner(_frame, _name, **_kwargs):
                     elapsed = now - click_times[0]
-                    observe(SUMMON_ACTION)
-                    if case == "failed_summon":
-                        return "无可召集的战场怪物。"
-                    if case == "stuck_banner" or elapsed < 3 or 3.25 <= elapsed < 3.5:
-                        clear_samples.clear()
+                    if case == "stuck_banner" or elapsed < (10 if case == "late_banner" else 3):
                         return "召集带奖励的战场怪物。"
-                    clear_samples.append(elapsed)
                     return ""
 
                 capture = collector._capture_skill_field
@@ -1228,12 +1234,13 @@ class CollectionSkillTest(unittest.TestCase):
                     for action in ("召集", "压制"):
                         self.assertIn(("prepare", action), events)
                     if clicks:
-                        self.assertEqual(2, len(clear_samples))
-                        self.assertGreaterEqual(clear_samples[0], 3.5)
+                        self.assertGreaterEqual(
+                            now - click_times[0], 10 if case == "late_banner" else 8
+                        )
                         self.assertIn(("feedback", "召集"), events)
-                        self.assertNotIn(("post", "召集"), events)
+                        self.assertIn(("post", "召集"), events)
                         self.assertEqual(
-                            "clicked", progress.get_action_record("Q_sp1", role, "召集")["state"]
+                            "settled", progress.get_action_record("Q_sp1", role, "召集")["state"]
                         )
                     click_times.append(now)
                     send(*args, **kwargs)
@@ -1256,7 +1263,7 @@ class CollectionSkillTest(unittest.TestCase):
                 if case == "both":
                     self.assertEqual([0.08, 0.08], [click[2] for click in clicks])
                     self.assertLess(
-                        events.index(("feedback", "压制")), events.index(("post", "召集"))
+                        events.index(("post", "召集")), events.index(("feedback", "压制"))
                     )
                     self.assertTrue(
                         collector._use_actions(
@@ -1267,6 +1274,96 @@ class CollectionSkillTest(unittest.TestCase):
                     self.assertEqual(
                         [1, 1], [progress.effective_used(name) for name in ("召集", "压制")]
                     )
+
+
+    def test_summon_gap_resumes_from_saved_click_after_restart_and_retreat(self):
+        card, role = CARD_BY_ID["Q_sp1"], CollectionMapRole.BATTLE_AREA_1
+        for age, retreat in ((2, False), (7, True), (60, False)):
+            with self.subTest(age=age, retreat=retreat):
+                collector, _, _, progress = self._skill_collector({}, {})
+                progress.arm_action(card.card_id, role, "召集", baseline=(4, 21))
+                progress.mark_action_clicked(card.card_id, role, "召集")
+                progress.mark_action_local_done(
+                    card.card_id, role, "召集", pending=False, observed=(5, 21)
+                )
+                saved_at = progress.now_provider()
+                progress.load()
+                now = [0.0]
+                progress.now_provider = lambda: saved_at + timedelta(seconds=age + now[0])
+                collector.task.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+                collector._collection_target = (card, card.targets[1])
+                collector.navigator.current_collection_target = Mock(return_value=role.value)
+                collector.navigator._black_frame = collector.navigator._field_battle_visible = (
+                    lambda _: False
+                )
+                collector._open_skill_menu = Mock(return_value=True)
+                with patch("src.tasks.map_trade.collector_skills.monotonic", lambda: now[0]):
+                    self.assertIsNone(
+                        collector._wait_summon_settled(card.card_id, role, after_retreat=retreat)
+                    )
+                self.assertEqual(max(0, 8 - age), now[0])
+
+    def test_suppression_rechecks_the_same_visit_before_one_durable_retry(self):
+        card, role = CARD_BY_ID["Q_sp1"], CollectionMapRole.BATTLE_AREA_1
+        for case, expected_clicks, expected_state in (
+            ("swallowed", 2, "blocked"), ("retry_success", 2, "pending"),
+            ("late_count", 1, "settled"), ("late_toast", 1, "pending"),
+            ("no_monsters", 1, "void"), ("other_reservation", 1, "blocked"),
+            ("last_charge", 1, "blocked"), ("changed_map", 1, "blocked"),
+        ):
+            with self.subTest(case=case):
+                baseline = 79 if case == "last_charge" else 4
+                collector, clicks, _, progress = self._skill_collector(
+                    {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE}, {},
+                )
+                collector._collection_target = (card, card.targets[1])
+                collector._open_skill_menu = Mock(return_value=True)
+                collector.navigator.current_collection_target = lambda _: (
+                    "other" if case == "changed_map" else role.value
+                )
+                progress.reconcile_pending("压制", (baseline, 80))
+                if case == "other_reservation":
+                    progress.arm_action("Q_sp2", role, "压制", baseline=(baseline, 80))
+                feedback_reads = []
+
+                def ocr(_frame, name, **_):
+                    if name == "压制执行反馈":
+                        return ""
+                    increment = ((case == "late_count" and len(feedback_reads) >= 2)
+                                 or (case == "retry_success" and len(clicks) == 2))
+                    return f"{baseline + int(increment)}/80"
+
+                def feedback(action):
+                    feedback_reads.append(action.name)
+                    if case == "no_monsters":
+                        return SkillFeedbackObservation("没有可制伏的怪物", "failure", 1.0)
+                    if case == "late_toast" and len(feedback_reads) >= 2:
+                        return SkillFeedbackObservation("已制伏地图内所有怪物", "success", 1.0)
+                    return SkillFeedbackObservation("", None)
+
+                collector.vision.ocr_text = ocr
+                collector._read_count_window = Collector._read_count_window.__get__(collector)
+                collector._read_action_feedback = feedback
+                result = collector._use_actions(
+                    (SUPPRESS_ACTION,), card_id=card.card_id, map_role=role
+                )
+                self.assertEqual(expected_clicks, len(clicks), result.message)
+                progress.load()
+                record = progress.get_action_record(card.card_id, role, "压制")
+                self.assertEqual(expected_state, record["state"])
+                if expected_clicks == 2:
+                    self.assertEqual(
+                        (2, True, 1),
+                        (record["attempts"], record["retry_used"], record["retry_reserve"]),
+                    )
+                    resumed, new_clicks, _, _ = self._skill_collector(
+                        {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE},
+                        {"压制": ((baseline, 80),)},
+                    )
+                    resumed.progress = progress
+                    resumed._open_skill_menu = Mock(return_value=True)
+                    resumed._use_actions((SUPPRESS_ACTION,), card_id=card.card_id, map_role=role)
+                    self.assertEqual([], new_clicks)
 
 
 class CollectionProbeTest(unittest.TestCase):

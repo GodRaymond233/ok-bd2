@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import replace
+from datetime import datetime
 from difflib import SequenceMatcher
 from functools import partial
 from time import monotonic
@@ -49,8 +50,8 @@ from src.tasks.map_trade.collector_constants import (
     SKILL_OCR_UPSCALE,
     SKILL_PRESS_SECONDS,
     SUMMON_ACTION,
-    SUMMON_ANIMATION_MIN_SECONDS,
-    SUMMON_SETTLE_TIMEOUT,
+    SUMMON_BANNER_GRACE_SECONDS,
+    SUMMON_TO_SUPPRESS_MIN_SECONDS,
     SUPPRESS_ACTION,
     CountWindowObservation,
     SearchCountdownSession,
@@ -103,6 +104,14 @@ class SkillExecutionMixin:
             return
         if self.progress.weekly_action_complete(card_id, map_role, action.name):
             return
+        if self._recent_summon_press(card_id, map_role) is not None:
+            if not self.progress.weekly_action_complete(card_id, map_role, SUMMON_ACTION.name):
+                # Return control to the interrupted summon so it can settle first.
+                return
+            stop = self._wait_summon_settled(card_id, map_role, after_retreat=True)
+            if stop is not None:
+                raise RuntimeError(stop.message)
+            frame = self.vision.capture()
         if self.navigator._black_frame(frame) or self.navigator._field_battle_visible(frame):
             raise RuntimeError("退战压制准备期间场景再次变化，停止采集")
         self._status("技能组切换", "目标地图已确认，切换第一组并优先压制")
@@ -177,8 +186,13 @@ class SkillExecutionMixin:
             if getattr(error, "input_not_dispatched", False):
                 self.progress.mark_action_unsent(card_id, map_role, action.name)
             raise
-        # The ordinary action loop settles this durable intent; recovery never replays it.
         self.progress.mark_action_clicked(card_id, map_role, action.name)
+        result = self._verify_dispatched_action(
+            action, (detection, before, self._skill_field_generation),
+            card_id=card_id, map_role=map_role,
+        )
+        if not result.completed:
+            self._status("退战压制", result.message)
 
     @staticmethod
     def _action_detection_is_stable(
@@ -946,63 +960,144 @@ class SkillExecutionMixin:
             return SkillExecutionResult(
                 False, message=f"{action.name}只读复核尚未结算，未执行补点", review_required=True,
             )
+        return self._execute_prepared_action(action, prepared, card_id=card_id, map_role=map_role)
+
+    def _execute_prepared_action(self, action, prepared, *, card_id, map_role):
         failure = self._click_prepared_action(action, prepared, card_id=card_id, map_role=map_role)
         if failure is not None:
             return failure
+        return self._verify_dispatched_action(action, prepared, card_id=card_id, map_role=map_role)
+
+    def _verify_dispatched_action(self, action, prepared, *, card_id, map_role):
         feedback = self._read_action_feedback(action)
         self._wait_after_feedback_match(action, feedback)
-        return self._verify_clicked_action(
+        result = self._verify_clicked_action(
             action, prepared, feedback, card_id=card_id, map_role=map_role,
         )
+        if action is SUPPRESS_ACTION and result.press_again:
+            return self._retry_missed_suppression(prepared, result, card_id, map_role)
+        return result
 
-    def _wait_summon_settled(self, clicked_at):
-        """Observe the cast and its banner together, within one post-click budget."""
-        feedback = SkillFeedbackObservation("", None)
-        clear_frames = 0
-        deadline = clicked_at + SUMMON_SETTLE_TIMEOUT
-        while monotonic() < deadline:
-            sampled_at = monotonic()
-            frame, recovered = self._capture_skill_field()
-            if recovered:
-                return feedback, SkillExecutionResult(
-                    False, message="召集期间遭遇战已恢复，重新核验本图动作", press_again=True,
-                )
-            if monotonic() >= deadline:
-                break
-            text, failure, success = self._sample_action_feedback(SUMMON_ACTION, frame)
-            if failure[0] >= ACTION_FEEDBACK_CHARACTER_RATIO:
-                return SkillFeedbackObservation(text, "failure", *failure), None
-            if success[0] > feedback.ratio:
-                outcome = "success" if success[0] >= ACTION_FEEDBACK_CHARACTER_RATIO else None
-                feedback = SkillFeedbackObservation(text, outcome, *success)
-            elapsed = sampled_at - clicked_at
-            if (elapsed >= SUMMON_ANIMATION_MIN_SECONDS
-                    and success[0] < ACTION_FEEDBACK_RELEVANCE_RATIO):
-                clear_frames += 1
-            else:
-                clear_frames = 0
-            self._status(
-                "召集演出",
-                f"点击后={elapsed:.2f}s；横幅匹配={success[0]:.3f}；退场={clear_frames}/2",
+    def _retry_missed_suppression(self, prepared, result, card_id, map_role):
+        """Only the caller that sent the first press can offer this supplement."""
+        blocked = replace(result, press_again=False)
+        detection, before, generation = prepared
+        if generation != self._skill_field_generation or not self.progress.has_only_reservation(
+            card_id, map_role, SUPPRESS_ACTION.name,
+        ):
+            return blocked
+        feedback = self._read_action_feedback(SUPPRESS_ACTION)
+        kwargs = {"card_id": card_id, "map_role": map_role}
+        if generation != self._skill_field_generation or not self._on_collection_target(
+            card_id, map_role
+        ):
+            return blocked
+        if not self._open_skill_menu((SUBDUE_ICON,), allow_group_one_recovery=True):
+            return blocked
+        _, fresh = self._detect_action_icon(SUBDUE_ICON, require_stable=True)
+        if generation != self._skill_field_generation:
+            return blocked
+        if feedback.outcome or (fresh.stable and fresh.state is ActionIconState.USED):
+            return self._finish_after_click(
+                SUPPRESS_ACTION, before=before, detection=detection, post_detection=fresh,
+                feedback=feedback, **kwargs,
             )
+        if (feedback.ratio >= ACTION_FEEDBACK_RELEVANCE_RATIO or not fresh.stable
+                or fresh.state is not ActionIconState.AVAILABLE):
+            return blocked
+        retry = (fresh, before, generation)
+        stop = self._click_prepared_action(SUPPRESS_ACTION, retry, suppression_retry=True, **kwargs)
+        if stop is not None:
+            return replace(stop, press_again=False)
+        self._status("压制补点", "已在同一战斗区域补点一次，等待结果")
+        feedback = self._read_action_feedback(SUPPRESS_ACTION)
+        self._wait_after_feedback_match(SUPPRESS_ACTION, feedback)
+        result = self._verify_clicked_action(SUPPRESS_ACTION, retry, feedback, **kwargs)
+        return replace(result, press_again=False)
+
+    def _recent_summon_press(self, card_id, map_role):
+        key = (card_id, map_role)
+        if self._last_summon_press and self._last_summon_press[0] == key:
+            return self._last_summon_press[1]
+        record = self.progress.get_action_record(card_id, map_role, SUMMON_ACTION.name)
+        if not record:
+            return None
+        stamp = record.get("clicked_at") or record.get("armed_at")
+        if not stamp:
+            return None
+        try:
+            age = (self.progress.now_provider() - datetime.fromisoformat(stamp)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if 0 <= age <= SUMMON_TO_SUPPRESS_MIN_SECONDS + SUMMON_BANNER_GRACE_SECONDS:
+            if not record.get("clicked_at"):
+                # A crash between mouse-up and saving CLICKED leaves only the arm time.
+                age = 0.0
+            self._last_summon_press = (key, monotonic() - age)
+            return self._last_summon_press[1]
+        return None
+
+    def _on_collection_target(self, card_id, map_role):
+        if self._collection_target is None:
+            return False
+        card, target = self._collection_target
+        return (card.card_id == card_id and target.role == map_role
+                and self.navigator.current_collection_target(card) == target.key)
+
+    def _wait_summon_settled(self, card_id, map_role, *, after_retreat=False):
+        clicked_at = self._recent_summon_press(card_id, map_role)
+        if clicked_at is None:
+            return None
+        if not self.progress.weekly_action_complete(card_id, map_role, SUMMON_ACTION.name):
+            return SkillExecutionResult(
+                False, message="最近一次召集仍待核验，停止压制", review_required=True,
+            )
+        ready_at = clicked_at + SUMMON_TO_SUPPRESS_MIN_SECONDS
+        deadline = ready_at + SUMMON_BANNER_GRACE_SECONDS
+        while True:
+            sampled_at = monotonic()
+            if after_retreat:
+                frame = self.vision.capture()
+                if self.navigator._black_frame(frame) or self.navigator._field_battle_visible(
+                    frame
+                ):
+                    return SkillExecutionResult(False, message="等待压制期间场景再次变化")
+            else:
+                frame, recovered = self._capture_skill_field()
+                if recovered:
+                    return SkillExecutionResult(
+                        False, message="遭遇战恢复，重新准备压制", press_again=True
+                    )
+            _text, failure, banner = self._sample_action_feedback(SUMMON_ACTION, frame)
+            if failure[0] >= ACTION_FEEDBACK_CHARACTER_RATIO:
+                return SkillExecutionResult(False, message="召集反馈明确失败，停止压制")
+            self._status(
+                "召集演出", f"点击后={sampled_at - clicked_at:.2f}s；横幅匹配={banner[0]:.3f}"
+            )
+            if sampled_at >= ready_at and banner[0] < ACTION_FEEDBACK_RELEVANCE_RATIO:
+                if not self._on_collection_target(card_id, map_role):
+                    return SkillExecutionResult(False, message="召集后目标地图未确认，停止压制")
+                if not after_retreat and not self._open_skill_menu(
+                    (SUBDUE_ICON,), allow_group_one_recovery=True
+                ):
+                    return SkillExecutionResult(False, message="召集后未确认压制技能栏")
+                return None
             remaining = deadline - monotonic()
-            if clear_frames >= 2 and remaining >= 0:
-                return feedback, None
-            if remaining > 0:
-                self.task.sleep(min(ACTION_OCR_WINDOW_INTERVAL, remaining))
-        return feedback, SkillExecutionResult(
-            False, message="召集演出退场超时，跳过本卡压制", review_required=True,
-        )
+            if remaining <= 0:
+                return SkillExecutionResult(
+                    False, message="召集演出退场超时，跳过本卡压制", review_required=True
+                )
+            self.task.sleep(min(ACTION_OCR_WINDOW_INTERVAL, remaining))
 
     def _use_summon_and_suppress(self, *, card_id, map_role) -> SkillExecutionResult:
-        """Prepare both quotas before attracting enemies; verify after suppression."""
+        """Check both quotas before attracting enemies."""
         kwargs = {"card_id": card_id, "map_role": map_role}
         summon = self._prepare_action(SUMMON_ACTION, **kwargs)
         if isinstance(summon, SkillExecutionResult):
             if not summon.completed:
                 return summon
-            suppress_result = self._use_action(SUPPRESS_ACTION, **kwargs)
             summon_result = summon
+            suppress_result = self._use_action(SUPPRESS_ACTION, **kwargs)
         else:
             suppress = self._prepare_action(SUPPRESS_ACTION, **kwargs)
             if isinstance(suppress, SkillExecutionResult):
@@ -1011,49 +1106,16 @@ class SkillExecutionMixin:
                 _before, failure = self._prepare_before_click(SUPPRESS_ACTION, None, **kwargs)
                 if failure is not None:
                     return failure
-            failure = self._click_prepared_action(SUMMON_ACTION, summon, **kwargs)
-            if failure is not None:
-                return failure
-            clicked_at = monotonic()
-            feedback, stop = self._wait_summon_settled(clicked_at)
-            self._status(
-                "召集执行反馈", f"outcome={feedback.outcome or 'unknown'}; "
-                f"ratio={feedback.ratio:.3f}; text={feedback.text or '-'}",
-            )
-            if stop is not None and stop.press_again:
-                return stop
-            if feedback.outcome != "success" or stop is not None:
-                summon_result = self._verify_clicked_action(
-                    SUMMON_ACTION, summon, feedback, **kwargs,
-                )
-                if not summon_result.completed:
-                    return summon_result
-                if stop is not None:
-                    return stop
+            summon_result = self._execute_prepared_action(SUMMON_ACTION, summon, **kwargs)
+            if not summon_result.completed:
+                return summon_result
             if isinstance(suppress, SkillExecutionResult):
                 self.progress.review_card_actions(
-                    card_id, (SUPPRESS_ACTION.name,), roles={map_role.value},
+                    card_id, (SUPPRESS_ACTION.name,), roles={map_role.value}
                 )
                 suppress_result = self._use_action(SUPPRESS_ACTION, **kwargs)
             else:
-                failure = self._click_prepared_action(SUPPRESS_ACTION, suppress, **kwargs)
-                if failure is not None:
-                    # A changed scene invalidates preparation, but has not armed this action.
-                    suppress_result = (
-                        self._use_action(SUPPRESS_ACTION, **kwargs)
-                        if failure.press_again else failure
-                    )
-                else:
-                    self._status("召集到压制点击间隔", f"{monotonic() - clicked_at:.2f}s")
-                    suppress_feedback = self._read_action_feedback(SUPPRESS_ACTION)
-                    self._wait_after_feedback_match(SUPPRESS_ACTION, suppress_feedback)
-                    suppress_result = self._verify_clicked_action(
-                        SUPPRESS_ACTION, suppress, suppress_feedback, **kwargs,
-                    )
-            if feedback.outcome == "success":
-                summon_result = self._verify_clicked_action(
-                    SUMMON_ACTION, summon, feedback, **kwargs,
-                )
+                suppress_result = self._execute_prepared_action(SUPPRESS_ACTION, suppress, **kwargs)
         return SkillExecutionResult(
             summon_result.completed and suppress_result.completed,
             summon_result.depleted or suppress_result.depleted,
@@ -1137,8 +1199,16 @@ class SkillExecutionMixin:
                 )
         return detection, before, self._skill_field_generation
 
-    def _click_prepared_action(self, action, prepared, *, card_id, map_role):
+    def _click_prepared_action(
+        self, action, prepared, *, card_id, map_role, suppression_retry=False
+    ):
         detection, before, generation = prepared
+        after_summon = (action is SUPPRESS_ACTION and not suppression_retry
+                        and self._recent_summon_press(card_id, map_role) is not None)
+        if after_summon:
+            stop = self._wait_summon_settled(card_id, map_role)
+            if stop is not None:
+                return stop
         observed_at = monotonic()
         frame, recovered = self._capture_skill_field()
         existing = self.progress.get_action_record(card_id, map_role, action.name)
@@ -1163,22 +1233,56 @@ class SkillExecutionMixin:
             ):
                 return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
         retrying = existing is not None and existing.get("state") in {"armed", "clicked", "blocked"}
-        if retrying:
+        if suppression_retry and not retrying:
+            return SkillExecutionResult(
+                False, message="压制补点预留条件已变化", review_required=True
+            )
+        if retrying or after_summon:
             observation = self._read_count_window(action, fresh, require_fraction=True)
             if not observation.is_stable or observation.count != before:
+                if (
+                    suppression_retry
+                    and observation.is_stable
+                    and self.progress.recover_action_increment(
+                        card_id,
+                        map_role,
+                        action.name,
+                        observation.count,
+                    )
+                ):
+                    return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
                 return SkillExecutionResult(
-                    False, message="补点前次数变化，保留原意图等待复核", review_required=True,
+                    False, message=f"{action.name}投递前次数未能与基线核对", review_required=True,
                 )
             frame, recovered = self._capture_skill_field()
             fresh = self.action_icons.detect(frame, action.icon)
             if recovered or not self._action_detection_is_stable(detection, fresh):
-                return SkillExecutionResult(False, message="补点前现场变化", press_again=True)
+                return SkillExecutionResult(False, message="点击前现场变化", press_again=True)
+        if retrying:
             if action is ABSORB_ACTION and (
                 self._read_search_countdown(frame) or 0
             ) < ABSORB_SEARCH_MARGIN_SECONDS:
                 return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
-            armed = bool(self.task.config.get("未决吸收补点测试", False)) and (
-                self.progress.arm_action_retry(card_id, map_role, action.name, before)
+            if suppression_retry:
+                text, failed, success = self._sample_action_feedback(action, frame)
+                if max(failed[0], success[0]) >= ACTION_FEEDBACK_CHARACTER_RATIO:
+                    outcome = (
+                        "failure" if failed[0] >= ACTION_FEEDBACK_CHARACTER_RATIO else "success"
+                    )
+                    return self._finish_after_click(
+                        action, card_id=card_id, map_role=map_role, before=before,
+                        detection=detection, post_detection=fresh,
+                        feedback=SkillFeedbackObservation(text, outcome),
+                    )
+                if max(failed[0], success[0]) >= ACTION_FEEDBACK_RELEVANCE_RATIO:
+                    return SkillExecutionResult(
+                        False, message="压制反馈尚未读清，保留原点击", review_required=True
+                    )
+            allow_retry = suppression_retry or (
+                action is ABSORB_ACTION and self.task.config.get("未决吸收补点测试", False)
+            )
+            armed = allow_retry and self.progress.arm_action_retry(
+                card_id, map_role, action.name, before
             )
         else:
             armed = self.progress.arm_action(card_id, map_role, action.name, baseline=before)
@@ -1201,6 +1305,11 @@ class SkillExecutionMixin:
                     False, message="输入等待后重新定位技能，消费尚未发送", press_again=True,
                 )
             raise
+        if action is SUMMON_ACTION:
+            self._last_summon_press = ((card_id, map_role), monotonic())
+        elif (action is SUPPRESS_ACTION and self._last_summon_press
+              and self._last_summon_press[0] == (card_id, map_role)):
+            self._status("召集到压制点击间隔", f"{monotonic() - self._last_summon_press[1]:.2f}s")
         # CLICKED is durable only after the recognized-center click
         # returns successfully.  A crash/exception during the click
         # therefore leaves the pre-click ARMED intent for safe recovery.
@@ -1492,7 +1601,15 @@ class SkillExecutionMixin:
                 or (post_detection.state is ActionIconState.AVAILABLE and post_detection.stable)
             )
         )
-        confirmed_success = icon_used or confirmed_increment
+        if action in (SUMMON_ACTION, SUPPRESS_ACTION) and feedback.outcome is None:
+            confirmed_increment = (
+                post_window_stable and after == (before[0] + 1, before[1])
+                and self.progress.has_only_reservation(card_id, map_role, action.name)
+                and before == self.progress.trusted_action_baseline(action.name)
+            )
+        confirmed_success = icon_used or confirmed_increment or (
+            action is SUPPRESS_ACTION and feedback.outcome == "success"
+        )
         if confirmed_success:
             # Repeated dim OCR can agree on the wrong digit. Only a stable
             # single increment may update the trusted absolute count.
@@ -1535,12 +1652,16 @@ class SkillExecutionMixin:
             and post_detection.stable
         ):
             unchanged = self._read_count_window(
-                action,
-                post_detection,
-                expected_used=before[0],
-                expected_limit=before[1],
+                action, post_detection, expected_limit=before[1],
+                expected_used=None if action is SUPPRESS_ACTION else before[0],
+                require_fraction=action is SUPPRESS_ACTION,
             )
-            if unchanged.count is not None:
+            if (action is SUPPRESS_ACTION and unchanged.is_stable
+                    and self.progress.recover_action_increment(
+                        card_id, map_role, action.name, unchanged.count,
+                    )):
+                return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
+            if unchanged.count == before:
                 self.progress.mark_action_blocked(
                     card_id, map_role, action.name,
                     "点击已发送，图标仍亮且暂未见次数变化；保留未知结果",
@@ -1548,9 +1669,15 @@ class SkillExecutionMixin:
                 return SkillExecutionResult(
                     False,
                     message=f"{action.name}稳定读到{before[0]}/{before[1]}，未见增量，待核验",
-                    press_again=bool(action is ABSORB_ACTION and self.task.config.get(
-                        "未决吸收补点测试", False,
-                    )),
+                    press_again=(
+                        action is SUPPRESS_ACTION
+                        and feedback.ratio < ACTION_FEEDBACK_RELEVANCE_RATIO
+                        and unchanged.is_stable
+                        and unchanged.count == before
+                    )
+                    or bool(
+                        action is ABSORB_ACTION and self.task.config.get("未决吸收补点测试", False)
+                    ),
                     review_required=True,
                 )
 

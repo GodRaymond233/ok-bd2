@@ -58,6 +58,7 @@ class Collector(SkillExecutionMixin):
         self._completed_this_run = 0
         self._collection_target = None
         self._skill_field_generation = 0
+        self._last_summon_press = None
         self._skill_layout_checked = False
         self._recovery_suppression_enabled = False
         # 重进卡带时复用实读倒计时的单调时钟期限；吸收前必须重新OCR确认。
@@ -77,6 +78,7 @@ class Collector(SkillExecutionMixin):
         """按顺序采集 ``cards``（默认剧情与角色卡）；单章模式在新完成一张卡带后停止。"""
         self._completed_this_run = 0
         self._count_actions_seen.clear()
+        self._last_summon_press = None
         self._skill_layout_checked = False
         self._quota_checks.clear()
         self._scope_cards = tuple(COLLECTABLE_CARDS if cards is None else cards)
