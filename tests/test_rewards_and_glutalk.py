@@ -432,6 +432,26 @@ class SeasonPassViewTest(unittest.TestCase):
         task._frame_confirms_home.assert_called_once()
 
 
+    def test_only_first_two_pass_tabs_are_claimed_and_extra_third_is_ignored(self):
+        task = object.__new__(MissionRewardTask)
+        tabs = (
+            ("额外角色通行证", (.22, .69)),
+            (SPECIAL, (.22, .39)),
+            (REGULAR, (.22, .54)),
+        )
+        view = RewardView("claim", SPECIAL, (.75, .71), tabs)
+        task._read_pass_view = Mock(return_value=(view, [], None))
+        task._wait_pass_page = Mock(return_value=view)
+        task._claim_section = Mock(return_value=True)
+        task.operate_click = Mock()
+        self.assertTrue(task._claim_season_passes())
+        self.assertEqual(
+            [call(SPECIAL, season_pass=True), call(REGULAR, season_pass=True)],
+            task._claim_section.call_args_list,
+        )
+        task.operate_click.assert_called_once_with(.22, .54, name=REGULAR, after_sleep=.6)
+
+
 class GlutalkTest(unittest.TestCase):
     def test_observed_home_and_talk_list_only_target_the_unread_conversation(self):
         point = home_talk_entry([box("经营管理格鲁TALK", 248, 580, 379, 45)], 2560, 1440)
@@ -714,7 +734,6 @@ class GlutalkTest(unittest.TestCase):
         action = dialogue_decision(text, boxes, WIDTH, HEIGHT)
         self.assertIsNotNone(action)
         self.assertEqual("dismiss_reward", action.kind)
-
 
 if __name__ == "__main__":
     unittest.main()
