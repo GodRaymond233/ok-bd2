@@ -81,6 +81,7 @@ basic_options.default_config["Start/Stop"] = "None"
 basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
 basic_options.config_description = dict(basic_options.config_description or {})
 basic_options.config_description[TELEMETRY_OPTION] = TELEMETRY_OPTION_DESCRIPTION
+basic_options.config_description[FAILURE_PROMPT_OPTION] = "询问是否生成问题报告；独立任务异常的置顶提醒也跟随此开关。"
 basic_options.config_description[LAUNCH_TARGET] = "填写游戏 .exe、.lnk、.url 的绝对路径，或 browndust2、googleplaygames 游戏协议。"
 basic_options.config_type = dict(basic_options.config_type or {})
 basic_options.config_type[DX11_OPTION] = {"hidden": True}

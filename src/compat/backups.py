@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import re
 import shutil
@@ -290,19 +289,3 @@ def prepare_installed_configs(config):
         BackupStore(working, config.get("config_folder", "configs")).prepare_startup(
             str(config["version"])
         )
-
-
-def clean_legacy_shell(working: Path) -> None:
-    base = installed_base(working.absolute())
-    if base is None or base.name.lower() != "ok-bd2":
-        return
-    for name in ("shell", "shell-data"):
-        target = base / name
-        try:
-            if working.is_symlink() or working.is_junction() or target.resolve() != target:
-                continue
-            if target.is_dir():
-                regular_tree(target)
-                shutil.rmtree(target)
-        except (OSError, RuntimeError, ValueError) as error:
-            logging.getLogger(__name__).warning("旧客户端目录清理跳过 %s: %s", target, error)

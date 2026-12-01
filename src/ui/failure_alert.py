@@ -106,7 +106,8 @@ class FailureBanner(Card):
         self.prompt = QTimer(self)
         self.prompt.setSingleShot(True)
         self.prompt.timeout.connect(self.offer_report)
-        for signal in (communicate.task, communicate.task_done, communicate.executor_paused):
+        for signal in (communicate.task, communicate.task_done, communicate.executor_paused,
+                       communicate.global_config):
             signal.connect(self.schedule_refresh)
         self.destroyed.connect(
             lambda: communicate.disconnect_where(lambda cb: getattr(cb, "__self__", None) is self)
@@ -148,9 +149,11 @@ class FailureBanner(Card):
             self.bar.setVisible(bool(daily))
             if daily:
                 self.bar.set_states(daily_states(today_summary(og.executor), running, batch))
-            if rec and rec["run"] not in self.prompted and not self.prompt.isActive():
+            offer = (rec and rec["run"] not in self.prompted
+                     and self.host.basic_global_config.get(FAILURE_PROMPT_OPTION, True))
+            if offer and not self.prompt.isActive():
                 self.prompt.start(300)
-        if active or (records and rec["run"] not in self.prompted):
+        if active or (records and offer):
             self.timer.start(1500)
 
     def acknowledge(self):

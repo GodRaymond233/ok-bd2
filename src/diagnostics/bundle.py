@@ -91,9 +91,15 @@ class ReportBundleBuilder:
             focus_run = report_context.get("failure_run")
             related = [f for f in failures if focus_run and (
                 f["run"] == focus_run or f.get("parent") == focus_run
+                or any(event.get("run") == focus_run for event in f.get("related_events", ()))
             )]
-            latest = (related or failures)[-1] if failures else None
-            if failures:
+            if focus_run:
+                report_context["failure_evidence_available"] = bool(related)
+            candidates = related if focus_run else failures
+            latest = candidates[-1] if candidates else None
+            if focus_run and not related:
+                summary += "\n选定故障的现场证据已不可用。其余故障记录仅供历史参考。\n"
+            if latest:
                 summary += (
                     f"\n最近故障：{latest['task']}，发生时间：{latest['occurred_at']}\n"
                     "阅读入口：logs/recent-digest.json；故障任务详情：state/failures.json\n"

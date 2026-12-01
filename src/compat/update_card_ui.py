@@ -1,23 +1,70 @@
-"""Launcher version checks shared by the desktop update status."""
+"""Hand installed version changes to a process that survives the Qt runtime."""
 
-from __future__ import annotations
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
-# pyappify.get_version_list requires launcher PYAPPIFY_VERSION >= 1.2.2.
-MIN_CHECK_UPDATES_LAUNCHER_VERSION = (1, 2, 2)
-
-
-def parse_launcher_version(version) -> tuple[int, ...] | None:
-    if not isinstance(version, str):
-        return None
-    parts = version.lstrip("v").split(".")
-    if not parts or not all(part.isdigit() for part in parts):
-        return None
-    return tuple(int(part) for part in parts)
+from src.compat.backups import installed_base
 
 
-def launcher_supports_update_check(version) -> bool | None:
-    """Return None when the launcher version is unavailable or unparseable."""
-    parsed = parse_launcher_version(version)
-    if parsed is None:
-        return None
-    return parsed >= MIN_CHECK_UPDATES_LAUNCHER_VERSION
+def launch_update(working, launcher, target, previous):
+    if not launcher or not Path(launcher).is_file():
+        raise ValueError("未找到安装版启动器，请通过安装目录中的启动器打开客户端。")
+    if not all(re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-.](?:alpha|beta|rc)(?:\.\d+)?)?", value)
+               for value in (target, previous)):
+        raise ValueError("请选择一个有效的版本标签。")
+    folder = Path(tempfile.mkdtemp(prefix="ok-bd2-update-"))
+    try:
+        helper = folder / "update.ps1"
+        shutil.copyfile(Path(__file__).with_name("update.ps1"), helper)
+        system32 = Path(os.environ["SystemRoot"]) / "System32"
+        powershell = system32 / "WindowsPowerShell/v1.0/powershell.exe"
+        subprocess.Popen(
+            [str(powershell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper),
+             "-Launcher", str(launcher), "-Working", str(working), "-Target", target,
+             "-Previous", previous, "-ClientPid", str(os.getpid())],
+            cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+        )
+    except Exception:
+        shutil.rmtree(folder)
+        raise
+
+
+def bind_installed_updater(window):
+    working = Path.cwd()
+    card = window.about_tab.update_card
+    if installed_base(working) is None or card is None:
+        return
+    from ok import og
+    from ok.core.events import communicate
+
+    def update_selected(checked=False):
+        index = card.version_combo.currentIndex()
+        if card._busy or not (0 <= index < len(card.versions)):
+            return
+        executor = og.executor
+        if (og.app.start_controller.starting or getattr(og.app, "diagnostic_pause", False)
+                or executor.current_task or executor.exclusive_owner or executor.current_job
+                or any(t.enabled or getattr(t, "_start_after_login", False)
+                       for t in executor.onetime_tasks)):
+            card._set_status("请先结束任务、启动或问题报告，再切换版本。", error=True)
+            return
+        target = str(card.versions[index]["version"])
+        if card._direction(card.versions[index]) == 0:
+            return
+        try:
+            launch_update(working, card.pyappify_module.find_pyappify_executable(), target,
+                          card.current_version)
+        except (OSError, ValueError) as error:
+            card._show_error(str(error))
+            return
+        card._set_busy(True)
+        communicate.quit.emit()
+
+    # The button keeps its original bound slot, while the toast resolves it on demand.
+    card.update_button.clicked.disconnect(card.update_to_selected_version)
+    card.update_to_selected_version = update_selected
+    card.update_button.clicked.connect(update_selected)

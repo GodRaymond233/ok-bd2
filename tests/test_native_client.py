@@ -38,7 +38,6 @@ class NativeWidgetsTest(unittest.TestCase):
         executor, _ = _batch_executor()
         batch = executor.onetime_tasks[0]
         batch.config = Config("batch", {**batch.config, "完成日常后自动关机": False}, folder=folder)
-        batch.request_run_mode = Mock()
         for task in executor.onetime_tasks:
             task.enabled = False
         executor.current_task = None
@@ -55,8 +54,8 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.all.click()
             tab.remaining.click()
             self.assertEqual(["all", "incomplete"],
-                             [call.args[0] for call in batch.request_run_mode.call_args_list])
-            controller.start.assert_called_with(batch)
+                             [call.kwargs["run_mode"] for call in controller.start.call_args_list])
+            controller.start.assert_called_with(batch, run_mode="incomplete")
             tab.rows["狩猎"][1].click()
             tab.batch_options["完成日常后自动关机"].click()
             saved = json.loads(Path(batch.config.config_file).read_text("utf-8"))
@@ -95,6 +94,7 @@ class NativeWidgetsTest(unittest.TestCase):
         win = QWidget()
         self.addCleanup(win.deleteLater)
         win.content_layer = win
+        win.basic_global_config = {}
         layout = QVBoxLayout(win)
         daily, report = DailyTab(), ReportTab()
         layout.addWidget(daily)
@@ -121,7 +121,7 @@ class NativeWidgetsTest(unittest.TestCase):
         saved = Config("ledger", {"records": []}, folder=folder)["records"]
         self.assertEqual(["acknowledged", "superseded", "archived"], [r["status"] for r in saved])
 
-    def test_report_tab_builds_from_a_frozen_session_and_resolves_only_its_failure(self):
+    def test_report_tab_builds_from_a_frozen_session_and_keeps_missing_evidence_open(self):
         from src.ui.failure_alert import FailureState
         from src.ui.report import ReportTab
 
@@ -164,7 +164,8 @@ class NativeWidgetsTest(unittest.TestCase):
         self.assertTrue(result.archive_path.is_file())
         clipboard.return_value.setText.assert_called_once_with(result.group_message)
         reveal.assert_called_once_with(result.archive_path.resolve())
-        self.assertEqual(["second"], [r["run"] for r in state.unresolved()])
+        self.assertFalse(result.manifest["report_context"]["failure_evidence_available"])
+        self.assertEqual(["first", "second"], [r["run"] for r in state.unresolved()])
         self.assertFalse(tab.result_card.isHidden())
         tab.keep.click()
         self.assertFalse(app.diagnostic_pause)

@@ -218,6 +218,8 @@ jobs:
           git diff --quiet "$previousTag..$env:RELEASE_TAG" -- `
             pyappify.yml `
             icons `
+            .github/workflows/build.yml `
+            scripts/select_pyappify_profile.ps1 `
             scripts/prepare_pyappify_launcher.ps1
           $diffExitCode = $LASTEXITCODE
           if ($diffExitCode -gt 1) {
@@ -278,7 +280,7 @@ jobs:
       - name: Prepare or restore launcher
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:REUSE_TAG)) {
+          if ([string]::IsNullOrWhiteSpace($env:REUSE_TAG) -or '${{ matrix.profile }}' -ne 'China') {
             .\scripts\prepare_pyappify_launcher.ps1 -Version v1.2.4 -NsisCompression $env:NSIS_COMPRESSION
           } else {
             .\scripts\prepare_pyappify_launcher.ps1 -Version v1.2.4 -NsisCompression $env:NSIS_COMPRESSION -SkipBuild

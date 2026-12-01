@@ -1,11 +1,10 @@
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.compat.backups import BackupStore, clean_legacy_shell
+from src.compat.backups import BackupStore
 
 
 class ConfigurationBackupTest(unittest.TestCase):
@@ -18,30 +17,6 @@ class ConfigurationBackupTest(unittest.TestCase):
         self.store.configs.mkdir()
         self.data = self.store.configs / "task_run_history.json"
         self.data.write_text('{"version":1,"progress":"before"}', "utf-8")
-
-    def test_shell_cleanup_only_removes_plain_trees_of_the_installed_app(self):
-        base = self.working.parent
-        shell = base / "shell"
-        shell.mkdir()
-        (shell / "old.exe").write_bytes(b"old shell")
-        profile = base / "shell-data"
-        profile.mkdir()
-        if os.name == "nt":
-            import _winapi
-
-            _winapi.CreateJunction(str(self.store.configs), str(profile / "linked"))
-        else:
-            (profile / "linked").symlink_to(self.store.configs, target_is_directory=True)
-        clean_legacy_shell(self.working)
-        self.assertFalse(shell.exists())
-        self.assertTrue(self.data.is_file())
-        self.assertTrue((profile / "linked").exists())
-        other = Path(self.temporary.name) / "data/apps/other/working"
-        other.mkdir(parents=True)
-        unrelated = other.parent / "shell"
-        unrelated.mkdir()
-        clean_legacy_shell(other)
-        self.assertTrue(unrelated.is_dir())
 
     def test_first_upgrade_captures_unknown_data_before_marker_and_retains_five(self):
         with patch("src.compat.backups.shutil.copyfile", side_effect=OSError("disk full")):
