@@ -257,7 +257,7 @@ class RunHistoryStore:
                 raise RuntimeError("任务阶段分组损坏，停止消费")
             value = group.get(step, {})
             if not isinstance(value, dict) or (
-                value and (value.get("state") not in {"done", "pending"}
+                value and (value.get("state") not in {"done", "pending", "deferred"}
                            or not isinstance(value.get("scope"), str)
                            or not isinstance(value.get("evidence"), dict))
             ):
@@ -265,7 +265,7 @@ class RunHistoryStore:
             return copy.deepcopy(value)
 
     def save_stage(self, owner: str, step: str, state: str, scope: str, evidence=None) -> None:
-        if state not in {"done", "pending"}:
+        if state not in {"done", "pending", "deferred"}:
             raise ValueError(state)
         with self._lock:
             self.stage(owner, step)
