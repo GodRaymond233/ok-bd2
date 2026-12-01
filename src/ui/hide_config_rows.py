@@ -1,8 +1,4 @@
-"""Hide source-level tuning parameters from desktop task configuration.
-
-Values remain saved and available to tasks. The service omits fields marked
-``hidden`` and their references in nested configuration rules.
-"""
+"""Hide internal settings and remove their references from framework subforms."""
 
 from __future__ import annotations
 
@@ -33,7 +29,8 @@ def mark_hidden_config_keys(task) -> int:
     description = getattr(task, "config_description", None)
     if isinstance(description, dict):
         keys |= set(description)
-    hidden = {key for key in keys if _matches(key)}
+    hidden = {key for key in keys if _matches(key) or
+              (isinstance(config_type.get(key), dict) and config_type[key].get("hidden"))}
     if not hidden:
         return 0
     task.config_type = config_type

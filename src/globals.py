@@ -23,5 +23,10 @@ class Globals:
             logger.info(f"seed BD2 Starter path {launch_path}")
         install_auto_scheduler(handler=og.handler, exit_event=exit_event)
 
+    def on_show_main_window(self, window):
+        from src.compat.starter_wait_ui import StarterWaitDialog
+
+        self.starter_wait = StarterWaitDialog(window)
+
     def stop(self):
         self.diagnostic_evidence.stop()

@@ -7,8 +7,8 @@ and does not replace the license texts supplied with the specific versions used.
 
 | Project | Use in this project | License / notice | Source |
 |---|---|---|---|
-| ok-script 3.0.14 | Task framework, capture, input, OCR integration, update helpers | ok-script License: Apache License 2.0 as modified by Commons Clause and additional terms. The package's complete notice is preserved in `LICENSES/ok-script-3.0.14.txt`. | https://github.com/ok-oldking/ok-script |
-| ok-script Web runtime (copy) | `src/desktop/okweb` is a copy of the Web runtime of ok-script 2.0.6, which later versions removed; it serves the desktop client | `LICENSES/ok-script-2.0.6.txt` | https://github.com/ok-oldking/ok-script |
+| ok-script 3.0.16 | Task framework, capture, input, OCR integration, update helpers | ok-script License: Apache License 2.0 as modified by Commons Clause and additional terms. The package's complete notice is preserved in `LICENSES/ok-script-3.0.16.txt`. | https://github.com/ok-oldking/ok-script |
+| ok-pyside-minimal / PySide6 | Native Qt client and Qt for Python bindings | Preserve Qt and PySide license notices shipped with the distribution. | https://pypi.org/project/ok-pyside-minimal/ |
 | adbutils | ADB support through ok-script/device workflows | MIT | https://github.com/openatx/adbutils |
 | comtypes | Windows COM support | MIT | https://github.com/enthought/comtypes |
 | msvc-runtime | Installs Microsoft Visual C++ runtime DLLs beside the packaged Python runtime | Proprietary Microsoft redistributable components. The wheel includes the Visual Studio 2022 redistribution notice; release builds must preserve the package notice and comply with Microsoft's redistribution terms. | https://pypi.org/project/msvc-runtime/ |
@@ -42,8 +42,7 @@ corresponding upstream license and source references available.
 The packages above install additional dependencies. The exact transitive set can
 change with package versions. The commonly installed runtime dependencies include
 `requests` (Apache-2.0), `typing-extensions` (PSF-2.0), `mouse` (MIT), `pycaw`,
-`pyclipper` (MIT), `shapely` (BSD-3-Clause), `darkdetect` (BSD-3-Clause),
-`PySideSix-Frameless-Window` (LGPL-3.0), `openvino-telemetry` (Apache-2.0),
+`pyclipper` (MIT), `shapely` (BSD-3-Clause), `openvino-telemetry` (Apache-2.0),
 `certifi` (MPL-2.0), `charset-normalizer` (MIT), `idna` (BSD-3-Clause),
 `urllib3` (MIT), `packaging` (Apache-2.0 OR BSD-2-Clause), and `dulwich`
 (Apache-2.0 OR GPL-2.0-or-later, used by pyappify).

@@ -1,7 +1,5 @@
 adbutils==2.12.0 ; sys_platform == 'win32'
     # via ok-bd2
-annotated-doc==0.0.5 ; sys_platform == 'win32'
-    # via fastapi
 annotated-types==0.8.0 ; sys_platform == 'win32'
     # via pydantic
 anyio==4.16.0 ; sys_platform == 'win32'
@@ -36,13 +34,10 @@ dulwich==1.2.21 ; sys_platform == 'win32'
     # via pyappify
 evdev==1.9.3 ; sys_platform == 'win32' and 'linux' in sys_platform
     # via pynput
-fastapi==0.143.0 ; sys_platform == 'win32'
-    # via ok-bd2
 h11==0.16.0 ; sys_platform == 'win32'
     # via
     #   httpcore2
     #   uvicorn
-    #   wsproto
 httpcore2==2.16.0 ; sys_platform == 'win32'
     # via httpx2
 httpx2==2.16.0 ; sys_platform == 'win32'
@@ -70,7 +65,9 @@ numpy==2.4.6 ; sys_platform == 'win32'
     #   opencv-python
     #   openvino
     #   shapely
-ok-script==3.0.14 ; sys_platform == 'win32'
+ok-pyside-minimal==6.12.0.post2 ; sys_platform == 'win32'
+    # via ok-script
+ok-script==3.0.16 ; sys_platform == 'win32'
     # via ok-bd2
 onnxocr-ppocrv6==0.0.1 ; sys_platform == 'win32'
     # via
@@ -81,9 +78,7 @@ opencc==1.4.1 ; sys_platform == 'win32'
 opencv-python==5.0.0.93 ; sys_platform == 'win32'
     # via ok-bd2
 opentelemetry-api==1.45.1 ; sys_platform == 'win32'
-    # via
-    #   fastapi
-    #   mcp
+    # via mcp
 openvino==2026.4.1 ; sys_platform == 'win32'
     # via ok-bd2
 openvino-telemetry==2025.2.0 ; sys_platform == 'win32'
@@ -112,7 +107,6 @@ pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementati
     # via cffi
 pydantic==2.14.3 ; sys_platform == 'win32'
     # via
-    #   fastapi
     #   mcp
     #   mcp-types
 pydantic-core==2.50.4 ; sys_platform == 'win32'
@@ -152,6 +146,8 @@ rpds-py==2026.9.1 ; sys_platform == 'win32'
     #   referencing
 shapely==2.1.2 ; sys_platform == 'win32'
     # via onnxocr-ppocrv6
+shiboken6==6.12.0 ; sys_platform == 'win32'
+    # via ok-pyside-minimal
 six==1.17.0 ; sys_platform == 'win32'
     # via
     #   pynput
@@ -160,7 +156,6 @@ sse-starlette==3.6.0 ; sys_platform == 'win32'
     # via mcp
 starlette==1.10.0 ; sys_platform == 'win32'
     # via
-    #   fastapi
     #   mcp
     #   sse-starlette
 truststore==0.10.5 ; sys_platform == 'win32'
@@ -170,7 +165,6 @@ truststore==0.10.5 ; sys_platform == 'win32'
 typing-extensions==4.16.0 ; sys_platform == 'win32'
     # via
     #   anyio
-    #   fastapi
     #   httpx2
     #   mcp
     #   mcp-types
@@ -183,7 +177,6 @@ typing-extensions==4.16.0 ; sys_platform == 'win32'
     #   typing-inspection
 typing-inspection==0.4.4 ; sys_platform == 'win32'
     # via
-    #   fastapi
     #   mcp
     #   pydantic
 urllib3==2.7.0 ; sys_platform == 'win32'
@@ -191,8 +184,4 @@ urllib3==2.7.0 ; sys_platform == 'win32'
     #   dulwich
     #   requests
 uvicorn==0.54.0 ; sys_platform == 'win32'
-    # via
-    #   mcp
-    #   ok-bd2
-wsproto==1.3.2 ; sys_platform == 'win32'
-    # via ok-bd2
+    # via mcp

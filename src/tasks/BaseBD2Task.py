@@ -10,6 +10,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 from ok import BaseTask, Box, Logger
+from ok.device.interaction_methods.child_session import ChildSessionInteraction
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from PIL import Image
 
@@ -1341,6 +1342,10 @@ class BaseBD2Task(BaseTask):
         """Drag in the selected mouse mode."""
 
         interaction = getattr(self.executor, "interaction", None)
+        if isinstance(interaction, ChildSessionInteraction):
+            interaction.swipe(*start, *end, duration * 1000)
+            self.sleep(after_sleep)
+            return
         background = bool(
             interaction and hasattr(interaction, "background_click_enabled")
             and interaction.background_click_enabled()
@@ -1414,7 +1419,7 @@ class BaseBD2Task(BaseTask):
         interaction = getattr(self.executor, "interaction", None)
         if interaction is None or not hasattr(interaction, "scroll"):
             raise RuntimeError("当前交互对象不支持鼠标滚轮")
-        background = bool(
+        background = isinstance(interaction, ChildSessionInteraction) or bool(
             hasattr(interaction, "background_click_enabled")
             and interaction.background_click_enabled()
         )

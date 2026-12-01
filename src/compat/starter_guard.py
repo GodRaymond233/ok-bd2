@@ -386,7 +386,7 @@ def _patch_stable_wait(start_controller) -> None:
 
     @wraps(original_wait)
     def wait_with_starter_guard(self):
-        if os.name != "nt":
+        if os.name != "nt" or start_controller.og.device_manager.uses_child_session():
             return original_wait(self)
         return _wait_for_game_window(self, start_controller)
 

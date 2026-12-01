@@ -7,6 +7,7 @@ class LauncherTask(BaseBD2Task):
     return_home_after_run = False
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.group_name = "启动"
         self.name = "连接游戏"
         self.visible = False
         self.enable_after_start = False

@@ -1,14 +1,9 @@
 """One automation executor per Windows session.
 
 Executor lock
-    Every entry point of this code generation (Qt ``main.py``, ``main_debug.py``,
-    the desktop core ``--service`` and the headless ``-t`` runs) takes the session-wide
-    named mutex ``Local\\ok-bd2-executor`` before ok-script builds its executor.  The
-    name does not depend on the install directory, so two installs or a Qt window
-    plus the desktop client cannot drive the game at the same time.  A second
-    instance is refused; nobody is terminated.  Windows releases the mutex when the
-    holder exits, including a forced termination.  The handle is not inheritable, so
-    a game launched by the core cannot keep it alive.
+    GUI and scheduled launches take the session-wide named mutex
+    ``Local\\ok-bd2-executor`` before ok-script builds its executor. Separate
+    installations share the lock. Windows releases it when the owner exits.
 
 Older versions
     Versions before this module never ask for the lock and cannot be constrained.  The
@@ -523,7 +518,7 @@ def uninstall_executor_guards() -> None:
 
 
 def show_refusal_dialog(message: str) -> None:
-    """Windows message box for windowed entries; the service reports through the shell."""
+    """Display a startup refusal before the framework has created its window."""
     if os.name != "nt":
         print(message, file=sys.stderr)
         return

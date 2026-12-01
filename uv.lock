@@ -26,15 +26,6 @@ wheels = [
 ]
 
 [[package]]
-name = "annotated-doc"
-version = "0.0.5"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5a/8e/38aa427ed5402449e226975b649c5dc73ccadfefeb95e6aecb8f8ea4b6b6/annotated_doc-0.0.5.tar.gz", hash = "sha256:c7e58ce09192557605d8bbd92836d7e1d520ac9580096042c0bfd197efacf1bb", size = 10758, upload-time = "2026-07-28T13:50:58.129Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/30/e900b21425a860e195f32e37657aa1f7c7f2b1bfb26f03ca209b90933c06/annotated_doc-0.0.5-py3-none-any.whl", hash = "sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101", size = 5302, upload-time = "2026-07-28T13:50:57.239Z" },
-]
-
-[[package]]
 name = "annotated-types"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -221,23 +212,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/a5/f5/397b61091120a9ca5001041dd7bf76c385b3bfd67a0e5bcb74b852bd22a4/evdev-1.9.3.tar.gz", hash = "sha256:2c140e01ac8437758fa23fe5c871397412461f42d421aa20241dc8fe8cfccbc9", size = 32723, upload-time = "2026-02-05T21:54:24.987Z" }
 
 [[package]]
-name = "fastapi"
-version = "0.143.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "annotated-doc", marker = "sys_platform == 'win32'" },
-    { name = "opentelemetry-api", marker = "sys_platform == 'win32'" },
-    { name = "pydantic", marker = "sys_platform == 'win32'" },
-    { name = "starlette", marker = "sys_platform == 'win32'" },
-    { name = "typing-extensions", marker = "sys_platform == 'win32'" },
-    { name = "typing-inspection", marker = "sys_platform == 'win32'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0b/d7/6a8753ab6c1d432dc53703c3e1b92974a94531b7d047c32bbaae461ea844/fastapi-0.143.0.tar.gz", hash = "sha256:1acffe48206a80917cf7dac21992b5c44b25384e8902bf745c1fd9dabcf6c51f", size = 468391, upload-time = "2026-10-08T12:29:46.54Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/f4/27e386913417ad32aae42bba48b0c0cce40e9ff2fba1a871ca2702c37324/fastapi-0.143.0-py3-none-any.whl", hash = "sha256:3e9395fd35276425b61b516a31fdd7c77fe2af83e41b4da22e30696fb1304c5d", size = 144665, upload-time = "2026-10-08T12:29:44.853Z" },
-]
-
-[[package]]
 name = "h11"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -406,10 +380,9 @@ source = { virtual = "." }
 dependencies = [
     { name = "adbutils", marker = "sys_platform == 'win32'" },
     { name = "comtypes", marker = "sys_platform == 'win32'" },
-    { name = "fastapi", marker = "sys_platform == 'win32'" },
     { name = "msvc-runtime", marker = "sys_platform == 'win32'" },
     { name = "numpy", marker = "sys_platform == 'win32'" },
-    { name = "ok-script", extra = ["ocr"], marker = "sys_platform == 'win32'" },
+    { name = "ok-script", extra = ["ocr", "qt"], marker = "sys_platform == 'win32'" },
     { name = "onnxocr-ppocrv6", marker = "sys_platform == 'win32'" },
     { name = "opencc", marker = "sys_platform == 'win32'" },
     { name = "opencv-python", marker = "sys_platform == 'win32'" },
@@ -420,13 +393,10 @@ dependencies = [
     { name = "pydirectinput", marker = "sys_platform == 'win32'" },
     { name = "pynput", marker = "sys_platform == 'win32'" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
-    { name = "uvicorn", marker = "sys_platform == 'win32'" },
-    { name = "wsproto", marker = "sys_platform == 'win32'" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx2", marker = "sys_platform == 'win32'" },
     { name = "ruff", marker = "sys_platform == 'win32'" },
 ]
 
@@ -434,10 +404,9 @@ dev = [
 requires-dist = [
     { name = "adbutils", specifier = ">=2.8.0" },
     { name = "comtypes", specifier = ">=1.4.16" },
-    { name = "fastapi", specifier = "==0.143.0" },
     { name = "msvc-runtime", specifier = ">=14.44.35112" },
     { name = "numpy", specifier = ">=2.4.0" },
-    { name = "ok-script", extras = ["ocr"], specifier = "==3.0.14" },
+    { name = "ok-script", extras = ["ocr", "qt"], specifier = "==3.0.16" },
     { name = "onnxocr-ppocrv6", specifier = "==0.0.1" },
     { name = "opencc", specifier = ">=1.2.0" },
     { name = "opencv-python", specifier = ">=4.13.0.92" },
@@ -448,19 +417,26 @@ requires-dist = [
     { name = "pydirectinput", specifier = ">=1.0.4" },
     { name = "pynput", specifier = ">=1.8.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = "==311" },
-    { name = "uvicorn", specifier = "==0.54.0" },
-    { name = "wsproto", specifier = "==1.3.2" },
 ]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "httpx2", specifier = "==2.16.0" },
-    { name = "ruff", specifier = ">=0.13.0" },
+dev = [{ name = "ruff", specifier = ">=0.13.0" }]
+
+[[package]]
+name = "ok-pyside-minimal"
+version = "6.12.0.post2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "shiboken6", marker = "sys_platform == 'win32'" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/52/ba/e096f29d58040e295987f41d7d3aeaf097462d73dd37dae93ce28164cbd4/ok_pyside_minimal-6.12.0.post2-cp310-abi3-win_amd64.whl", hash = "sha256:b809cf614cd396479b67a452fa3468352e09ead7d7cc4bd282dc6ccaaddc5125", size = 17433382, upload-time = "2026-11-03T02:10:22.773Z" },
+    { url = "https://files.pythonhosted.org/packages/06/f6/c1529bf16dfc7b6dc5c2fdefcf577b45ce90cb10bfc2601326978aa95fea/ok_pyside_minimal-6.12.0.post2-cp310-abi3-win_arm64.whl", hash = "sha256:45fd96c0575f711e978b8e62a2e846a881baa86180dd7b9cc98051cb6f3aae62", size = 15370652, upload-time = "2026-11-03T02:10:25.58Z" },
 ]
 
 [[package]]
 name = "ok-script"
-version = "3.0.14"
+version = "3.0.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp", marker = "sys_platform == 'win32'" },
@@ -474,14 +450,17 @@ dependencies = [
     { name = "requests", marker = "sys_platform == 'win32'" },
     { name = "typing-extensions", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a2/fb/32994d48cdb1225b02a2d49f70bc9c656924aa241b8439419869b90722d4/ok_script-3.0.14.tar.gz", hash = "sha256:c9c4957cf4d81c65a3d788f541c4d48edd0325ef31e86ac2117792e103b73d82", size = 1199873, upload-time = "2026-11-25T12:50:50.52Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/93/6f/885ad729e3b5a91e5ac75d1fa76a19de83b05e1cec3b20489654bf982b70/ok_script-3.0.16.tar.gz", hash = "sha256:688381f8e98e279b1ee440462b7e80e84afd31fa2b7aff0e82d39d21ca3bf6d3", size = 1279783, upload-time = "2026-11-30T02:49:57.447Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/f1/17996439130f36250df1287ffc9ea08531c519df3385e607ea25da019c25/ok_script-3.0.14-py3-none-any.whl", hash = "sha256:4fb6460d83f2cb439657dd23e199fe41866c1f25f8b2ff63b67f725607f6f88b", size = 1152454, upload-time = "2026-11-25T12:50:48.32Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/e9/9819cb42bc7b6e1b2a0c207f5c9530cec09bb404da4c5b661a1e0770cf25/ok_script-3.0.16-py3-none-any.whl", hash = "sha256:bb11af399d5d98ba9de4fcf3ce96b94f4db40c70d0269cee76886aa33929d0c6", size = 1226528, upload-time = "2026-11-30T02:49:55.712Z" },
 ]
 
 [package.optional-dependencies]
 ocr = [
     { name = "onnxocr-ppocrv6", marker = "sys_platform == 'win32'" },
+]
+qt = [
+    { name = "ok-pyside-minimal", marker = "sys_platform == 'win32'" },
 ]
 
 [[package]]
@@ -884,6 +863,15 @@ wheels = [
 ]
 
 [[package]]
+name = "shiboken6"
+version = "6.12.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2a/b6/bee97e7a2edeab72aafabb46ee5adc939790a638d107860b4cad7a20e407/shiboken6-6.12.0-cp310-abi3-win_amd64.whl", hash = "sha256:a1906cb8116869178c64b6bab52623bbc8b4ceed7b30bfc3c9aa0f6e67f6438e", size = 1265476, upload-time = "2026-10-08T09:10:45.627Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/d5/5894d35f8a470ca8acff0d1cd8f15b1c94cbfdfe0ce4a6ec0fcf10b95bd1/shiboken6-6.12.0-cp310-abi3-win_arm64.whl", hash = "sha256:da382e68f0815b31b6dc2bce11a465b148c4f42c37b91546a361de1576567d10", size = 1838851, upload-time = "2026-10-08T09:10:47.123Z" },
+]
+
+[[package]]
 name = "six"
 version = "1.17.0"
 source = { registry = "https://pypi.org/simple" }
@@ -968,16 +956,4 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/da/34/30e9280707135d2cfc589dfff3cb796bd07a3aeb1a3e415ba09dd89d7bb4/uvicorn-0.54.0.tar.gz", hash = "sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620", size = 112283, upload-time = "2026-09-25T06:52:37.601Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl", hash = "sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf", size = 87427, upload-time = "2026-09-25T06:52:35.829Z" },
-]
-
-[[package]]
-name = "wsproto"
-version = "1.3.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "h11", marker = "sys_platform == 'win32'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c7/79/12135bdf8b9c9367b8701c2c19a14c913c120b882d50b014ca0d38083c2c/wsproto-1.3.2.tar.gz", hash = "sha256:b86885dcf294e15204919950f666e06ffc6c7c114ca900b060d6e16293528294", size = 50116, upload-time = "2025-11-20T18:18:01.871Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a4/f5/10b68b7b1544245097b2a1b8238f66f2fc6dcaeb24ba5d917f52bd2eed4f/wsproto-1.3.2-py3-none-any.whl", hash = "sha256:61eea322cdf56e8cc904bd3ad7573359a242ba65688716b0710a5eb12beab584", size = 24405, upload-time = "2025-11-20T18:18:00.454Z" },
 ]

@@ -1,8 +1,4 @@
-"""Which tasks have an illustrated guide under docs/guides, with a one-line summary.
-
-Qt-free so both the Qt task cards (``src/ui/task_guide.py``) and the desktop client
-can use it.
-"""
+"""Illustrated task guides shipped with the native client."""
 
 from pathlib import Path
 

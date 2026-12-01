@@ -58,6 +58,26 @@ class InputTest(unittest.TestCase):
         self.api_set = self.enterContext(patch.object(win32api, "SetCursorPos"))
         self.enterContext(patch.object(win32api, "GetCursorPos", return_value=(1, 2)))
 
+    def test_child_session_drag_and_wheel_use_only_the_child_mouse(self):
+        from ok.device.interaction_methods.child_session import ChildSessionInteraction
+
+        client = Mock()
+        interaction = ChildSessionInteraction(Mock(), client=client)
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task.capture_frame = lambda: np.zeros((720, 1280, 3), np.uint8)
+        task.sleep = Mock()
+        with patch.object(win32api, "mouse_event") as host_button:
+            task.drag_client((10, 20), (60, 80), .5)
+            task.scroll_client((.5, .25), -1)
+            host_button.assert_not_called()
+        self.api_set.assert_not_called()
+        self.assertEqual(client.call.call_args_list, [
+            call("swipe", from_x=10, from_y=20, to_x=60, to_y=80,
+                 duration=.5, settle_time=0.0),
+            call("scroll", x=640, y=180, amount=-1),
+        ])
+
     def test_prepared_click_is_discarded_after_input_wait_or_window_change(self):
         for mode in (CLICK_MODE_STANDARD, CLICK_MODE_BACKGROUND):
             changes = ("window", "client", "target", "foreground", "none")

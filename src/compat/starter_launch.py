@@ -38,11 +38,28 @@ def start_with_launch_mode(controller, module, original, *args, **kwargs):
     if device and device.get("device") != "windows":
         module.communicate.starting_emulator.emit(True, "请先选择 PC 游戏窗口", 0)
         return False
-    if not device or not device.get("connected"):
+    manager = module.og.device_manager
+    child_session = manager.uses_child_session()
+    if child_session:
+        client = manager.child_session_client()
+        if client.try_call("ping") is None:
+            module.communicate.child_session_connect.emit()
+            module.communicate.starting_emulator.emit(False, None, int(controller.start_timeout))
+            if not client.wait_until_reachable(
+                controller.start_timeout, controller.exit_event, controller._cancelled,
+            ):
+                module.communicate.starting_emulator.emit(True, "请先在子会话页完成连接", 0)
+                return False
+        manager.do_refresh(True)
+        window = manager.hwnd_window
+        connected = bool(getattr(window, "is_child_session", False) and window.exists)
+    else:
+        connected = device and device.get("connected")
+    if not connected:
         if mode == ATTACH:
             module.communicate.starting_emulator.emit(True, "请先打开游戏，再连接游戏窗口", 0)
             return False
-        if not module.is_admin():
+        if not child_session and not module.is_admin():
             module.communicate.starting_emulator.emit(True, "请以管理员权限重新启动客户端", 0)
             module.communicate.restart_admin.emit()
             return False
@@ -51,11 +68,13 @@ def start_with_launch_mode(controller, module, original, *args, **kwargs):
             if controller._cancel_requested.is_set():
                 return False
             arguments = starter_launch_arguments(target)
-            if arguments:
+            if child_session:
+                client.call("launch", path=target, args=arguments or "")
+            elif arguments:
                 os.startfile(target, arguments=arguments)
             else:
                 os.startfile(target)
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, RuntimeError) as error:
             module.communicate.starting_emulator.emit(True, f"启动游戏失败：{error}", 0)
             return False
         if not controller._wait_until_started_window_stable():
@@ -69,6 +88,15 @@ def start_with_launch_mode(controller, module, original, *args, **kwargs):
 def starter_launch_uri() -> str:
     """The URI used by the official Brown Dust 2 desktop shortcut for the installed build."""
     return f"browndust2:games/{get_launch_game_id()}?usn=0"
+
+
+def child_starter_arguments():
+    from ok import og
+
+    # The framework launches the configured Starter through the child agent directly.
+    if og.device_manager.uses_child_session():
+        return f'"{starter_launch_uri()}"'
+    return None
 
 
 def starter_launch_arguments(game_cmd: object, arguments: str | None = None) -> str | None:

@@ -1,10 +1,4 @@
-"""Today's daily progress, shared by the Qt daily board and the desktop client.
-
-Qt-free so the desktop core can serve it (``GET /api/bd2/today``) with the same rules
-the Qt banner and task cards use: a batch child counts as done for its daily or weekly
-cycle under its current configuration, and 每周跑图 distinguishes "done this week" from
-"today's quota used".
-"""
+"""Daily and weekly completion for the daily board, evaluated under current task settings."""
 
 from __future__ import annotations
 
@@ -93,7 +87,7 @@ def refresh_times(now: float | None = None) -> dict:
 
 
 def today_summary(executor, store=None, now: float | None = None) -> dict:
-    """Everything the desktop client's 今日 page shows besides live task state."""
+    """Daily board state, including participation and refresh times."""
     batch = find_batch(executor)
     config = getattr(batch, "config", {}) or {}
     skipped = getattr(batch, "skip_reasons", None)

@@ -34,39 +34,3 @@ updates:
       python-security:
         applies-to: security-updates
         patterns: ["*"]
-
-  - package-ecosystem: "npm"
-    directory: "/desktop/ui"
-    schedule:
-      interval: "monthly"
-    cooldown:
-      default-days: 7
-    open-pull-requests-limit: 1
-    labels: ["area: desktop", "area: build-ci"]
-    commit-message:
-      prefix: "build(desktop-ui)"
-    ignore:
-      # TypeScript / Vite / React 等大版本按计划迁移；@types/node 随 Node 24 保持 24.x
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    groups:
-      desktop-ui:
-        patterns: ["*"]
-
-  - package-ecosystem: "npm"
-    directory: "/desktop/shell"
-    schedule:
-      # 任何变化都要升外壳版本、用户重下外壳，故低频合并；Electron 安全公告走安全更新，不受此频率限制
-      interval: "quarterly"
-    cooldown:
-      default-days: 14
-    open-pull-requests-limit: 1
-    labels: ["area: desktop", "area: build-ci"]
-    commit-message:
-      prefix: "build(desktop-shell)"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    groups:
-      desktop-shell:
-        patterns: ["*"]

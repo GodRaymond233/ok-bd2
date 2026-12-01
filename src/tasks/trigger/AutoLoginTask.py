@@ -93,6 +93,8 @@ class AutoLoginTask(BaseBD2Task):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.group_name = "启动"
+        self.group_icon = FluentIcon.GAME
         self.name = "自动登录游戏"
         self.description = "游戏启动后自动登录游戏"
         self.icon = FluentIcon.ACCEPT

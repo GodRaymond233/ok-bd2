@@ -25,9 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from src.desktop.backups import MARKER as CONFIG_VERSION_MARKER
-from src.desktop.backups import installed_base, normalized_version
-from src.desktop.bootstrap import REQUIRED_SHELL_VERSION
+from src.compat.backups import MARKER as CONFIG_VERSION_MARKER
+from src.compat.backups import installed_base, normalized_version
 
 TELEMETRY_OPTION = "匿名版本与活跃统计"
 TELEMETRY_OPTION_DESCRIPTION = (
@@ -238,7 +237,6 @@ def build_telemetry_ping(
     launcher_sig: str,
     had_existing_configs: bool,
     legacy_version: str = "",
-    shell_version: str = REQUIRED_SHELL_VERSION,
     os_label: str = "win",
     uuid_factory: Callable[[], str] | None = None,
 ) -> tuple[dict | None, dict]:
@@ -270,7 +268,6 @@ def build_telemetry_ping(
             "prev_ver": prev_ver,
             "upgrade_via": via,
             "channel": channel,
-            "shell_ver": shell_version,
             "os": os_label,
         }
         next_state = {
@@ -304,7 +301,6 @@ def build_telemetry_ping(
             "prev_ver": last_ver if prev_tuple is not None else "",
             "upgrade_via": via,
             "channel": channel,
-            "shell_ver": shell_version,
             "os": os_label,
         }
         next_state = {
@@ -324,7 +320,6 @@ def build_telemetry_ping(
             "prev_ver": "",
             "upgrade_via": "none",
             "channel": channel,
-            "shell_ver": shell_version,
             "os": os_label,
         }
         next_state = {
@@ -395,7 +390,6 @@ def run_startup_telemetry(
         launcher_sig=detect_launcher_sig(context.working_dir),
         had_existing_configs=context.had_existing_configs,
         legacy_version=context.legacy_version,
-        shell_version=REQUIRED_SHELL_VERSION,
         os_label=detect_os_label(),
     )
     if payload is None:

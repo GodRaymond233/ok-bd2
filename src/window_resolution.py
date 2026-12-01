@@ -1,8 +1,4 @@
-"""Resize the game window's client area to a supported 16:9 resolution, without Qt.
-
-Used by the Qt card in ``src/ui/manual_resolution.py`` and by the desktop core's
-window route.
-"""
+"""Resize the game window client area to a supported resolution."""
 
 from __future__ import annotations
 

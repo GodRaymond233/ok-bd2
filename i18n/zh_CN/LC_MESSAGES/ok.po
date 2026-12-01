@@ -1,0 +1,16 @@
+msgid ""
+msgstr ""
+"Language: zh_CN\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Basic Options"
+msgstr "基本设置"
+
+msgid "Application"
+msgstr "应用"
+
+msgid "Game"
+msgstr "游戏"
+
+msgid "Start/Stop"
+msgstr "启动或停止任务"

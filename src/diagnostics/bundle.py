@@ -66,7 +66,7 @@ class ReportBundleBuilder:
     ) -> ReportResult:
         description = self._normalize_description(description)
         report_id = _new_report_id()
-        archive_name = f"ok-bd2-report-{report_id}.zip"
+        archive_name = f"{report_id}.zip"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         archive_path = self.output_dir / archive_name
 
@@ -244,7 +244,7 @@ class ReportBundleBuilder:
             f"报告编号：{report_id}\n"
             f"程序版本：{self.app_version}\n"
             f"问题现象：{description}\n"
-            "附件：请发送同编号的 ok-bd2-report ZIP 文件"
+            f"附件：{archive_name}"
         )
         return ReportResult(
             report_id=report_id,

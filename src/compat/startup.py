@@ -1,7 +1,4 @@
-"""Start Electron, its local service, or an explicitly headless task run.
-
-Both automation paths take the session-wide executor lock before building the core.
-"""
+"""Start the native client or a scheduled task under the session executor lock."""
 
 from __future__ import annotations
 
@@ -17,6 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 CRASH_LOG_PATTERN = "crash-*.log"
+EXIT_EXECUTOR_LOCKED = 11
+EXIT_STARTUP_FAILED = 12
 MAX_CRASH_LOGS = 10
 SCHEDULED_FAILURE_DIR = Path("logs/scheduled-starts")
 MAX_SCHEDULED_FAILURES = 50
@@ -161,62 +160,35 @@ def open_crash_log(
 def parse_entry_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Entry flags read before ok-script parses its own (``-t``, ``-e``, ``-h``)."""
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--service", action="store_true")
     parser.add_argument("-h", "--headless", action="store_true")
     parser.add_argument("-t", dest="task")
     arguments, _ = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
     return arguments
 
 
-def entry_mode(arguments: argparse.Namespace, configure) -> str:
-    if arguments.service:
-        return "service"
-    if arguments.headless or arguments.task is not None:
-        return "headless"
-    return "desktop"
-
-
 def start_application(
     config_loader: Callable[[], dict],
     configure: Callable[[dict], object] | None = None,
 ) -> None:
-    """Route graphical launches through Electron before loading the core."""
+    """Load the framework only after acquiring the cross-version executor lock."""
     from src.executor_guard import mark_current_process
 
     mark_current_process()
     arguments = parse_entry_arguments()
-    if entry_mode(arguments, configure) == "desktop":
-        from src.desktop.bootstrap import main
-
-        forwarded = list(sys.argv[1:])
-        if configure is not None and "--debug" not in forwarded:
-            forwarded.append("--debug")
-        raise SystemExit(main(forwarded))
-    from src.ui_mode import UI_MODE_ENV
-
-    os.environ[UI_MODE_ENV] = "service"
     crash_log = open_crash_log()
     fault_handler_enabled = False
     try:
         faulthandler.enable(file=crash_log, all_threads=True)
         fault_handler_enabled = True
-        if arguments.service:
-            from src.desktop.service import run_service
-
-            exit_code = run_service(config_loader, configure)
-            if exit_code:
-                raise SystemExit(exit_code)
-            return
-        _run_headless(config_loader, configure)
+        _run_application(arguments, config_loader, configure)
     finally:
         if fault_handler_enabled:
             faulthandler.disable()
         crash_log.close()
 
 
-def _run_headless(config_loader, configure) -> None:
+def _run_application(arguments, config_loader, configure) -> None:
     from src.compat.dependency_guard import ensure_core_dependencies
-    from src.desktop.protocol import EXIT_EXECUTOR_LOCKED, EXIT_STARTUP_FAILED
     from src.executor_guard import (
         acquire_executor_lock,
         install_executor_guards,
@@ -225,8 +197,8 @@ def _run_headless(config_loader, configure) -> None:
         release_executor_lock,
     )
 
-    arguments = parse_entry_arguments()
-    acquired, holder = acquire_executor_lock("headless")
+    headless = arguments.headless or arguments.task is not None
+    acquired, holder = acquire_executor_lock("headless" if headless else "qt")
     if not acquired:
         _report_headless_failure(arguments, refusal_message(holder), EXIT_EXECUTOR_LOCKED)
         raise SystemExit(EXIT_EXECUTOR_LOCKED)
@@ -236,16 +208,31 @@ def _run_headless(config_loader, configure) -> None:
         ensure_core_dependencies()
         import ok
 
-        config = config_loader()
+        config = dict(config_loader())
         if configure is not None:
             configure(config)
-        config["use_gui"] = False
-        from src.desktop.backups import prepare_installed_configs
+        if headless:
+            config["gui"] = None
+        from src.compat.backups import (
+            ConfigVersionError,
+            clean_legacy_shell,
+            prepare_installed_configs,
+        )
         from src.telemetry import schedule_startup_telemetry, snapshot_telemetry_context
 
         telemetry_context = snapshot_telemetry_context(config)
-        prepare_installed_configs(config)
+        try:
+            prepare_installed_configs(config)
+        except ConfigVersionError as error:
+            if headless or not error.backups:
+                raise
+            from src.ui.backups import recover_matching_config
+
+            restored = recover_matching_config(config, error)
+            raise SystemExit(0 if restored else EXIT_STARTUP_FAILED) from None
         schedule_startup_telemetry(config, telemetry_context)
+        if not headless:
+            clean_legacy_shell(Path.cwd())
         # The session lock replaces ok-script's mutex, which can kill an older instance.
         config["check_mutex"] = False
         install_executor_guards()
