@@ -218,12 +218,16 @@ class EquipmentScreen:
         return None
 
     @property
+    def selected_items(self):
+        match, _ = self.find(r"(\d+)/[1-9]\d*", (0.33, 0.93, 0.47, 0.99))
+        return int(match.group(1)) if match else None
+
+    @property
     def selection_count(self):
         if self.inventory is None:
             return None
         prompt, _ = self.find(r"请选择需要分解的装备[。.]?", (0.34, 0.89, 0.55, 0.945))
-        match, _ = self.find(r"(\d+)/[1-9]\d*", (0.33, 0.93, 0.47, 0.99))
-        return int(match.group(1)) if prompt and match else None
+        return self.selected_items if prompt else None
 
     @property
     def dismantle_reward(self):

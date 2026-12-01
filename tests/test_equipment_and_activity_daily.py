@@ -238,6 +238,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._grade_points = Mock(side_effect=lambda _, grade: points[grade])
                 result = task._scan_selection_tab(selecting, selecting.inventory)
                 self.assertEqual((selected, expected), result)
+                task._scroll_to_bottom.assert_not_called()
                 task.operate_click.assert_called_once_with(
                     *points[(expected,)][0], name=f"选择一件 {expected} 级装备", after_sleep=.45,
                 )
@@ -666,6 +667,25 @@ class EquipmentFlowTest(unittest.TestCase):
                 stage = run_history.default_store().stage("EquipmentDailyTask", DISMANTLE_STEP)
                 self.assertEqual("done" if ok else "pending", stage["state"])
                 self.assertEqual({"inventory": [739, 814]}, stage["evidence"])
+
+    def test_retry_only_dismantles_after_a_zero_selection_failure_and_confirmed_refine(self):
+        task = self.task()
+        bag = equipment_screen((("装备301/500", .20, .05), ("一键分解", .89, .93)))
+        selecting = equipment_screen((
+            ("装备301/500", .20, .05), ("请选择需要分解的装备。", .45, .915),
+            ("0/2000", .40, .96),
+        ))
+        task._open_inventory = Mock(return_value=bag)
+        task._read_equipment = Mock(return_value=selecting)
+        task._dismantle_once = Mock(side_effect=(False, True))
+        task._refine_once = Mock(return_value=True)
+        with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value="1.0"):
+            self.assertFalse(task.run())
+            self.assertEqual("deferred", run_history.default_store().stage(
+                "EquipmentDailyTask", DISMANTLE_STEP)["state"])
+            self.assertTrue(task.run())
+        self.assertEqual(2, task._dismantle_once.call_count)
+        task._refine_once.assert_called_once()
 
     def test_pending_refinement_reconciles_two_balances_before_opening_a_new_round(self):
         from tests.helpers import FakeClock
