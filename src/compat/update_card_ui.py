@@ -5,9 +5,17 @@ import re
 import shutil
 import subprocess
 import tempfile
+from functools import partial
 from pathlib import Path
 
 from src.compat.backups import installed_base
+
+STARTUP_UPDATE_CHECK = "启动时自动检查脚本更新"
+
+
+def check_on_start(options, about_tab):
+    if options.get(STARTUP_UPDATE_CHECK, True):
+        about_tab.check_for_updates(automatic=True)
 
 
 def launch_update(working, launcher, target, previous):
@@ -36,7 +44,10 @@ def launch_update(working, launcher, target, previous):
         raise
 
 
-def bind_installed_updater(window):
+def bind_updater(window):
+    # ok-script schedules this callback once after showing its first window.
+    window._startup_update_check = partial(check_on_start, window.basic_global_config,
+                                           window.about_tab)
     working = Path.cwd()
     card = window.about_tab.update_card
     if installed_base(working) is None or card is None:

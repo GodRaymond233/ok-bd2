@@ -30,6 +30,29 @@ class NativeWidgetsTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_startup_update_check_respects_saved_option_during_game_start(self):
+        from ok.ui.qt.MainWindow import MainWindow
+
+        from src.compat.update_card_ui import STARTUP_UPDATE_CHECK, bind_updater
+        from src.config import basic_options
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        options = Config("Basic Options", basic_options.default_config, folder=folder)
+        self.assertIs(options[STARTUP_UPDATE_CHECK], True)
+        about = Mock()
+        window = SimpleNamespace(basic_global_config=options, about_tab=about,
+                                 _game_starting_or_started=lambda: True)
+        bind_updater(window)
+        with patch("ok.ui.qt.MainWindow.create_app_shortcut"):
+            MainWindow._start_background_checks(window)
+            about.check_for_updates.assert_called_once_with(automatic=True)
+            options[STARTUP_UPDATE_CHECK] = False
+            window.basic_global_config = Config("Basic Options", basic_options.default_config,
+                                               folder=folder)
+            bind_updater(window)
+            MainWindow._start_background_checks(window)
+            about.check_for_updates.assert_called_once_with(automatic=True)
+
     def test_daily_board_controls_persist_and_dispatch_the_selected_mode(self):
         from src.ui.daily import DailyTab
         from tests.test_today import _batch_executor

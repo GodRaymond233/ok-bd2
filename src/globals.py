@@ -25,7 +25,7 @@ class Globals:
 
     def on_show_main_window(self, window):
         from src.compat.starter_wait_ui import StarterWaitDialog
-        from src.compat.update_card_ui import bind_installed_updater
+        from src.compat.update_card_ui import bind_updater
         from src.ui.failure_alert import FailureBanner, FailureState
         from src.ui.task_dialogs import install_task_actions
         from src.ui.task_icons import apply_task_icons
@@ -42,7 +42,7 @@ class Globals:
             if page is not None:
                 page.setDisabled(bool(flow.session))
                 flow.session_active.connect(page.setDisabled)
-        bind_installed_updater(window)
+        bind_updater(window)
 
     def stop(self):
         self.diagnostic_evidence.stop()
