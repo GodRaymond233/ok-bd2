@@ -6,12 +6,21 @@ param(
     [Parameter(Mandatory)][int]$ClientPid
 )
 $ErrorActionPreference = 'Stop'
+$jobFolder = Get-Item -LiteralPath $PSScriptRoot
+if ($jobFolder.Name -notlike 'ok-bd2-update-*' -or
+    $jobFolder.Parent.FullName -ne [IO.Path]::GetTempPath().TrimEnd('\')) {
+    throw 'Start version changes from the installed client.'
+}
 $response = Join-Path $PSScriptRoot 'response.json'
 try {
     $client = Get-Process -Id $ClientPid -ErrorAction SilentlyContinue
     if ($client -and -not $client.WaitForExit(60000)) {
         throw 'The client did not exit. The update was cancelled.'
     }
+    # PyAppify forwards requests to an existing launcher, including another installation.
+    $other = Get-Process -Name 'ok-bd2', 'pyappify' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -ne $Launcher }
+    if ($other) { throw 'Close the launcher of the other installation before updating.' }
     $request = Start-Process -FilePath $Launcher -WorkingDirectory (Split-Path $Launcher) `
         -ArgumentList @('--update-to-version', $Target, '--response-file', "`"$response`"") -PassThru
     $deadline = [DateTime]::UtcNow.AddMinutes(30)

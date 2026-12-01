@@ -13,6 +13,9 @@ from src.compat.backups import installed_base
 def launch_update(working, launcher, target, previous):
     if not launcher or not Path(launcher).is_file():
         raise ValueError("未找到安装版启动器，请通过安装目录中的启动器打开客户端。")
+    expected = installed_base(working).parents[2] / "ok-bd2.exe"
+    if not expected.is_file() or not expected.samefile(launcher):
+        raise ValueError("启动器与当前安装目录不一致，请从本安装的启动器打开客户端。")
     if not all(re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-.](?:alpha|beta|rc)(?:\.\d+)?)?", value)
                for value in (target, previous)):
         raise ValueError("请选择一个有效的版本标签。")
@@ -47,10 +50,11 @@ def bind_installed_updater(window):
             return
         executor = og.executor
         if (og.app.start_controller.starting or getattr(og.app, "diagnostic_pause", False)
-                or executor.current_task or executor.exclusive_owner or executor.current_job
+                or not executor.paused or executor.current_task
+                or executor.exclusive_owner or executor.current_job
                 or any(t.enabled or getattr(t, "_start_after_login", False)
                        for t in executor.onetime_tasks)):
-            card._set_status("请先结束任务、启动或问题报告，再切换版本。", error=True)
+            card._set_status("请先结束任务、启动或问题报告，并暂停执行器，再切换版本。", error=True)
             return
         target = str(card.versions[index]["version"])
         if card._direction(card.versions[index]) == 0:
