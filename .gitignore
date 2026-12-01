@@ -88,5 +88,12 @@ Desktop.ini
 /recognition-assets/template-assets/QQ????????-??????.png
 /recognition-assets/template-assets/*.mp4_*.png
 
+# Local outputs from Electron development checkouts
+/desktop/shell/node_modules/
+/desktop/shell/release/
+/desktop/shell/user-data/
+/desktop/ui/node_modules/
+/src/desktop/ui_dist/
+
 # MkDocs build output
 /site/
