@@ -165,6 +165,7 @@ class RuntimeEvidence(logging.Filter):
         self.dropped = 0
         self.observed_exceptions = {}
         self.failure_notifier = None
+        self.success_notifier = None
         self._notified_runs = deque(maxlen=32)
         self.guard = threading.RLock()
         self.pending = queue.Queue(maxsize=128)
@@ -462,7 +463,27 @@ class RuntimeEvidence(logging.Filter):
                 saved["logs"] = logs
         self._persist()
 
+    def failure_summary(self, run_id=None):
+        with self.guard:
+            failures = [
+                f for f in self.failures if run_id is None or run_id in (f["run"], f.get("parent"))
+                or any(e["run"] == run_id for e in f.get("related_events", ()))
+            ]
+            if run_id is None:
+                failures = failures[-1:]
+            return {
+                "screenshots": sum(bool(frame.get("data")) for f in failures
+                                   for frame in f.get("frames", ())),
+                "has_incidents_log": any("incidents.log" in f["logs"]["files"] for f in failures),
+            }
+
     def _notify_failure(self, item):
+        if item["event"] == "finished" and self.success_notifier is not None:
+            try:
+                self.success_notifier(item["task"], item["time"])
+            except Exception as exc:
+                with self.guard:
+                    self.omissions.append(f"success_notification_failed:{type(exc).__name__}")
         if (
             item["event"] in ("failed", "exception")
             and item.get("parent") is None
@@ -474,6 +495,9 @@ class RuntimeEvidence(logging.Filter):
                 self.failure_notifier({
                     "run": item["run"],
                     "task_name": item["task_name"],
+                    "task": item["task"],
+                    "time": item["time"],
+                    **self.failure_summary(item["run"]),
                     "info": dict(item["info"]),
                 })
             except Exception as exc:

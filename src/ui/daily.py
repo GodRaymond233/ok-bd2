@@ -3,27 +3,32 @@ from functools import partial
 
 from ok import og
 from ok.core.events import communicate
-from ok.ui.qt.kit import Button, Card, Label, Pill, Switch
+from ok.ui.qt.kit import Button, Card, Label, Pill, Switch, theme
 from ok.ui.qt.tasks.config_form import ConfigForm
 from ok.ui.qt.widget.CustomTab import CustomTab
-from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QScrollArea, QVBoxLayout
 
 from src.tasks.DailyBatchTask import RUN_MODE_ALL, RUN_MODE_INCOMPLETE
 from src.tasks.today import find_batch, today_summary
 from src.ui.config_store import save_option
+from src.ui.segment_bar import SegmentBar, daily_states
 from src.ui.task_dialogs import install_task_actions
+from src.ui.task_icons import DAILY_COLOR, TASK_ICONS, apply_task_icons, icon_path, tinted
 
 
 class DailyTab(CustomTab):
     name = "日常"
-    icon = "calendar"
+    icon = icon_path("page-daily")
     add_after_default_tabs = False
 
     def __init__(self):
         super().__init__()
         self.progress = Label("今日进度", "title")
         self.add_widget(self.progress)
+        self.vBoxLayout.setSpacing(12)
+        self.bar = SegmentBar()
+        self.add_widget(self.bar)
         actions = QHBoxLayout()
         self.all = Button("运行全部", "play", "primary")
         self.remaining = Button("仅运行未完成", "play")
@@ -48,6 +53,7 @@ class DailyTab(CustomTab):
         self.list_layout = QVBoxLayout(self.card)
         self.add_widget(self.card)
         self.rows = {}
+        self.row_details = {}
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
@@ -55,6 +61,7 @@ class DailyTab(CustomTab):
                        communicate.starting_emulator):
             signal.connect(self.schedule_refresh)
         communicate.task_list_updated.connect(self.tasks_changed)
+        theme.changed.connect(self.schedule_refresh)
         self.destroyed.connect(
             lambda: communicate.disconnect_where(lambda cb: getattr(cb, "__self__", None) is self)
         )
@@ -63,6 +70,7 @@ class DailyTab(CustomTab):
     def tasks_changed(self, *_):
         executor = self.executor or og.executor
         if executor:
+            apply_task_icons(executor)
             install_task_actions(executor)
         self.schedule_refresh()
 
@@ -118,9 +126,19 @@ class DailyTab(CustomTab):
             dialog.deleteLater()
             self.refresh()
 
-    def add_row(self, key, name):
+    def add_row(self, key, name, stem):
         row = QHBoxLayout()
-        row.addWidget(Label(name, "strong"), 1)
+        icon = Label()
+        icon.setFixedSize(24, 24)
+        row.addWidget(icon)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(Label(name, "strong"))
+        reason = Label(role="caption", word_wrap=True)
+        reason.setTextFormat(Qt.PlainText)
+        texts.addWidget(reason)
+        row.addLayout(texts, 1)
+        self.row_details[key] = (icon, tinted(stem, DAILY_COLOR) if stem else None, reason)
         pill = Pill()
         switch = Switch()
         button = Button("配置", "gear", size="small")
@@ -139,7 +157,14 @@ class DailyTab(CustomTab):
         items = summary["items"]
         enabled = [item for item in items if item["enabled"]]
         done = sum(item["done"] for item in enabled)
-        self.progress.setText(f"今日进度　{done} / {len(enabled)}")
+        batch_task = find_batch(self.executor)
+        states = daily_states(summary, self.executor.current_task, batch_task)
+        failures = sum(tone == "danger" for _, tone, _ in states.values())
+        self.bar.set_states(states)
+        danger = f"color: {theme.color('danger').name()};"
+        self.progress.setText(f"今日进度　{done} / {len(enabled)}"
+                              + (f" · {failures} 项失败" if failures else ""))
+        self.progress.setStyleSheet(danger if failures else "")
         busy = self.busy()
         runnable = bool(batch and batch["enabled"] and enabled and not busy)
         self.all.setEnabled(runnable)
@@ -150,26 +175,24 @@ class DailyTab(CustomTab):
             switch.setEnabled(bool(batch and not busy))
             with QSignalBlocker(switch):
                 switch.setChecked(bool(batch and batch[state]))
-        active = getattr(self.executor.current_task, "info", {}) or {}
         for item in items:
             key = item["key"]
             if key not in self.rows:
-                self.add_row(key, item["name"])
+                children = batch_task.child_tasks
+                child = next(c for c in children if c.config_key == key)
+                self.add_row(key, item["name"], TASK_ICONS.get(child.task_class.__name__))
             pill, switch, button = self.rows[key]
             with QSignalBlocker(switch):
                 switch.setChecked(item["enabled"])
             switch.setEnabled(not busy)
             button.setEnabled(not busy)
-            if active.get("当前子任务") in (key, item["name"]):
-                label, tone = "执行中", "accent"
-            elif not item["enabled"]:
-                label, tone = "已关闭", "neutral"
-            elif item["done"]:
-                label, tone = "已完成", "success"
-            elif item["last"] and not item["last"]["ok"]:
-                label, tone = "待重试", "warning"
-            else:
-                label, tone = "待执行", "neutral"
+            label, tone, why = states[key]
+            icon, artwork, reason = self.row_details[key]
+            if artwork:
+                icon.setPixmap(artwork.pixmap(24, 24))
+            reason.setText(why)
+            reason.setStyleSheet(danger)
+            reason.setVisible(bool(why))
             pill.setText(label)
             pill.set_tone(tone)
         if self.isVisible():

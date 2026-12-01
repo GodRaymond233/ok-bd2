@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -12,7 +13,7 @@ import numpy as np
 from ok import Config
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import QApplication, QTextBrowser, QWidget
+from PySide6.QtWidgets import QApplication, QTextBrowser, QVBoxLayout, QWidget
 
 from src.compat.starter_wait_ui import StarterWaitDialog
 from src.diagnostics.report_session import ReportSession
@@ -65,6 +66,108 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.refresh()
             self.assertFalse(tab.all.isEnabled())
             self.assertFalse(tab.batch_options["完成日常后自动关机"].isEnabled())
+            from src.tasks.today import today_summary
+
+            summary = today_summary(executor)
+            summary["items"][0].update(last={"finished": time.time(), "ok": False,
+                                             "status": "未找到按钮"})
+            with patch("src.ui.daily.today_summary", return_value=summary):
+                tab.refresh()
+            self.assertEqual(10, len(tab.bar.segments))
+            self.assertEqual("danger", tab.rows["日常"][0].property("tone"))
+            self.assertEqual("未找到按钮", tab.row_details["日常"][2].text())
+
+    def test_failure_ledger_and_badges_follow_each_run(self):
+        from src.ui.daily import DailyTab
+        from src.ui.failure_alert import FailureBanner, FailureState
+        from src.ui.report import ReportTab
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        evidence = Mock()
+        ledger = Config("ledger", {"records": []}, folder=folder)
+        state = FailureState(evidence, ledger)
+        self.addCleanup(state.deleteLater)
+        executor = SimpleNamespace(onetime_tasks=[], trigger_tasks=[], current_task=None)
+        runtime = SimpleNamespace(executor=executor)
+        self.enterContext(patch("src.ui.failure_alert.og", runtime))
+        self.enterContext(patch("src.ui.daily.og", runtime))
+        self.enterContext(patch("src.ui.daily.install_task_actions"))
+        win = QWidget()
+        self.addCleanup(win.deleteLater)
+        win.content_layer = win
+        layout = QVBoxLayout(win)
+        daily, report = DailyTab(), ReportTab()
+        layout.addWidget(daily)
+        layout.addWidget(report)
+        win.navigation = Mock()
+        banner = FailureBanner(win, state)
+        now = time.time()
+        rec = {"run": "one", "task": "DailyBatchTask", "task_name": "一键日常",
+               "time": now, "screenshots": 1, "has_incidents_log": True}
+        for _ in range(2):
+            evidence.failure_notifier(rec)
+        self.assertEqual(1, len(state.unresolved()))
+        self.assertFalse(banner.isHidden())
+        win.navigation.set_badge.assert_any_call(daily.objectName(), True)
+        win.navigation.set_badge.assert_any_call(report.objectName(), True)
+        banner.dismiss.click()
+        self.assertTrue(banner.isHidden())
+        evidence.failure_notifier({**rec, "run": "two"})
+        evidence.success_notifier("DailyBatchTask", now + 1)
+        self.assertFalse(state.unresolved())
+        evidence.failure_notifier({**rec, "run": "three"})
+        with patch("src.ui.failure_alert.day_start_ts", return_value=now + 86400):
+            state.archive()
+        saved = Config("ledger", {"records": []}, folder=folder)["records"]
+        self.assertEqual(["acknowledged", "superseded", "archived"], [r["status"] for r in saved])
+
+    def test_report_tab_builds_from_a_frozen_session_and_resolves_only_its_failure(self):
+        from src.ui.failure_alert import FailureState
+        from src.ui.report import ReportTab
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = FailureState(Mock(), {"records": []})
+        self.addCleanup(state.deleteLater)
+        tab = ReportTab()
+        self.addCleanup(tab.deleteLater)
+        tab.bind_state(state)
+        executor = SimpleNamespace(current_task=None, paused=True, nullable_frame=lambda: None)
+        app = SimpleNamespace(start_controller=SimpleNamespace(starting=False))
+        runtime = SimpleNamespace(app=app, config={"version": "test"}, device_manager=None)
+        self.enterContext(patch("src.ui.report.og", runtime))
+        self.enterContext(patch("src.ui.report.REPORTS", folder))
+        manager = DiagnosticsManager(project_root=folder, output_dir=folder, app_version="test")
+        self.enterContext(patch("src.ui.report.DiagnosticsManager", return_value=manager))
+        clipboard = self.enterContext(patch("src.ui.report.QApplication.clipboard"))
+        reveal = self.enterContext(patch("src.ui.report.reveal_in_explorer", return_value=True))
+        tab.executor = executor
+        rec = {"run": "first", "task": "DailyTask", "task_name": "日常", "time": time.time()}
+        state.record(rec)
+        tab.capture.click()
+
+        def wait_for_worker():
+            deadline = time.monotonic() + 10
+            while tab.flow.busy and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.01)
+            self.assertFalse(tab.flow.busy)
+
+        wait_for_worker()
+        self.assertFalse(tab.form.isHidden())
+        self.assertTrue(tab.live.isHidden())
+        self.assertFalse(tab.save.isEnabled())
+        state.record({**rec, "run": "second"})
+        tab.description.setPlainText("快速狩猎未能完成")
+        tab.save.click()
+        wait_for_worker()
+        result = tab.flow.result
+        self.assertTrue(result.archive_path.is_file())
+        clipboard.return_value.setText.assert_called_once_with(result.group_message)
+        reveal.assert_called_once_with(result.archive_path.resolve())
+        self.assertEqual(["second"], [r["run"] for r in state.unresolved()])
+        self.assertFalse(tab.result_card.isHidden())
+        tab.keep.click()
+        self.assertFalse(app.diagnostic_pause)
 
     def test_hunt_edit_preview_validation_and_atomic_save(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
