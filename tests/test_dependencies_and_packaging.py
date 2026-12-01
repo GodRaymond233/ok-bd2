@@ -307,7 +307,9 @@ class DesktopReleaseTest(unittest.TestCase):
                     patch.dict(
                         publish.__globals__, {"api": api, "download": Mock(), "verify_urls": verify}
                     ),
-                    patch("subprocess.check_output", return_value="v2.0.0\nv1.4.13\n"),
+                    patch("subprocess.check_output", return_value=(
+                        "a" * 40 + "\trefs/tags/v2.0.0\n" + "b" * 40 + "\trefs/tags/v1.4.13\n"
+                    )),
                     patch(
                         "urllib.request.urlopen",
                         side_effect=[io.BytesIO(json.dumps(manifest).encode()), io.BytesIO(b"")],
@@ -319,6 +321,7 @@ class DesktopReleaseTest(unittest.TestCase):
                 self.assertEqual(request.data, archive.read_bytes())
                 self.assertIsNone(request.get_header("Authorization"))
                 api.assert_any_call(confirmation, "fixture", {})
+                api.assert_any_call(f"{cnb_api}/tags/v1.4.13", "fixture", missing=True)
                 self.assertEqual(
                     manifest["urls"],
                     [

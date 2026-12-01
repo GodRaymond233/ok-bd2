@@ -163,9 +163,13 @@ def publish(archive, manifest, repository):
 
     cnb_repo = "GodRaymond233/ok-bd2-update"
     cnb_api = f"https://api.cnb.cool/{cnb_repo}/-/releases"
-    application_tags = subprocess.check_output(
-        ["git", "tag", "--list", "v*", "--sort=-version:refname"], cwd=ROOT, text=True).splitlines()
-    cnb_tag = next(item for item in application_tags if item != os.environ.get("GITHUB_REF_NAME"))
+    refs = subprocess.check_output(
+        ["git", "ls-remote", "--refs", "--tags", "--sort=-version:refname",
+         f"https://cnb.cool/{cnb_repo}.git", "v[0-9]*"], cwd=ROOT, text=True)
+    tags = (line.split("\t")[1].removeprefix("refs/tags/") for line in refs.splitlines())
+    cnb_tag = next((tag for tag in tags if tag != os.environ.get("GITHUB_REF_NAME")), None)
+    if cnb_tag is None:
+        raise ValueError("No prior application tag is available in the CNB update repository")
     domestic = api(f"{cnb_api}/tags/{cnb_tag}", cnb_token, missing=True)
     if domestic is None:
         domestic = api(cnb_api, cnb_token, {"tag_name": cnb_tag, "target_commitish": cnb_tag,
