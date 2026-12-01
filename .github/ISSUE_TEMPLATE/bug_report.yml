@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         感谢反馈！提交前请先查阅 [在线文档](https://godraymond233.github.io/ok-bd2/) 确认基础设置。
-        遇到运行异常时，强烈建议先在程序首页点击 **生成问题报告**，将生成的 `RPT-*` 报告编号与脱敏 ZIP 一并附上，能极大加快排查速度。
+        遇到运行异常时，强烈建议先在侧栏 **问题报告** 页点击 **记录现场**，将生成的 `RPT-*` 报告编号与脱敏 ZIP 一并附上，能极大加快排查速度。
 
   - type: input
     id: version
@@ -26,7 +26,7 @@ body:
         - China 完整安装包
         - Global 完整安装包
         - Online 在线安装包
-        - 从源码运行（main.py / main_debug.py / main_desktop.py）
+        - 从源码运行（main.py / main_debug.py）
     validations:
       required: true
 

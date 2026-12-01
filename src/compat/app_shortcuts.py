@@ -5,8 +5,6 @@ shortcuts whenever it starts without its Qt window, and announces each one it wr
 For ok-bd2 that is the explicitly headless run (``main.py -h``). The launcher already
 writes ok-bd2's shortcuts each time it starts the app, and a background run should
 not add a Desktop shortcut or show a notification, so ok-script's step is skipped.
-The desktop client does not show the two new shortcut settings either
-(``src.desktop.settings_text``).
 """
 
 from ok.util.logger import Logger

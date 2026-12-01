@@ -11,7 +11,6 @@
 - **操作系统**：Windows 10 / Windows 11（实机游戏测试与打包均基于 Windows）
 - **Python**：`3.12`（项目依赖以 `pyproject.toml` 与 `uv.lock` 为唯一锁定来源）
 - **包管理工具**：推荐安装 [`uv`](https://docs.astral.sh/uv/)
-- **Node.js**（仅修改 `desktop/` 桌面端 UI 或 Electron 壳层时需要）：`>= 24`
 
 ### 克隆与安装依赖
 
@@ -28,29 +27,17 @@ python -m venv .venv
 python scripts/install_dependencies.py requirements-dev.txt
 ```
 
-如需开发或测试桌面端前端/壳层：
+在项目根目录启动开发版原生 Qt 客户端。
 
 ```powershell
-# React + Vite 前端页面
-cd desktop/ui
-npm ci
-npm run check
-npm test
-
-# Electron 壳层
-cd ../shell
-npm ci
-npm run check
-npm test
+.\.venv\Scripts\python.exe main_debug.py
 ```
 
 ## 2. 项目目录导览
 
 | 路径 | 职责 |
 |---|---|
-| `src/` | Python 核心代码：任务状态机（`src/tasks/`）、视觉与 OCR 工具（`src/utils/`）、窗口交互（`src/interaction/`）、诊断报告（`src/diagnostics/`）与本地服务（`src/desktop/`） |
-| `desktop/ui/` | React 19 + TypeScript + Vite 桌面端页面 |
-| `desktop/shell/` | Electron 壳层，负责宿主窗口与 Python 核心进程托管 |
+| `src/` | Python 核心代码：任务状态机（`src/tasks/`）、视觉与 OCR 工具（`src/utils/`）、窗口交互（`src/interaction/`）、诊断报告（`src/diagnostics/`）与原生 Qt 页面（`src/ui/`） |
 | `tests/` | Python 单元测试套件 |
 | `docs/` | MkDocs Material 在线文档源码 |
 | `scripts/` | 质量门禁、依赖刷新、构建与发布辅助脚本 |
@@ -82,9 +69,6 @@ npm test
 # 提交前执行完整质量门禁（Ruff、compileall、全量单测、git diff 空白检查、键盘限制扫描）
 .\scripts\run_checks.ps1 -Mode Final
 
-# 如涉及 desktop/ 前端或 Electron 壳层改动，追加桌面端类型检查、单测与构建
-.\scripts\run_checks.ps1 -Mode Final -IncludeDesktop
-
 # 涉及依赖变更或发布前额外校验锁文件与导出一致性
 .\scripts\run_checks.ps1 -Mode Release
 ```
@@ -98,7 +82,7 @@ python -m mkdocs build --strict
 ## 5. Issue 提交与分诊规范
 
 1. **优先使用表单模板**：提交 Bug 或功能建议时，请使用仓库内置的 [Bug 报告](https://github.com/GodRaymond233/ok-bd2/issues/new?template=bug_report.yml) 或 [功能建议](https://github.com/GodRaymond233/ok-bd2/issues/new?template=feature_request.yml) 表单，标题尽量简明写清「模块 + 现象」（例如 `[Bug]: 跑商界面无法识别砍价按钮`）。
-2. **附带问题报告**：遇到任务报错或识别异常时，优先在程序首页点击 **生成问题报告**，在 Issue 中填写 `RPT-*` 编号并附上脱敏 ZIP。
+2. **附带问题报告**：遇到任务报错或识别异常时，优先在侧栏 **问题报告** 页点击 **记录现场**，在 Issue 中填写 `RPT-*` 编号并附上脱敏 ZIP。
 3. **分诊与生命周期**：
    - 缺少复现步骤、分辨率或问题报告的 Issue 会标记 `status: needs-info`；若超过 **14 天**未补充关键信息，维护者会礼貌关闭（补充信息后可随时重开）。
    - 重复提交的 Issue 会关联主 Issue 并标记 `duplicate` 后关闭；已随新版本解决的需求或缺陷会在对应版本发布后关联关闭。

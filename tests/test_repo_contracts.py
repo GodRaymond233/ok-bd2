@@ -47,26 +47,14 @@ class ProjectStructureTest(unittest.TestCase):
                 self.assertIn(f'{key}: ""', quality)
                 self.assertIn(f'"{key}"', quality)
         prepare = job("prepare")
-        for step in (
-            "npm --prefix desktop/ui run build",
-            "npm --prefix desktop/shell run pack:win",
-            "desktop/scripts/build-shell-release.py",
-            "src/desktop/shell-release.json",
-            "name: desktop-release",
-        ):
-            self.assertIn(step, prepare)
-        self.assertLess(
-            prepare.index("Build Electron interface and shell"),
-            prepare.index("Sync update repositories"),
-        )
+        self.assertLess(prepare.index("scripts/prepare_update_payload.py"),
+                        prepare.index("Sync update repositories"))
         package = job("package")
-        self.assertIn("name: desktop-release", package)
         self.assertIn("profile: China", package)
         self.assertIn("profile: Global", package)
         self.assertIn("needs.prepare.outputs.compression", package)
         release = job("release")
-        self.assertIn("name: desktop-release", release)
-        self.assertIn("Copy-Item desktop-release/*.zip pyappify_dist/", release)
+        self.assertIn("pattern: release-assets-*", release)
         expected = [
             "main.py",
             "main_debug.py",
@@ -87,8 +75,8 @@ class ProjectStructureTest(unittest.TestCase):
             "src/tasks/trigger/BD2TriggerTask.py",
             "src/scene/BD2Scene.py",
             "src/interaction/BD2Interaction.py",
-            "main_desktop.py",
-            "src/desktop/service.py",
+            "src/ui/daily.py",
+            "src/ui/report.py",
             "assets/coco_annotations.json",
             "assets/map_trade/calendar_sources.json",
             "assets/map_trade/price_calendar.v1.json",

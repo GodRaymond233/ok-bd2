@@ -40,7 +40,7 @@ def run_due_tasks_once(og=None) -> str | None:
     og = _resolve_og(og)
     executor = getattr(og, "executor", None)
     app = getattr(og, "app", None)
-    if executor is None or app is None:
+    if executor is None or app is None or getattr(app, "diagnostic_pause", False):
         return None
     if getattr(executor, "current_task", None) is not None:
         return None

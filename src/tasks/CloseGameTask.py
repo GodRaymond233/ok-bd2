@@ -5,6 +5,7 @@ import pywintypes
 import win32con
 import win32gui
 import win32process
+from ok.device.interaction_methods.child_session import ChildSessionInteraction
 
 from src import HWND_CLASS
 from src.game_path import get_game_exe_names
@@ -29,6 +30,8 @@ class CloseGameTask(BaseBD2Task):
         self.default_config[AFTER_DAILY_KEY] = False
 
     def run(self):
+        if isinstance(getattr(self.executor, "interaction", None), ChildSessionInteraction):
+            raise ValueError("请在子会话中关闭游戏。")
         names = {name.casefold() for name in get_game_exe_names()}
         processes = {
             process.pid: process

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import io
-import json
 import logging
 import os
 import runpy
@@ -14,7 +12,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 from onnxocr.predict_base import PredictBase, _cache_is_current, _model_cache_path
@@ -79,7 +77,7 @@ class DependencyManagementTest(unittest.TestCase):
         project = self.pyproject["project"]["dependencies"]
         locked = {p["name"]: p["version"] for p in self.lock["package"]}
         for name, spec, version in (
-            ("ok-script", "ok-script[ocr]==3.0.14", "3.0.14"),
+            ("ok-script", "ok-script[ocr,qt]==3.0.16", "3.0.16"),
             ("onnxocr-ppocrv6", "onnxocr-ppocrv6==0.0.1", "0.0.1"),
             ("pyappify", "pyappify==1.0.20", "1.0.20"),
             ("msvc-runtime", "msvc-runtime>=14.44.35112", "14.44.35112"),
@@ -247,105 +245,10 @@ class OnnxOcrRuntimeTest(unittest.TestCase):
             self.assertFalse(_cache_is_current(model_path, cache_path))
 
 
-class DesktopReleaseTest(unittest.TestCase):
+class UpdatePayloadTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.release = runpy.run_path(str(ROOT / "desktop/scripts/build-shell-release.py"))
-
-    def test_shell_publish_uploads_when_cnb_release_has_no_assets(self):
-        publish = self.release["publish"]
-        cnb_api = "https://api.cnb.cool/GodRaymond233/ok-bd2-update/-/releases"
-        for domestic in (None, {"id": 11, "assets": None}, {"id": 11, "assets": []}):
-            with self.subTest(domestic=domestic), tempfile.TemporaryDirectory() as folder:
-                archive = Path(folder) / "shell.zip"
-                archive.write_bytes(b"shell fixture")
-                manifest = {
-                    "version": "0.3.6",
-                    "source_sha256": "source",
-                    "sha256": self.release["file_hash"](archive),
-                }
-                release = {
-                    "assets": [
-                        {
-                            "name": "shell-build.json",
-                            "browser_download_url": "https://example.test/meta",
-                        },
-                        {
-                            "name": archive.name,
-                            "browser_download_url": "https://example.test/shell",
-                        },
-                    ]
-                }
-                responses = [release, domestic]
-                if domestic is None:
-                    responses.append({"id": 11, "assets": None})
-                confirmation = f"{cnb_api}/11/asset-upload-confirmation/upload"
-                responses.extend(
-                    [
-                        {
-                            "upload_url": "https://storage.example.test/upload",
-                            "verify_url": confirmation,
-                        },
-                        {},
-                        {
-                            "id": 11,
-                            "assets": [
-                                {
-                                    "name": archive.name,
-                                    "browser_download_url": "https://example.test/domestic",
-                                }
-                            ],
-                        },
-                    ]
-                )
-                api = Mock(side_effect=responses)
-                verify = Mock()
-                with (
-                    patch.dict(
-                        os.environ, GH_TOKEN="fixture", CNB_GH="fixture", GITHUB_REF_NAME="v2.0.0"
-                    ),
-                    patch.dict(
-                        publish.__globals__, {"api": api, "download": Mock(), "verify_urls": verify}
-                    ),
-                    patch("subprocess.check_output", return_value="v2.0.0\nv1.4.13\n"),
-                    patch(
-                        "urllib.request.urlopen",
-                        side_effect=[io.BytesIO(json.dumps(manifest).encode()), io.BytesIO(b"")],
-                    ) as open_url,
-                ):
-                    self.assertIs(publish(archive, manifest, "owner/repository"), manifest)
-                request = open_url.call_args_list[1].args[0]
-                self.assertEqual(request.get_method(), "PUT")
-                self.assertEqual(request.data, archive.read_bytes())
-                self.assertIsNone(request.get_header("Authorization"))
-                api.assert_any_call(confirmation, "fixture", {})
-                self.assertEqual(
-                    manifest["urls"],
-                    [
-                        "https://example.test/domestic",
-                        "https://github.com/owner/repository/releases/download/"
-                        "desktop-shell-0.3.6/shell.zip",
-                    ],
-                )
-                verify.assert_called_once_with(manifest)
-
-    def test_electron_payload_prunes_framework_qt_and_refuses_qt_dependencies(self):
-        prepare = self.release["prepare_core_payload"]
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for name in ("ok/gui", "ok/ui/qt", "ok/core"):
-                path = root / name
-                path.mkdir(parents=True)
-                (path / "module.py").write_text("", "utf-8")
-            requirements = root / "requirements.txt"
-            requirements.write_text("fastapi==0.143.0", "utf-8")
-            prepare(root)
-            self.assertFalse((root / "ok/ui/qt").exists())
-            self.assertFalse((root / "ok/gui").exists())
-            self.assertTrue((root / "ok/core/module.py").exists())
-            requirements.write_text("PySide6==6.10.0", "utf-8")
-            with self.assertRaisesRegex(ValueError, "Qt dependencies"):
-                prepare(root)
+        cls.release = runpy.run_path(str(ROOT / "scripts/prepare_update_payload.py"))
 
     @unittest.skipUnless(os.name == "nt", "Windows update payload")
     def test_update_payload_carries_ocr_in_its_own_tree(self):
@@ -389,6 +292,8 @@ class DesktopReleaseTest(unittest.TestCase):
             self.assertNotIn(b"\r", prepared_list)
             self.assertIn(ocr.relative_to(root).as_posix().encode(), prepared_list.split(b"\n"))
             pins = requirements.read_text("utf-8")
+            self.assertTrue((root / "ok/ui/qt/kit/__init__.py").is_file())
+            self.assertIn("ok-pyside-minimal==", pins)
             self.assertNotIn("onnxocr-ppocrv6==", pins)
             self.assertIn("openvino==", pins)
             models = ocr / "models/ppocrv6/small"

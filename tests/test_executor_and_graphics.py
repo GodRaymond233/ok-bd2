@@ -98,7 +98,7 @@ class ExecutorLockTest(unittest.TestCase):
                 marker = line.strip()
             self.assertEqual(marker, "acquired")
             waiting = self.make_lock()
-            self.assertFalse(waiting.acquire("service"))
+            self.assertFalse(waiting.acquire("headless"))
             owner = waiting.holder()
             self.assertEqual((child.pid, "qt"), (owner.pid, owner.mode))
             for created in (None, owner.create_time + 100):
@@ -106,7 +106,7 @@ class ExecutorLockTest(unittest.TestCase):
                     self.assertIsNone(self.make_lock(create_time=lambda _: created).holder())
             child.send_signal(signal.SIGKILL)
             child.wait(timeout=10)
-            self.assertTrue(waiting.acquire("service"))
+            self.assertTrue(waiting.acquire("headless"))
             waiting.release()
         finally:
             if child.poll() is None:

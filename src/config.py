@@ -17,6 +17,7 @@ from src.compat.starter_launch import (
     LAUNCH_MODE,
     LAUNCH_TARGET,
     STARTER,
+    child_starter_arguments,
     custom_launch_target,
     enable_starter_launch_uri,
 )
@@ -64,10 +65,17 @@ def validate_basic_option(key, value):
     return True, ""
 
 
+def open_resolution_dialog():
+    from src.ui.task_dialogs import ResolutionDialog, open_dialog
+
+    open_dialog(ResolutionDialog, ())
+
+
 basic_options = create_basic_options()
 basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
 basic_options.default_config[TELEMETRY_OPTION] = True
+basic_options.default_config["Start/Stop"] = "None"
 basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
 basic_options.config_description = dict(basic_options.config_description or {})
 basic_options.config_description[TELEMETRY_OPTION] = TELEMETRY_OPTION_DESCRIPTION
@@ -76,6 +84,9 @@ basic_options.config_type = dict(basic_options.config_type or {})
 basic_options.config_type[DX11_OPTION] = {"hidden": True}
 basic_options.config_type[LAUNCH_MODE] = {"type": "drop_down", "options": [STARTER, ATTACH, CUSTOM], "group": "Game"}
 basic_options.config_type[LAUNCH_TARGET] = {"group": "Game"}
+basic_options.config_type["游戏窗口校准"] = {
+    "type": "button", "callback": open_resolution_dialog, "group": "Game",
+}
 basic_options.config_type[TELEMETRY_OPTION] = {"group": "Application"}
 
 def blur_area(width, height):
@@ -85,7 +96,16 @@ def blur_area(width, height):
 config = {
     "custom_tasks": True,
     "debug": False,
-    "use_gui": False,
+    "gui": {"type": "qt"},
+    "game_name": "棕色尘埃 2",
+    "child_session": {"resolution": (1920, 1080)},
+    "custom_tabs": [["src.ui.daily", "DailyTab"], ["src.ui.report", "ReportTab"]],
+    "task_category_icons": {"all": "grid", "onetime": "play", "trigger": "pulse"},
+    "task_category_colors": {
+        "all": "#3484b5", "onetime": "#377cb8", "trigger": "#9360af",
+        "group:日常/周常": "#25816d", "group:自动刷级": "#b06b23",
+        "group:启动": "#507bb0", "group:测试": "#65788a", "group:上游扩展": "#8360a8",
+    },
     "config_folder": "configs",
     "global_configs": [basic_options],
     "blur_area": blur_area,
@@ -107,6 +127,7 @@ config = {
     "windows": {
         "exe": GAME_EXE,
         "hwnd_class": HWND_CLASS,
+        "launch_arguments": child_starter_arguments,
         "calculate_pc_exe_path": calculate_pc_exe_path,
         "interaction": [BD2Interaction],
         "capture_method": [
@@ -121,10 +142,10 @@ config = {
     },
     "start_timeout": 120,
     "window_size": {
-        "width": 1200,
+        "width": 1280,
         "height": 800,
-        "min_width": 600,
-        "min_height": 450,
+        "min_width": 1024,
+        "min_height": 680,
     },
     "supported_resolution": {
         "ratio": "16:9",
@@ -139,20 +160,14 @@ config = {
     "links": {
         "default": {
             "github": "https://github.com/GodRaymond233/ok-bd2",
-            "share": "Download from https://github.com/GodRaymond233/ok-bd2",
-            "faq": "https://github.com/GodRaymond233/ok-bd2",
+            "share": "项目下载：https://github.com/GodRaymond233/ok-bd2",
+            "faq": "https://godraymond233.github.io/ok-bd2/",
             "download": "https://github.com/GodRaymond233/ok-bd2/releases/latest",
         }
     },
     "about": """
-        <p style="color:red;">
-        <strong>This software is free and open-source.</strong>
-        It is intended for personal learning and research around Python,
-        computer vision, and UI automation.
-        </p>
-        <p style="color:red;">
-        Use automation only after understanding the risks for your account and game client.
-        </p>
+        <p>本软件免费开源，供个人学习 Python、计算机视觉和界面自动化使用。</p>
+        <p>使用前请了解游戏服务条款及账号风险，自行决定是否启用自动化。</p>
         <p>本软件使用 MiSans 字体。MiSans © 小米科技有限责任公司。
         字体许可协议随附于 assets/fonts/LICENSE.txt。</p>
     """,

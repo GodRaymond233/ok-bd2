@@ -138,64 +138,11 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -r requirements.txt
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: "npm"
-          cache-dependency-path: |
-            desktop/ui/package-lock.json
-            desktop/shell/package-lock.json
-
-      - name: Cache Electron binaries
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: electron-win-${{ hashFiles('desktop/shell/package-lock.json') }}
-          restore-keys: |
-            electron-win-
-
-      - name: Build Electron interface and shell
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CNB_GH: ${{ secrets.CNB_GH }}
-        run: |
-          npm --prefix desktop/ui ci --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw "UI dependency installation failed." }
-          npm --prefix desktop/ui test
-          if ($LASTEXITCODE -ne 0) { throw "UI tests failed." }
-          npm --prefix desktop/ui run build
-          if ($LASTEXITCODE -ne 0) { throw "UI build failed." }
-          npm --prefix desktop/shell ci --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw "Shell dependency installation failed." }
-          npm --prefix desktop/shell test
-          if ($LASTEXITCODE -ne 0) { throw "Shell tests failed." }
-          npm --prefix desktop/shell run pack:win
-          if ($LASTEXITCODE -ne 0) { throw "Shell packaging failed." }
-          $shellVersion = (Get-Content desktop/shell/package.json -Raw | ConvertFrom-Json).version
-          python desktop/scripts/build-shell-release.py --output desktop-release `
-            --manifest src/desktop/shell-release.json `
-            --publish --repository $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw "Shell release assembly failed." }
-          Copy-Item src/desktop/shell-release.json desktop-release/shell-release.json
-          if (-not (Test-Path src/desktop/ui_dist/index.html)) { throw "The UI bundle is missing." }
-
-      - name: Retain desktop release payload
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-release
-          path: desktop-release/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
       - name: Prepare and validate update repository
         shell: pwsh
         run: |
-          python desktop/scripts/build-shell-release.py --prepare-core-payload --core-root . --tag ${{ github.ref_name }}
-          if ($LASTEXITCODE -ne 0) { throw "Electron core payload validation failed." }
+          python scripts/prepare_update_payload.py ${{ github.ref_name }}
+          if ($LASTEXITCODE -ne 0) { throw "Update payload preparation failed." }
           if (-not (Test-Path -LiteralPath "ok" -PathType Container)) {
             throw "Inlined ok-script package folder is missing."
           }
@@ -323,11 +270,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: desktop-release
-          path: desktop-release
-
       - name: Select ${{ matrix.profile }} profile
         shell: pwsh
         run: |
@@ -380,15 +322,6 @@ jobs:
           pattern: release-assets-*
           path: pyappify_dist
           merge-multiple: true
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: desktop-release
-          path: desktop-release
-
-      - name: Include shell download in release
-        shell: pwsh
-        run: Copy-Item desktop-release/*.zip pyappify_dist/
 
       - name: Validate release assets
         shell: pwsh

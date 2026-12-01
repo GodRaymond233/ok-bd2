@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Callable
 
 import numpy as np
+from ok.device.interaction_methods.child_session import ChildSessionInteraction
 from ok.device.intercation import PostMessageInteraction
 from ok.util.process import is_admin
 
@@ -341,6 +342,10 @@ class BD2ClickModeSelectorTask(BaseBD2Task):
     def _bind_interaction(self) -> None:
         interaction = getattr(self.executor, "interaction", None)
         if interaction is None or interaction is self._bound_interaction:
+            return
+        if isinstance(interaction, ChildSessionInteraction):
+            self.on_destroy()
+            self._bound_interaction = interaction
             return
         if not hasattr(interaction, "set_click_mode_provider"):
             raise RuntimeError("当前交互对象不支持点击方式切换")

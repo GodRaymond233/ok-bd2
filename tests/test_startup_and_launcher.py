@@ -54,6 +54,7 @@ class StartApplicationTest(unittest.TestCase):
                 module.og.device_manager.get_preferred_device.return_value = {
                     "device": "windows", "connected": connected,
                 }
+                module.og.device_manager.uses_child_session.return_value = False
                 controller._cancel_requested.is_set.return_value = False
                 controller._wait_until_device_ready.return_value = True
                 with patch("src.compat.starter_launch.os.startfile") as launch:
@@ -62,6 +63,36 @@ class StartApplicationTest(unittest.TestCase):
                 if launches:
                     self.assertEqual((target,), launch.call_args.args)
                 default.assert_not_called()
+
+    def test_child_custom_target_launches_inside_session_and_attach_never_launches(self):
+        from src.compat.starter_launch import (
+            ATTACH,
+            CUSTOM,
+            LAUNCH_MODE,
+            LAUNCH_TARGET,
+            start_with_launch_mode,
+        )
+
+        for mode, launch, expected in ((CUSTOM, True, True), (ATTACH, False, False)):
+            with self.subTest(mode=mode), patch("os.startfile") as host_launch:
+                module, controller = Mock(), Mock()
+                target = "browndust2:games/10000001?usn=0"
+                module.og.global_config.get_config.return_value = {
+                    LAUNCH_MODE: mode, LAUNCH_TARGET: target,
+                }
+                manager = module.og.device_manager
+                manager.uses_child_session.return_value = True
+                # The host can have a game window even when the child does not.
+                manager.get_preferred_device.return_value = {"device": "windows", "connected": True}
+                manager.hwnd_window.exists = False
+                controller._cancel_requested.is_set.return_value = False
+                controller._wait_until_device_ready.return_value = True
+                self.assertIs(expected, start_with_launch_mode(controller, module, Mock()))
+                agent = manager.child_session_client.return_value
+                self.assertEqual(launch, agent.call.called)
+                if launch:
+                    agent.call.assert_called_once_with("launch", path=target, args="")
+                host_launch.assert_not_called()
 
     def guarded_startup(
         self, events, *, acquired=True, legacy=None, argv=("main.py", "--headless")
