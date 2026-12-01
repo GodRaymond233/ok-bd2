@@ -30,9 +30,7 @@ DISMANTLE_GRADE_FILES = {
 DISMANTLE_SKIPPED = object()
 REFINE_SKIPPED = object()
 _DISMANTLE_GRADE_THRESHOLDS = {"N": 0.84, "R": 0.86, "SR": 0.80}
-# 只分解 N 级装备：N 级弹窗只给精炼粉末，选错时能从奖励文字上看出来。
-# R/SR 一律不主动选，避免误分解有价值装备。
-DISMANTLE_TARGET_GRADES = ("N",)
+DISMANTLE_TARGET_GRADES = ("N", "R")
 # 装备卡片网格（相对坐标），用于限定装备分数的识别范围。
 GRID_BOUNDS = (0.36, 0.10, 1.0, 0.94)
 # 顶部五个装备分类页签。全部装备视图没有高亮的分类。
@@ -231,8 +229,7 @@ class EquipmentScreen:
     def dismantle_reward(self):
         """确认弹窗的（数量, 分解按钮, 取消按钮, 是否只出精炼粉末）。
 
-        N 级装备只产出精炼粉末；同一行里出现精炼石、精炼水晶或「SR以上」
-        提示，说明选中的不是 N 级装备，不能确认分解。
+        粉末对应 N，粉末和精炼石对应 R。更高品质或无法确认时返回空品质。
         """
         _, cancel = self.find(r"取消", (0.36, 0.57, 0.49, 0.69))
         _, confirm = self.find(r"分解", (0.49, 0.57, 0.62, 0.69))
@@ -245,22 +242,22 @@ class EquipmentScreen:
         if title is None:
             return None
         bounds = (0.31, title[1] + 0.015, 0.68, button_y - 0.075)
-        count, _ = self.find(r".*共分解(\d+)个装备.*", bounds)
+        count, point = self.find(r".*共分解(\d+)个装备.*", bounds)
         if count is None:
             return None
-        body = " ".join(
-            text
-            for text, x, y in self.labels
-            if bounds[0] < x < bounds[2] and bounds[1] < y < bounds[3]
+        body = [(text, x, y) for text, x, y in self.labels
+                if bounds[0] < x < bounds[2] and bounds[1] < y < bounds[3]]
+        line = "".join(text for text, x, y in sorted(body, key=lambda label: label[1])
+                       if abs(y - point[1]) < 0.025)
+        reward = re.fullmatch(
+            r"共分解\d+个装备[。.]+通过分解可以获得[1-9]\d*个精炼粉[末未]"
+            r"(?P<stone>[/／][1-9]\d*个精炼石)?[。.]?",
+            line,
         )
-        only_powder = bool(
-            re.search(r"精炼粉[末未]", body)
-            and not re.search(r"精炼石|水晶|sr以上", body, re.IGNORECASE)
-            # 只有 N 级的奖励是一行一项；出现「粉末 / 石或水晶」的分隔符也不是 N。
-            and "/" not in body
-            and "／" not in body
-        )
-        return int(count.group(1)), confirm, cancel, only_powder
+        grade = None
+        if reward and not any(re.search(r"水晶|sr以上", text) for text, _, _ in body):
+            grade = "R" if reward.group("stone") else "N"
+        return int(count.group(1)), confirm, cancel, grade
 
     @property
     def dismantle_dialog(self):
