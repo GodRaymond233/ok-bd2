@@ -88,7 +88,7 @@ class DependencyManagementTest(unittest.TestCase):
         project = self.pyproject["project"]["dependencies"]
         locked = {p["name"]: p["version"] for p in self.lock["package"]}
         for name, spec, version in (
-            ("ok-script", "ok-script[ocr,qt]==3.0.16", "3.0.16"),
+            ("ok-script", "ok-script[ocr,qt]==3.0.17", "3.0.17"),
             ("onnxocr-ppocrv6", "onnxocr-ppocrv6==0.0.1", "0.0.1"),
             ("pyappify", "pyappify==1.0.20", "1.0.20"),
             ("msvc-runtime", "msvc-runtime>=14.44.35112", "14.44.35112"),

@@ -101,7 +101,7 @@ class ResolutionDialog(QDialog):
         if og.app.start_controller.starting:
             self.status.setText("请先等待游戏启动完成。")
             return
-        if og.device_manager.config.get("capture") == "ChildSession":
+        if og.device_manager.uses_child_session():
             self.status.setText("子会话分辨率由连接设置管理。")
             return
         try:
