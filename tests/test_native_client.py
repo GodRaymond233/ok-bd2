@@ -55,6 +55,7 @@ class NativeWidgetsTest(unittest.TestCase):
 
     def test_daily_board_controls_persist_and_dispatch_the_selected_mode(self):
         from src.ui.daily import DailyTab
+        from src.ui.failure_alert import FailureState
         from tests.test_today import _batch_executor
 
         folder = self.enterContext(tempfile.TemporaryDirectory())
@@ -79,7 +80,12 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertEqual(["all", "incomplete"],
                              [call.kwargs["run_mode"] for call in controller.start.call_args_list])
             controller.start.assert_called_with(batch, run_mode="incomplete")
-            tab.rows["狩猎"][1].click()
+            tab.rows["狩猎"].click()
+            self.assertEqual("狩猎", tab.selected)
+            self.assertTrue(batch.config["狩猎"])
+            tab.rows["狩猎"].check.click()
+            self.assertEqual("狩猎", tab.selected)
+            tab.routine_row.click()
             tab.batch_options["完成日常后自动关机"].click()
             saved = json.loads(Path(batch.config.config_file).read_text("utf-8"))
             self.assertFalse(saved["狩猎"])
@@ -88,16 +94,41 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.refresh()
             self.assertFalse(tab.all.isEnabled())
             self.assertFalse(tab.batch_options["完成日常后自动关机"].isEnabled())
+            from src.tasks.run_history import RunHistoryStore
             from src.tasks.today import today_summary
 
-            summary = today_summary(executor)
+            # An empty history, so only the failure set below shows on the board.
+            summary = today_summary(executor, RunHistoryStore(f"{folder}/history.json"))
             summary["items"][0].update(last={"finished": time.time(), "ok": False,
                                              "status": "未找到按钮"})
+            state = FailureState(Mock(), {"records": []})
+            self.addCleanup(state.deleteLater)
+            report = Mock()
+            tab.bind_failures(state, report)
+            state.record({"run": "daily", "task": "DailyBatchTask", "task_name": "一键完成日常",
+                          "time": time.time()})
             with patch("src.ui.daily.today_summary", return_value=summary):
                 tab.refresh()
-            self.assertEqual(10, len(tab.bar.segments))
-            self.assertEqual("danger", tab.rows["日常"][0].property("tone"))
-            self.assertEqual("未找到按钮", tab.row_details["日常"][2].text())
+                # The routine's detail lists today's failures with the report beside them.
+                pill = tab.rows["日常"].pill
+                self.assertEqual(("失败", "danger"), (pill.text(), pill.property("tone")))
+                self.assertEqual(["公会、小屋、酒馆", "未找到按钮"], tab.notice.texts())
+                self.assertFalse(tab.notice.isHidden())
+                tab.notice.report.click()
+                self.assertEqual("daily", report.call_args.kwargs["record"]["run"])
+                tab.rows["日常"].click()
+                self.assertEqual(("公会、小屋、酒馆", ["未找到按钮"]),
+                                 (tab.title.text(), tab.notice.texts()))
+                self.assertIs(tab.task_page, tab.pages.currentWidget())
+                self.assertTrue(tab.notice.ignore.isHidden())
+                self.assertTrue(tab.notice.report.isHidden())
+                tab.routine_row.click()
+                tab.notice.ignore.click()
+            self.assertFalse(state.unresolved())
+            self.assertTrue(tab.notice.report.isHidden())
+            # Locked while starting, but the child still reads as included.
+            self.assertTrue(tab.rows["日常"].check.isChecked())
+            self.assertFalse(tab.rows["日常"].check.isEnabled())
 
     def test_failure_ledger_and_badges_follow_each_run(self):
         from src.ui.daily import DailyTab
@@ -133,9 +164,21 @@ class NativeWidgetsTest(unittest.TestCase):
         for _ in range(2):
             evidence.failure_notifier(rec)
         self.assertEqual(1, len(state.unresolved()))
-        self.assertFalse(banner.isHidden())
+        # The daily page lists its own failures, so the strip stays off that page.
+        self.assertTrue(banner.isHidden())
+        self.assertEqual(["one"], [r["run"] for r in daily.daily_records()])
         win.navigation.set_badge.assert_any_call(daily.objectName(), True)
         win.navigation.set_badge.assert_any_call(report.objectName(), True)
+        other = {**rec, "run": "mail", "task": "MailRewardTask", "task_name": "领取邮件"}
+        evidence.failure_notifier(other)
+        self.assertFalse(banner.isHidden())
+        self.assertFalse(banner.has_progress)
+        self.assertEqual("领取邮件失败 · 任务执行失败", banner.summary.text())
+        banner.dismiss.click()
+        self.assertEqual(["one"], [r["run"] for r in state.unresolved()])
+        win.stack.setCurrentWidget(report)
+        banner.refresh()
+        self.assertFalse(banner.isHidden())
         banner.dismiss.click()
         self.assertTrue(banner.isHidden())
         evidence.failure_notifier({**rec, "run": "two"})
@@ -145,13 +188,15 @@ class NativeWidgetsTest(unittest.TestCase):
         with patch("src.ui.failure_alert.day_start_ts", return_value=now + 86400):
             state.archive()
         saved = Config("ledger", {"records": []}, folder=folder)["records"]
-        self.assertEqual(["acknowledged", "superseded", "archived"], [r["status"] for r in saved])
+        self.assertEqual(["acknowledged", "acknowledged", "superseded", "archived"],
+                         [r["status"] for r in saved])
 
         executor, _ = _batch_executor({"日常": False})
         runtime.executor = executor
         batch = executor.onetime_tasks[0]
         batch.info = {"当前子任务": "每周跑图"}
         executor.current_task, executor.paused = batch, False
+        win.stack.setCurrentWidget(daily)
         banner.refresh()
         self.assertTrue(banner.isHidden())
         win.stack.setCurrentWidget(report)

@@ -5,12 +5,11 @@ from ok import Config, og
 from ok.core.events import communicate
 from ok.ui.qt.kit import Button, Dialog, Label, StatusDot, theme
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout
 
 from src.tasks.run_history import day_start_ts
 from src.tasks.today import find_batch, today_summary
-from src.ui.daily import DailyTab
+from src.ui.daily import DailyTab, ElidedLabel
 from src.ui.report import ReportTab
 from src.ui.segment_bar import SegmentBar, daily_states
 from src.ui.task_icons import FAILURE_PROMPT_OPTION, GROUPS
@@ -75,22 +74,6 @@ class FailureState(QObject):
         self.resolve("superseded", lambda r: r["task"] == task and r["time"] <= finished)
 
 
-class _ElidedLabel(Label):
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
-
-    def paintEvent(self, event):
-        rect = self.contentsRect()
-        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, rect.width())
-        painter = QPainter(self)
-        self.style().drawItemText(
-            painter, rect, Qt.AlignLeft | Qt.AlignVCenter, self.palette(),
-            self.isEnabled(), text, self.foregroundRole(),
-        )
-
-
 class FailureBanner(QFrame):
     def __init__(self, window, state):
         super().__init__(parent=window)
@@ -99,14 +82,17 @@ class FailureBanner(QFrame):
         self.report = window.findChild(ReportTab)
         self.daily = window.findChild(DailyTab)
         self.report.bind_state(state)
+        if self.daily is not None:
+            self.daily.bind_failures(state, self.open_report)
         self.record = None
+        self.shown = None
         self.prompted = set()
         self.tray_run = None
         self.setObjectName("bd2RunStrip")
         self.setFixedHeight(40)
         self.dot = StatusDot()
         self.step = Label(role="mono")
-        self.summary = _ElidedLabel(role="strong")
+        self.summary = ElidedLabel(role="strong")
         self.summary.setTextFormat(Qt.PlainText)
         self.summary.setMinimumWidth(0)
         self.bar = SegmentBar()
@@ -201,53 +187,59 @@ class FailureBanner(QFrame):
         batch = find_batch(og.executor)
         active = running is not None and running is batch
         on_daily_page = self.host.stack.currentWidget() is self.daily
-        self.setVisible(bool(records) or (active and not on_daily_page))
-        self.generate.setVisible(bool(records))
-        self.dismiss.setVisible(bool(records))
         daily_names = GROUPS["日常/周常"][2]
-        for page, visible in ((self.daily, any(r["task"] in daily_names for r in records)),
-                              (self.report, bool(records))):
+        # The daily page shows its own progress and failures; the strip carries the rest there.
+        strip = [r for r in records if not (on_daily_page and r["task"] in daily_names)]
+        self.shown = strip[-1] if strip else None
+        visible = bool(strip) or (active and not on_daily_page)
+        self.setVisible(visible)
+        self.generate.setVisible(bool(strip))
+        self.dismiss.setVisible(bool(strip))
+        for page, badge in ((self.daily, any(r["task"] in daily_names for r in records)),
+                            (self.report, bool(records))):
             key = page.objectName()
-            self.host.navigation.set_badge(key, visible)
+            self.host.navigation.set_badge(key, badge)
             self.host.navigation.item(key).dot.setStyleSheet(
                 f"background: {theme.color('danger').name()}; border-radius: 3px;"
             )
-        if records or active:
-            rec = self.record
-            paused = active and bool(og.executor.paused)
-            self.has_progress = bool(active or rec["task"] in daily_names)
+        if visible:
+            rec = self.shown
+            self.has_progress = not on_daily_page and bool(active or rec["task"] in daily_names)
+            progress = active and self.has_progress
+            paused = progress and bool(og.executor.paused)
             if self.has_progress:
                 title = self.progress_title(running, batch)
             if rec:
                 detail = f"{rec['task_name']}失败 · {failure_detail(rec)}"
-                self.issue.setText(f"{len(records)} 个问题")
+                self.issue.setText(f"{len(strip)} 个问题")
                 self.issue.setToolTip(detail)
                 self.generate.setToolTip(f"生成报告 · {detail}")
-                if not active:
+                if not progress:
                     title = detail
             if paused:
                 title = f"已暂停 · {title}"
-            self.dot.set_tone(("warning" if paused else "accent") if active else "danger")
-            self.step.setVisible(active and bool(self.step.text()))
-            self.issue.setVisible(active and bool(rec))
+            self.dot.set_tone(("warning" if paused else "accent") if progress else "danger")
+            self.step.setVisible(progress and bool(self.step.text()))
+            self.issue.setVisible(progress and bool(rec))
             self.summary.setText(title)
             self.summary.setToolTip(title)
             self.summary.setAccessibleName(title)
             self.fit_width()
-            offer = (rec and rec["run"] not in self.prompted
+        rec = self.record
+        offer = bool(rec and rec["run"] not in self.prompted
                      and self.host.basic_global_config.get(FAILURE_PROMPT_OPTION, True))
-            if offer and not self.prompt.isActive():
-                self.prompt.start(300)
-        if active or (records and offer):
+        if offer and not self.prompt.isActive():
+            self.prompt.start(300)
+        if active or offer:
             self.timer.start(1500)
 
     def acknowledge(self):
-        if self.record:
-            self.state.acknowledge(self.record["run"])
+        if self.shown:
+            self.state.acknowledge(self.shown["run"])
 
     def open_report(self, checked=False, record=None):
         self.host.switch_to(self.report)
-        self.report.open_report(failure=record or self.record)
+        self.report.open_report(failure=record or self.shown or self.record)
 
     def offer_report(self):
         rec = self.record
