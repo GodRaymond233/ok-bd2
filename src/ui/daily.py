@@ -45,6 +45,7 @@ from src.ui.config_store import save_option
 from src.ui.segment_bar import daily_states
 from src.ui.task_dialogs import install_task_actions
 from src.ui.task_icons import DAILY_COLOR, GROUPS, TASK_ICONS, apply_task_icons, icon_path, tinted
+from src.ui.text import tr
 
 LIST_MIN_WIDTH = 280
 LIST_MAX_WIDTH = 320
@@ -143,7 +144,7 @@ class DailyRow(QPushButton):
         self.setMinimumHeight(ROW_HEIGHT)
         self.icon = QLabel(self)
         self.icon.setFixedSize(ICON_SIZE, ICON_SIZE)
-        self.name_label = ElidedLabel(name, "strong", self)
+        self.name_label = ElidedLabel(tr(name), "strong", self)
         self.pill = Pill("", "neutral", self)
         self.pill.hide()
         for widget in (self.icon, self.name_label, self.pill):
@@ -158,8 +159,8 @@ class DailyRow(QPushButton):
             layout.addSpacing(INCLUDE_WIDTH - ICON_SIZE + 8 + ICON_SIZE)
         else:
             self.check = _IncludeBox(self)
-            self.check.setAccessibleName(f"{name}加入一键日常")
-            self.check.setToolTip("加入一键日常")
+            self.check.setAccessibleName(tr("{name}加入一键日常").format(name=tr(name)))
+            self.check.setToolTip(tr("加入一键日常"))
             layout.addWidget(self.check)
             layout.addWidget(self.icon)
         layout.addWidget(self.name_label, 1)
@@ -190,8 +191,8 @@ class DailyRow(QPushButton):
             self.pill.set_tone(tone)
 
     def set_state(self, label, tone, reason):
-        self.set_pill(label if label in PILL_STATES else "", tone)
-        tip = f"{self.name} · {label}" + (f" · {reason}" if reason else "")
+        self.set_pill(tr(label) if label in PILL_STATES else "", tone)
+        tip = f"{tr(self.name)} · {tr(label)}" + (f" · {tr(reason)}" if reason else "")
         self.setToolTip(tip)
         self.setAccessibleName(tip)
 
@@ -207,9 +208,9 @@ class FailureNotice(QFrame):
         self.mark = QLabel(self)
         self.mark.setFixedSize(16, 16)
         self.title = Label("", "strong", self)
-        self.report = Button("生成报告", "bug", parent=self)
-        self.ignore = Button("已知晓", variant="subtle", parent=self)
-        self.ignore.setToolTip("标记此问题为已知晓")
+        self.report = Button(tr("生成报告"), "bug", parent=self)
+        self.ignore = Button(tr("已知晓"), variant="subtle", parent=self)
+        self.ignore.setToolTip(tr("标记此问题为已知晓"))
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -309,7 +310,7 @@ class DailyTab(CustomTab):
         self.list_layout.addStretch(1)
         self.list_scroll.setWidget(contents)
         list_layout.addWidget(self.list_scroll, 1)
-        self.empty = Label("未找到一键完成日常任务。", "secondary", word_wrap=True)
+        self.empty = Label(tr("未找到一键完成日常任务。"), "secondary", word_wrap=True)
         self.empty.hide()
         list_layout.addWidget(self.empty)
 
@@ -339,7 +340,7 @@ class DailyTab(CustomTab):
         self.notice.ignore.clicked.connect(self.ignore_failure)
         body_layout.addWidget(self.notice)
         self.tabs = TabStrip("underline")
-        self.tabs.add_tab("settings", "设置", icon="gear")
+        self.tabs.add_tab("settings", tr("设置"), icon="gear")
         body_layout.addWidget(self.tabs)
         self.pages = QStackedWidget()
         self.routine_page = SettingGroup()
@@ -350,7 +351,7 @@ class DailyTab(CustomTab):
             switch.setAccessibleName(title)
             switch.toggled.connect(partial(self.set_option, key))
             self.batch_options[key] = switch
-            self.option_rows[key] = self.routine_page.add_row(SettingRow(title, None, switch))
+            self.option_rows[key] = self.routine_page.add_row(SettingRow(tr(title), None, switch))
         self.task_page = QWidget()
         self.task_layout = QVBoxLayout(self.task_page)
         self.task_layout.setContentsMargins(0, 0, 0, 0)
@@ -376,10 +377,10 @@ class DailyTab(CustomTab):
         self.run_state = ElidedLabel("", "secondary")
         actions.addWidget(self.run_dot)
         actions.addWidget(self.run_state, 1)
-        self.all = Button("运行全部", "play")
-        self.all.setToolTip("按顺序重新执行所有已勾选的任务，包括今日已完成的")
-        self.remaining = Button("仅运行未完成", "play", "primary")
-        self.remaining.setToolTip("跳过今日已完成的任务")
+        self.all = Button(tr("运行全部"), "play")
+        self.all.setToolTip(tr("按顺序重新执行所有已勾选的任务，包括今日已完成的"))
+        self.remaining = Button(tr("仅运行未完成"), "play", "primary")
+        self.remaining.setToolTip(tr("跳过今日已完成的任务"))
         for button, mode in ((self.all, RUN_MODE_ALL), (self.remaining, RUN_MODE_INCOMPLETE)):
             button.clicked.connect(partial(self.run_batch, mode))
             actions.addWidget(button)
@@ -505,19 +506,26 @@ class DailyTab(CustomTab):
         self.form = None
         self.form_key = None
 
-    def show_form(self, key):
-        if self.form_key == key:
+    def show_form(self, key, busy):
+        task = self.child_task(key)
+        config = getattr(task, "config", None)
+        editable = not busy and hasattr(config, "has_user_config")
+        form_key = (key, id(task), id(config) if editable else None, editable)
+        if self.form_key == form_key:
             return
         self.drop_form()
-        task = self.child_task(key)
         if task is None or not hasattr(task, "default_config"):
-            form = Label("该任务没有可调整的设置。", "secondary")
+            form = Label(tr("该任务没有可调整的设置。"), "secondary")
+        elif not editable:
+            form = Label(
+                tr("任务运行期间可查看状态，结束后可调整设置。"), "secondary", word_wrap=True,
+            )
         else:
             # The batch overrides the child's standalone enable flag. Its other settings
             # must remain editable here even when standalone execution is disabled.
             types = {**(task.config_type or {}), "启用": {"hidden": True}}
             form = ConfigForm(
-                task, task.config, task.default_config, task.config_description, types,
+                task, config, task.default_config, task.config_description, types,
             )
             # Some settings change what counts as done today.
             for editor in form.config_widgets:
@@ -526,7 +534,7 @@ class DailyTab(CustomTab):
                     changed.connect(self.schedule_refresh)
         self.task_layout.addWidget(form)
         self.form = form
-        self.form_key = key
+        self.form_key = form_key
 
     def add_row(self, item, task_class):
         row = DailyRow(item["key"], item["name"], TASK_ICONS.get(task_class.__name__),
@@ -569,16 +577,17 @@ class DailyTab(CustomTab):
             row.set_selected(key == self.selected)
         if batch_task is not None:
             self.routine_row.name = str(batch_task.name)
-            self.routine_row.name_label.setText(self.routine_row.name)
+            self.routine_row.name_label.setText(tr(self.routine_row.name))
         if batch and not batch["enabled"]:
-            self.routine_row.set_pill("已停用")
+            self.routine_row.set_pill(tr("已停用"))
         elif enabled:
             complete = done == len(enabled)
             self.routine_row.set_pill(f"{done}/{len(enabled)}",
                                       "success" if complete else "neutral")
         else:
             self.routine_row.set_pill("")
-        self.routine_row.setToolTip(f"今日已完成 {done} 项，共勾选 {len(enabled)} 项")
+        self.routine_row.setToolTip(tr("今日已完成 {done} 项，共勾选 {total} 项").format(
+            done=done, total=len(enabled)))
 
         for key, state, _ in BATCH_OPTIONS:
             switch = self.batch_options[key]
@@ -586,7 +595,7 @@ class DailyTab(CustomTab):
             with QSignalBlocker(switch):
                 switch.setChecked(bool(batch and batch[state]))
             row = self.option_rows[key]
-            description = getattr(batch_task, "config_description", {}).get(key, "")
+            description = tr(getattr(batch_task, "config_description", {}).get(key, ""))
             if row.description_label.text() != description:
                 row.description_label.setText(description)
                 row.description_label.setVisible(bool(description))
@@ -610,18 +619,19 @@ class DailyTab(CustomTab):
         if current is not None and current is batch_task:
             name = next((item["name"] for item in items if states[item["key"]][0] == "执行中"), "")
             paused = bool(getattr(self.executor, "paused", False))
-            text = ("已暂停" if paused else "执行中") + (f" · {name}" if name else "")
+            text = tr("已暂停" if paused else "执行中") + (f" · {tr(name)}" if name else "")
             tone = "warning" if paused else "accent"
         elif self.starting():
-            text, tone = "正在启动游戏", "accent"
+            text, tone = tr("正在启动游戏"), "accent"
         elif batch_task is not None and getattr(batch_task, "_start_after_login", False):
-            text, tone = "登录游戏后自动执行", "accent"
+            text, tone = tr("登录游戏后自动执行"), "accent"
         elif busy:
-            text = f"{current.name} 运行中" if current is not None else "其他任务排队中"
+            text = (tr("{name} 运行中").format(name=tr(str(current.name))) if current is not None
+                    else tr("其他任务排队中"))
         elif batch and not batch["enabled"]:
-            text = "一键日常已停用 · 在「一键完成日常」的设置中开启"
+            text = tr("一键日常已停用 · 在「一键完成日常」的设置中开启")
         elif enabled and done == len(enabled):
-            text, tone = "今日已全部完成", "success"
+            text, tone = tr("今日已全部完成"), "success"
         self.run_state.setText(text)
         self.run_state.setToolTip(text)
         self.run_dot.set_tone(tone)
@@ -633,18 +643,20 @@ class DailyTab(CustomTab):
         records = self.daily_records()
         self.notice_record = records[-1] if records else None
         if key is None:
-            self.title.setText(str(getattr(batch_task, "name", "一键完成日常")))
-            self.description.setText(ROUTINE_NOTE if batch_task is not None else "")
+            self.title.setText(tr(str(getattr(batch_task, "name", "一键完成日常"))))
+            self.description.setText(tr(ROUTINE_NOTE) if batch_task is not None else "")
             self.status.hide()
             failed = [item for item in summary["items"] if states[item["key"]][1] == "danger"]
-            lines = [(item["name"], states[item["key"]][2] or "任务未完成") for item in failed]
-            heading = f"今日 {len(failed)} 项失败"
+            lines = [
+                (tr(item["name"]), tr(states[item["key"]][2] or "任务未完成")) for item in failed
+            ]
+            heading = tr("今日 {count} 项失败").format(count=len(failed))
             if not lines and records:
                 from src.ui.failure_alert import failure_detail
 
                 record = records[-1]
                 lines = [("", failure_detail(record))]
-                heading = f"{record['task_name']}失败"
+                heading = tr("{name}失败").format(name=tr(record["task_name"]))
             self.pages.setCurrentWidget(self.routine_page)
         else:
             item = items[key]
@@ -653,19 +665,17 @@ class DailyTab(CustomTab):
                 (r for r in reversed(records) if r["task"] == type(task).__name__), None,
             )
             label, tone, reason = states[key]
-            self.title.setText(item["name"])
-            self.description.setText(str(getattr(task, "description", "") or ""))
+            self.title.setText(tr(item["name"]))
+            self.description.setText(tr(str(getattr(task, "description", "") or "")))
             status, status_tone = self.child_status(item, label, summary["skipped"].get(key))
             self.status.setText(status)
             self.status.setStyleSheet(f"color: {theme.color(status_tone).name()};")
             self.status.setVisible(bool(status))
-            lines = [("", reason or "任务未完成")] if tone == "danger" else []
-            heading = "今日执行失败"
-            self.show_form(key)
+            lines = [("", tr(reason or "任务未完成"))] if tone == "danger" else []
+            heading = tr("今日执行失败")
+            self.show_form(key, busy)
             self.pages.setCurrentWidget(self.task_page)
         self.description.setVisible(bool(self.description.text()))
-        if self.form is not None:
-            self.form.setEnabled(not busy)
         self.notice.title.setText(heading)
         self.notice.set_lines(lines)
         self.notice.setVisible(bool(lines))
@@ -675,33 +685,35 @@ class DailyTab(CustomTab):
             from src.ui.failure_alert import failure_detail
 
             self.notice.report.setToolTip(
-                f"生成报告 · {latest['task_name']} · {failure_detail(latest)}"
+                tr("生成报告 · {name} · {reason}").format(
+                    name=tr(latest["task_name"]), reason=failure_detail(latest))
             )
-            self.notice.ignore.setToolTip(f"标记「{latest['task_name']}」此条问题为已知晓")
+            self.notice.ignore.setToolTip(tr("标记「{name}」此条问题为已知晓").format(
+                name=tr(latest["task_name"])))
         self.notice.ignore.setVisible(latest is not None)
 
     @staticmethod
     def child_status(item, label, skip):
         last = item["last"] or {}
         if label == "执行中":
-            return "正在执行", "accent"
+            return tr("正在执行"), "accent"
         if label == "已完成":
-            text = COMPLETION.get(item["completion"], "今日已完成")
+            text = tr(COMPLETION.get(item["completion"], "今日已完成"))
             if last.get("ok") and last.get("finished", 0) >= day_start_ts():
                 text += f" · {_clock(last['finished'])}"
             return text, "success"
         if label == "跳过":
             reason = (skip or {}).get("reason")
-            text = SKIP_REASONS.get(reason, "本次跳过")
+            text = tr(SKIP_REASONS.get(reason, "本次跳过"))
             if reason == "not_due" and skip.get("minutes") is not None:
-                text += f"，约 {skip['minutes']} 分钟后可执行"
+                text += tr("，约 {minutes} 分钟后可执行").format(minutes=skip["minutes"])
             return text, "text_tertiary"
         if label == "未参与":
-            return "未加入一键日常", "text_tertiary"
+            return tr("未加入一键日常"), "text_tertiary"
         if label == "待执行":
-            text = "今日未完成"
+            text = tr("今日未完成")
             if last.get("finished"):
                 stamp = datetime.fromtimestamp(last["finished"]).strftime("%m-%d %H:%M")
-                text += f" · 上次执行 {stamp}"
+                text += tr(" · 上次执行 {stamp}").format(stamp=stamp)
             return text, "text_tertiary"
         return "", "text_tertiary"

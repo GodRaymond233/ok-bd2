@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 CRASH_LOG_PATTERN = "crash-*.log"
@@ -26,12 +27,13 @@ def scheduled_start_failures() -> list[dict]:
     for path in sorted(SCHEDULED_FAILURE_DIR.glob("*.json"), reverse=True)[:MAX_SCHEDULED_FAILURES]:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if (isinstance(record, dict) and isinstance(record.get("finished"), (int, float))
+            if (isinstance(record, dict) and type(record.get("finished")) in (int, float)
                     and isinstance(record.get("task"), str) and record.get("ok") is False):
+                datetime.datetime.fromtimestamp(record["finished"])
                 records.append(record)
-        except (OSError, ValueError):
+        except (OSError, OverflowError, ValueError):
             continue
-    return records
+    return sorted(records, key=lambda record: record["finished"], reverse=True)
 
 
 def _report_headless_failure(arguments, message: str, code: int, *, notify=True) -> None:
@@ -209,6 +211,7 @@ def _run_application(arguments, config_loader, configure) -> None:
         raise SystemExit(EXIT_EXECUTOR_LOCKED)
     engine = None
     failure = None
+    restore_result = None
     try:
         ensure_core_dependencies(interactive=not headless)
         import ok
@@ -240,13 +243,24 @@ def _run_application(arguments, config_loader, configure) -> None:
         install_executor_guards()
         if message := legacy_guard().blocking_message(force=True):
             raise RuntimeError(message)
+        selector = arguments.task
+        if selector is not None:
+            from src.compat.scheduled_tasks import resolve_schedule, wait_through_login
+
+            selector = resolve_schedule(selector, config)
         engine = ok.OK(config)
         if arguments.task is None:
+            if not headless:
+                from src.compat.scheduled_tasks import install_numeric_migration
+
+                install_numeric_migration()
             engine.start()
         else:
             # OK.start logs and swallows run_task errors, hiding them from Task Scheduler.
+            engine.wait_task = partial(wait_through_login, engine, engine.wait_task)
             engine.start_mcp_server()
-            engine.run_task(engine.args["task"], exit_after=engine.args.get("exit", False))
+            target = int(selector) if selector.isdecimal() else selector
+            engine.run_task(target, exit_after=engine.args.get("exit", False))
     except Exception as error:
         failure = f"任务启动失败：{error}"
         _report_headless_failure(arguments, failure, EXIT_STARTUP_FAILED, notify=False)
@@ -254,8 +268,31 @@ def _run_application(arguments, config_loader, configure) -> None:
         try:
             if engine is not None:
                 engine.quit()
+                restore = getattr(getattr(engine, "_app", None), "bd2_config_restore", None)
+                if restore:
+                    restore_result = _restore_after_shutdown(engine, config, restore)
         finally:
             release_executor_lock()
+    if restore_result:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(None, "ok-bd2", restore_result)
     if failure is not None:
         _notify_headless_failure(arguments, failure)
         raise SystemExit(EXIT_STARTUP_FAILED)
+
+
+def _restore_after_shutdown(engine, config, restore):
+    from src.compat.backups import BackupStore
+    from src.ui.text import tr
+
+    worker = engine.task_executor.thread
+    if worker is not None:
+        worker.join(timeout=10)
+        if worker.is_alive():
+            return tr("执行器尚未退出，配置恢复已取消。")
+    try:
+        BackupStore(Path.cwd(), config.get("config_folder", "configs")).restore(*restore)
+    except (OSError, ValueError, RuntimeError) as error:
+        return tr("配置恢复失败：{error}").format(error=str(error))
+    return tr("配置已恢复。关闭此窗口后重新启动客户端。")

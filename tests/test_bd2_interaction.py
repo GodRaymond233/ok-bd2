@@ -33,6 +33,41 @@ from src.tasks.BD2InputTestTask import (
 from src.tasks.task_notifications import log_task_completion, suppress_task_completion_notifications
 
 
+class ChildSessionDeliveryTest(unittest.TestCase):
+    def test_lost_input_reply_stops_task_without_replay(self):
+        from ok.child_session.client import AgentClient
+        from ok.device.interaction_methods.child_session import ChildSessionInteraction
+
+        from src.compat.child_session import ChildSessionInputStopped, request_once
+
+        for outcome in (ConnectionResetError("lost after click"), ({}, b"")):
+            with self.subTest(outcome=outcome):
+                client = AgentClient("test")
+                client.request = request_once.__get__(client)
+                client._connect = Mock(side_effect=(OSError("before dispatch"), None))
+                interaction = ChildSessionInteraction(None, client=client)
+                with (patch("ok.child_session.protocol.send_message") as dispatch,
+                      patch("ok.child_session.protocol.read_message", side_effect=(outcome,))):
+                    with self.assertRaises(ChildSessionInputStopped):
+                        interaction.click(12, 23)
+                dispatch.assert_called_once()
+                self.assertEqual(dispatch.call_args.args[1]["cmd"], "click")
+                self.assertEqual(client._connect.call_count, 2)
+
+    def test_read_only_request_reconnects_after_lost_reply(self):
+        from ok.child_session.client import AgentClient
+
+        from src.compat.child_session import request_once
+
+        client = AgentClient("test")
+        client._connect = Mock()
+        with (patch("ok.child_session.protocol.send_message") as dispatch,
+              patch("ok.child_session.protocol.read_message",
+                    side_effect=(ConnectionResetError(), ({"ok": True}, b"")))):
+            self.assertEqual(request_once(client, "ping"), ({"ok": True}, b""))
+        self.assertEqual(dispatch.call_count, 2)
+
+
 def make_interaction():
     """Build a BD2Interaction without running its device ``__init__``."""
     interaction = object.__new__(BD2Interaction)

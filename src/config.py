@@ -9,6 +9,7 @@ from ok.util.GlobalConfig import create_basic_options
 
 from src import GAME_EXE, HWND_CLASS
 from src.compat.app_shortcuts import disable_framework_shortcuts
+from src.compat.child_session import enable_child_session_delivery_guard
 from src.compat.executor_cleanup import enable_executor_cleanup
 from src.compat.starter_guard import enable_starter_launch_guard
 from src.compat.starter_launch import (
@@ -45,6 +46,7 @@ def runtime_version(project_file: Path | None = None) -> str:
     return version
 
 enable_executor_cleanup()
+enable_child_session_delivery_guard()
 disable_framework_shortcuts()
 enable_windows_10_wgc()
 enable_starter_launch_uri()
@@ -73,6 +75,12 @@ def open_resolution_dialog():
     open_dialog(ResolutionDialog, ())
 
 
+def open_backup_dialog():
+    from src.ui.backups import manage_backups
+
+    manage_backups()
+
+
 basic_options = create_basic_options()
 basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
@@ -92,6 +100,9 @@ basic_options.config_type[LAUNCH_MODE] = {"type": "drop_down", "options": [START
 basic_options.config_type[LAUNCH_TARGET] = {"group": "Game"}
 basic_options.config_type["游戏窗口校准"] = {
     "type": "button", "callback": open_resolution_dialog, "group": "Game",
+}
+basic_options.config_type["配置备份与恢复"] = {
+    "type": "button", "callback": open_backup_dialog, "group": "Application",
 }
 basic_options.config_type[TELEMETRY_OPTION] = {"group": "Application"}
 basic_options.config_type[FAILURE_PROMPT_OPTION] = {"group": "Application"}

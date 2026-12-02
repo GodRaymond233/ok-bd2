@@ -1,6 +1,8 @@
 import inspect
+import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from dataclasses import replace
@@ -157,6 +159,9 @@ class StartApplicationTest(unittest.TestCase):
             def run_task(self, task, exit_after=False):
                 events.append(("run_task", task, exit_after))
 
+            def wait_task(self, task=None):
+                pass
+
             def quit(self):
                 events.append("quit")
 
@@ -171,7 +176,7 @@ class StartApplicationTest(unittest.TestCase):
 
                 def config():
                     events.append("load_config")
-                    return {"debug": False}
+                    return {"debug": False, "onetime_tasks": [["example", "Task"]]}
 
                 with patch.dict(sys.modules, {"ok": self.fake_ok(events)}):
                     if acquired:
@@ -182,7 +187,8 @@ class StartApplicationTest(unittest.TestCase):
                              "load_config", "guards"],
                         )
                         self.assertEqual(
-                            events[-4:], ["mcp", ("run_task", 1, True), "quit", "released"]
+                            events[-4:],
+                            ["mcp", ("run_task", "example.Task", True), "quit", "released"],
                         )
                         startup.open_crash_log.return_value.close.assert_called_once()
                     else:
@@ -195,6 +201,62 @@ class StartApplicationTest(unittest.TestCase):
                         self.assertEqual(
                             startup.scheduled_start_failures()[0]["details"]["退出码"], "11"
                         )
+
+    def test_numeric_schedule_without_gui_uses_legacy_task_identity(self):
+        from src.compat.scheduled_tasks import LEGACY_LAUNCHER, resolve_schedule
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        settings = {**config, "config_folder": str(root)}
+        self.assertEqual(resolve_schedule("19", settings), LEGACY_LAUNCHER)
+        self.assertEqual(resolve_schedule(LEGACY_LAUNCHER, settings), LEGACY_LAUNCHER)
+        for selector in ("17", "18"):
+            with self.assertRaises(ValueError):
+                resolve_schedule(selector, settings)
+        path = r"\ok-bd2\Legacy launcher"
+        (root / "schedule_tasks_cache.json").write_text(json.dumps({path: {
+            "path": path, "actions": "main.py -t 19", "task_identifier": "OtherTask",
+        }}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            resolve_schedule("19", settings)
+
+    def test_scheduled_wait_keeps_task_alive_until_login_handoff(self):
+        from src.compat.scheduled_tasks import wait_through_login
+
+        for mode in ("login", "already logged in", "timeout", "cancel"):
+            with self.subTest(mode=mode):
+                exit_event = Mock(wraps=threading.Event())
+                waiting = mode != "already logged in"
+                task = SimpleNamespace(lock=threading.Lock(), waits_for_login=True,
+                                       _start_after_login=waiting, enabled=False)
+                executor = SimpleNamespace(current_task=None, thread=None,
+                                           get_task_by_class=lambda cls: None)
+                engine = SimpleNamespace(exit_event=exit_event, task_executor=executor)
+                pending = []
+
+                def tick(seconds):
+                    pending.append((task._start_after_login, task.enabled))
+                    if mode == "cancel":
+                        exit_event.set()
+                    elif mode == "login" and len(pending) == 1:
+                        task.enabled = True
+                        task._start_after_login = False
+                    elif mode == "login":
+                        task.enabled = False
+
+                exit_event.wait.side_effect = tick
+                original = Mock()
+                with patch("src.compat.scheduled_tasks.time.monotonic", side_effect=(0, 301)):
+                    if mode in ("timeout", "cancel"):
+                        with self.assertRaises(RuntimeError):
+                            wait_through_login(engine, original, task)
+                    else:
+                        wait_through_login(engine, original, task)
+                original.assert_not_called()
+                self.assertTrue(exit_event.is_set())
+                if mode == "login":
+                    self.assertEqual(pending, [(True, False), (False, True)])
+                if mode == "already logged in":
+                    self.assertEqual(pending, [])
 
 
 def make_window() -> starter_guard.StarterWindow:

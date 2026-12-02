@@ -5,6 +5,8 @@ import threading
 import time
 import unittest
 import zipfile
+from collections import ChainMap
+from gettext import GNUTranslations
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -29,6 +31,111 @@ class NativeWidgetsTest(unittest.TestCase):
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_manual_restore_defers_replacing_live_config_until_shutdown(self):
+        from ok.ui.qt.kit import Button
+        from PySide6.QtWidgets import QDialog
+
+        from src.compat.backups import BackupStore
+        from src.compat.startup import _restore_after_shutdown
+        from src.ui.backups import manage_backups
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = BackupStore(root)
+        store.prepare_startup("2.2.6")
+        data = root / "configs/progress.json"
+        data.write_text('{"progress": 1}', "utf-8")
+        app = SimpleNamespace(start_controller=SimpleNamespace(starting=False))
+        executor = SimpleNamespace(paused=True, current_task=None, current_job=None,
+                                   exclusive_owner=None, onetime_tasks=[], thread=None,
+                                   acquire_exclusive=Mock(return_value=True),
+                                   release_exclusive=Mock())
+        runtime = SimpleNamespace(app=app, executor=executor, config={"version": "v2.2.6"})
+
+        def exercise(dialog):
+            actions = {button.text(): button for button in dialog.findChildren(Button)}
+            actions["立即备份"].click()
+            self.assertEqual(store.list()[0]["reason"], "manual")
+            data.write_text('{"progress": 2}', "utf-8")
+            actions["恢复所选备份"].click()
+            self.assertEqual(json.loads(data.read_text("utf-8"))["progress"], 2)
+            self.assertIsNotNone(app.bd2_config_restore)
+
+        with (patch("src.ui.backups.og", runtime), patch.object(Path, "cwd", return_value=root),
+              patch.object(QDialog, "exec", exercise),
+              patch("ok.ui.qt.kit.confirm", return_value=True),
+              patch("src.ui.backups.communicate.quit.emit") as quit_app):
+            manage_backups()
+            quit_app.assert_called_once()
+            engine = SimpleNamespace(task_executor=executor)
+            _restore_after_shutdown(engine, {}, app.bd2_config_restore)
+        self.assertEqual(json.loads(data.read_text("utf-8"))["progress"], 1)
+        self.assertEqual(store.list()[0]["reason"], "before-restore")
+
+    def test_running_child_shows_status_before_rebinding_persistent_config(self):
+        from ok.ui.qt.tasks.config_form import ConfigForm
+
+        from src.ui.daily import DailyTab
+        from tests.test_today import _batch_executor
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        executor, _ = _batch_executor()
+        for task in executor.onetime_tasks:
+            task.enabled = False
+        batch, child = executor.onetime_tasks[:2]
+        persisted = Config("child", {"启用": False, "示例": False}, folder=directory)
+        child.default_config = persisted.default
+        child.config_type = {}
+        child.config_description = {}
+        child.config = ChainMap({"启用": True}, persisted)
+        executor.current_task = batch
+        with (patch("src.ui.daily.og", SimpleNamespace(executor=executor)),
+              patch("src.ui.daily.apply_task_icons"), patch("src.ui.daily.install_task_actions")):
+            tab = DailyTab()
+            tab.executor = executor
+            tab.refresh()
+            tab.select("日常")
+            self.assertNotIsInstance(tab.form, ConfigForm)
+            tab.select("狩猎")
+            tab.select("日常")
+            self.assertFalse(persisted["启用"])
+            executor.current_task = None
+            child.config = persisted
+            tab.refresh()
+            self.assertIsInstance(tab.form, ConfigForm)
+            self.assertIs(tab.form.config, persisted)
+            tab.form.config_widgets[0].update_config(True)
+            saved = json.loads(Path(persisted.config_file).read_text("utf-8"))
+            self.assertEqual(saved, {"启用": False, "示例": True})
+            tab.deleteLater()
+
+    def test_english_report_displays_valid_scheduled_failures_in_time_order(self):
+        from src.compat import startup
+        from src.ui.report import ReportTab
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rows = (
+            {"finished": 100, "task": "Older", "ok": False, "status": "old failure"},
+            {"finished": 200, "task": "Newer", "ok": False, "status": "new failure",
+             "details": {"退出码": "12"}},
+            {"finished": "invalid", "task": "Ignored", "ok": False},
+        )
+        catalog_file = Path.cwd() / "i18n/en_US/LC_MESSAGES/ok.mo"
+        with catalog_file.open("rb") as stream:
+            translate = GNUTranslations(stream).gettext
+        with (patch.object(startup, "SCHEDULED_FAILURE_DIR", directory),
+              patch("src.ui.text.og", SimpleNamespace(app=SimpleNamespace(tr=translate)))):
+            tab = ReportTab()
+            self.assertTrue(tab.schedule_heading.isHidden())
+            for index, row in enumerate(reversed(rows)):
+                (directory / f"{index}.json").write_text(json.dumps(row), "utf-8")
+            tab.refresh_schedule_failures()
+            self.assertEqual(tab.schedule_failures.count(), 2)
+            self.assertIn("Newer · Exit code 12\nnew failure",
+                          tab.schedule_failures.itemAt(0).widget().text())
+            self.assertIn("Older", tab.schedule_failures.itemAt(1).widget().text())
+            self.assertNotEqual(tab.capture.text(), "记录现场")
+            tab.deleteLater()
 
     def test_update_handoff_uses_windows_temp_and_requires_helper_acknowledgement(self):
         from win32api import GetTempPath

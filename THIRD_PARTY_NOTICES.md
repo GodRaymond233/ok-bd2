@@ -7,7 +7,7 @@ and does not replace the license texts supplied with the specific versions used.
 
 | Project | Use in this project | License / notice | Source |
 |---|---|---|---|
-| ok-script 3.0.16 | Task framework, capture, input, OCR integration, update helpers | ok-script License: Apache License 2.0 as modified by Commons Clause and additional terms. The package's complete notice is preserved in `LICENSES/ok-script-3.0.16.txt`. | https://github.com/ok-oldking/ok-script |
+| ok-script 3.0.17 | Task framework, capture, input, OCR integration, update helpers | ok-script License: Apache License 2.0 as modified by Commons Clause and additional terms. The package's complete notice is preserved in `LICENSES/ok-script-3.0.17.txt`. | https://github.com/ok-oldking/ok-script |
 | ok-pyside-minimal / PySide6 | Native Qt client and Qt for Python bindings | Preserve Qt and PySide license notices shipped with the distribution. | https://pypi.org/project/ok-pyside-minimal/ |
 | adbutils | ADB support through ok-script/device workflows | MIT | https://github.com/openatx/adbutils |
 | comtypes | Windows COM support | MIT | https://github.com/enthought/comtypes |

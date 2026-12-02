@@ -18,6 +18,7 @@ from ok.task.TaskExecutor import TaskExecutor
 from ok.util.logger import Logger
 from ok.util.process import prevent_sleeping
 
+from src.compat.child_session import ChildSessionInputStopped
 from src.tasks.login_gate import defer_until_login
 from src.ui.task_icons import FAILURE_PROMPT_OPTION
 from src.utils.topmost_alert import show_task_failure_alert
@@ -102,17 +103,22 @@ def _execute(self):
                     self.device_manager.stop_hwnd()
                     time.sleep(5)
                     communicate.quit.emit()
-        except TaskDisabledException:
+        except TaskDisabledException as error:
             logger.info(f"TaskDisabledException, continue {task}")
             if not is_trigger_task:
                 # As in ok-script 3.0.10: a one-time task that raised it itself is
                 # finished, otherwise the executor would pick it again; trigger tasks
                 # keep their enabled setting.
                 task.disable()
+            uncertain_input = isinstance(error, ChildSessionInputStopped)
+            if uncertain_input:
+                task.info_set("Error", str(error))
             if not returned:
-                _record_interrupted(task, is_trigger_task, "已中止")
+                _record_interrupted(task, is_trigger_task, "失败" if uncertain_input else "已中止")
             self._finish_task(task, is_trigger_task)
-            communicate.notification.emit("Stopped", task.name, False, False, None, None, None)
+            notify_text = str(error) if uncertain_input else "Stopped"
+            communicate.notification.emit(notify_text, task.name, uncertain_input, False,
+                                             None, None, None)
         except FinishedException:
             logger.info("FinishedException, breaking")
             if not returned:

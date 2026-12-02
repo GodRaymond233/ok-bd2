@@ -13,12 +13,13 @@ from src.ui.daily import DailyTab, ElidedLabel
 from src.ui.report import ReportTab
 from src.ui.segment_bar import SegmentBar, daily_states
 from src.ui.task_icons import FAILURE_PROMPT_OPTION, GROUPS
+from src.ui.text import tr
 
 
 def failure_detail(record):
     info = record.get("info", {})
-    return str(next((info[k] for k in ("失败", "Error", "状态") if info.get(k) not in
-                     (None, "", "-")), "任务执行失败"))
+    return tr(str(next((info[k] for k in ("失败", "Error", "状态") if info.get(k) not in
+                        (None, "", "-")), "任务执行失败")))
 
 
 class FailureState(QObject):
@@ -99,11 +100,11 @@ class FailureBanner(QFrame):
         self.tally = Label(role="caption")
         self.issue = Label(role="caption")
         self.has_progress = False
-        self.generate = Button("生成报告", "bug", size="small")
-        self.generate.setToolTip("生成报告")
-        self.generate.setAccessibleName("生成报告")
+        self.generate = Button(tr("生成报告"), "bug", size="small")
+        self.generate.setToolTip(tr("生成报告"))
+        self.generate.setAccessibleName(tr("生成报告"))
         self.dismiss = Button("", "x", "subtle", size="small")
-        self.dismiss.setToolTip("标记此问题为已知晓")
+        self.dismiss.setToolTip(tr("标记此问题为已知晓"))
         self.dismiss.setAccessibleName(self.dismiss.toolTip())
         row = QHBoxLayout(self)
         row.setContentsMargins(24, 0, 24, 0)
@@ -156,7 +157,7 @@ class FailureBanner(QFrame):
         self.bar.setFixedWidth(248 if width >= 760 else 170)
         self.tally.setVisible(self.has_progress and bool(self.tally.text()) and width >= 760)
         self.summary.setMaximumWidth(320 if width >= 600 else 180)
-        self.generate.setText("生成报告" if width >= 600 else "")
+        self.generate.setText(tr("生成报告") if width >= 600 else "")
 
     def progress_title(self, running, batch):
         summary = today_summary(og.executor)
@@ -165,16 +166,16 @@ class FailureBanner(QFrame):
         enabled = [item for item in summary["items"] if item["enabled"]]
         labels = [states[item["key"]][0] for item in enabled]
         self.tally.setText(" · ".join(
-            f"{name} {labels.count(name)}" for name in ("已完成", "跳过") if name in labels
+            f"{tr(name)} {labels.count(name)}" for name in ("已完成", "跳过") if name in labels
         ))
         for label in ("执行中", "待执行"):
             if label in labels:
                 index = labels.index(label)
                 self.step.setText(f"{index + 1}/{len(enabled)}")
-                name = enabled[index]["name"]
-                return name if label == "执行中" else f"下一项 · {name}"
+                name = tr(enabled[index]["name"])
+                return name if label == "执行中" else tr("下一项 · {name}").format(name=name)
         self.step.setText(f"{len(enabled)}/{len(enabled)}" if enabled else "")
-        return "收尾中" if enabled else "准备日常任务"
+        return tr("收尾中") if enabled else tr("准备日常任务")
 
     def schedule_refresh(self, *_):
         if not self.timer.isActive() or self.timer.remainingTime() > 150:
@@ -210,14 +211,15 @@ class FailureBanner(QFrame):
             if self.has_progress:
                 title = self.progress_title(running, batch)
             if rec:
-                detail = f"{rec['task_name']}失败 · {failure_detail(rec)}"
-                self.issue.setText(f"{len(strip)} 个问题")
+                failed = tr("{name}失败").format(name=tr(rec["task_name"]))
+                detail = f"{failed} · {failure_detail(rec)}"
+                self.issue.setText(tr("{count} 个问题").format(count=len(strip)))
                 self.issue.setToolTip(detail)
-                self.generate.setToolTip(f"生成报告 · {detail}")
+                self.generate.setToolTip(tr("生成报告 · {detail}").format(detail=detail))
                 if not progress:
                     title = detail
             if paused:
-                title = f"已暂停 · {title}"
+                title = tr("已暂停 · {title}").format(title=title)
             self.dot.set_tone(("warning" if paused else "accent") if progress else "danger")
             self.step.setVisible(progress and bool(self.step.text()))
             self.issue.setVisible(progress and bool(rec))
@@ -249,7 +251,7 @@ class FailureBanner(QFrame):
             return
         if not self.host.isVisible() or self.host.isMinimized():
             if self.tray_run != rec["run"]:
-                self.host.tray.showMessage("任务失败", rec["task_name"])
+                self.host.tray.showMessage(tr("任务失败"), tr(rec["task_name"]))
                 self.tray_run = rec["run"]
             return
         if (og.executor.current_task or og.app.start_controller.starting
@@ -260,11 +262,13 @@ class FailureBanner(QFrame):
             return
         self.prompted.add(rec["run"])
         self.state.evidence.report_action("prompt_offered", rec["run"])
-        logs = "，含 incidents.log" if rec["has_incidents_log"] else ""
-        body = (f"{escape(failure_detail(rec))}<br><br>已留存 {rec['screenshots']} 张故障截图"
-                f"{logs}。")
-        dialog = Dialog(self.host, f"{rec['task_name']}执行失败", body,
-                        "立即生成问题报告", "暂不生成", width=500)
+        logs = tr("，含 incidents.log") if rec["has_incidents_log"] else ""
+        retained = tr("已留存 {count} 张故障截图{logs}。").format(
+            count=rec["screenshots"], logs=logs)
+        body = f"{escape(failure_detail(rec))}<br><br>{escape(retained)}"
+        title = tr("{name}执行失败").format(name=tr(rec["task_name"]))
+        dialog = Dialog(self.host, title, body,
+                        tr("立即生成问题报告"), tr("暂不生成"), width=500)
         dialog.message_label.setTextFormat(Qt.RichText)
         dialog.accepted.connect(lambda: self.open_report(record=rec))
         dialog.accepted.connect(dialog.deleteLater)

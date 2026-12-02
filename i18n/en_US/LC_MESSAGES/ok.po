@@ -452,3 +452,358 @@ msgstr "Horizontal percentage of the mouse click position, from 0 to 100."
 
 msgid "鼠标点击位置的纵向百分比，范围 0 到 100。"
 msgstr "Vertical percentage of the mouse click position, from 0 to 100."
+
+msgid "勾选任务加入日常，点击任务名称查看设置。"
+msgstr "Select the tasks to include. Click a task name to view its settings."
+
+msgid "未加入一键日常"
+msgstr "Excluded from daily routine"
+
+msgid "前一项失败后未能回到主页，本次未执行"
+msgstr "Skipped because the previous task could not return home"
+
+msgid "今日已完成，本次跳过"
+msgstr "Skipped because it is already complete today"
+
+msgid "赛季结算期间，本次跳过"
+msgstr "Skipped during season settlement"
+
+msgid "鲜血鸡尾酒不足，本次跳过战斗"
+msgstr "Battle skipped because there are not enough Blood Cocktails"
+
+msgid "失败后等待重试"
+msgstr "Waiting to retry after failure"
+
+msgid "本周已完成"
+msgstr "Done this week"
+
+msgid "今日额度已用完"
+msgstr "Daily quota used"
+
+msgid "加入一键日常"
+msgstr "Include in daily routine"
+
+msgid "生成报告"
+msgstr "Create report"
+
+msgid "已知晓"
+msgstr "Acknowledge"
+
+msgid "标记此问题为已知晓"
+msgstr "Acknowledge this issue"
+
+msgid "未找到一键完成日常任务。"
+msgstr "The daily routine task is unavailable."
+
+msgid "设置"
+msgstr "Settings"
+
+msgid "运行全部"
+msgstr "Run all"
+
+msgid "按顺序重新执行所有已勾选的任务，包括今日已完成的"
+msgstr "Run all selected tasks in order, including tasks completed today"
+
+msgid "仅运行未完成"
+msgstr "Run unfinished"
+
+msgid "跳过今日已完成的任务"
+msgstr "Skip tasks completed today"
+
+msgid "该任务没有可调整的设置。"
+msgstr "This task has no settings."
+
+msgid "任务运行期间可查看状态，结束后可调整设置。"
+msgstr ""
+"You can view status while the task runs and edit settings when it finishes."
+
+msgid "已停用"
+msgstr "Off"
+
+msgid "已暂停"
+msgstr "Paused"
+
+msgid "执行中"
+msgstr "Running"
+
+msgid "正在启动游戏"
+msgstr "Starting game"
+
+msgid "登录游戏后自动执行"
+msgstr "Runs after login"
+
+msgid "其他任务排队中"
+msgstr "Other tasks are queued"
+
+msgid "一键日常已停用 · 在「一键完成日常」的设置中开启"
+msgstr "Daily routine is off. Enable it in its settings."
+
+msgid "今日已全部完成"
+msgstr "All tasks done today"
+
+msgid "任务未完成"
+msgstr "Task did not finish"
+
+msgid "今日执行失败"
+msgstr "Failed today"
+
+msgid "正在执行"
+msgstr "Running"
+
+msgid "今日已完成"
+msgstr "Done today"
+
+msgid "本次跳过"
+msgstr "Skipped this run"
+
+msgid "今日未完成"
+msgstr "Not finished today"
+
+msgid "启用一键日常"
+msgstr "Enable daily routine"
+
+msgid "启动后执行未完成"
+msgstr "Run unfinished tasks on startup"
+
+msgid "完成后关机"
+msgstr "Shut down when done"
+
+msgid "已完成"
+msgstr "Done"
+
+msgid "失败"
+msgstr "Failed"
+
+msgid "跳过"
+msgstr "Skipped"
+
+msgid "待执行"
+msgstr "Waiting"
+
+msgid "未参与"
+msgstr "Excluded"
+
+msgid "任务执行失败"
+msgstr "Task failed"
+
+msgid "收尾中"
+msgstr "Finishing up"
+
+msgid "准备日常任务"
+msgstr "Preparing daily tasks"
+
+msgid "任务失败"
+msgstr "Task failed"
+
+msgid "，含 incidents.log"
+msgstr ", including incidents.log"
+
+msgid "立即生成问题报告"
+msgstr "Create report now"
+
+msgid "暂不生成"
+msgstr "Later"
+
+msgid "正在记录现场…"
+msgstr "Capturing evidence…"
+
+msgid "正在整理诊断日志…"
+msgstr "Preparing diagnostic logs…"
+
+msgid "报告已生成。"
+msgstr "Report created."
+
+msgid "反馈文案已复制。"
+msgstr "Feedback text copied."
+
+msgid "请手动复制反馈文案。"
+msgstr "Copy the feedback text manually."
+
+msgid "请手动打开报告目录。"
+msgstr "Open the report folder manually."
+
+msgid "选定故障的证据已过期，保留待处理提醒。"
+msgstr "Evidence for the selected issue has expired. The issue remains open."
+
+msgid "问题报告"
+msgstr "Issue report"
+
+msgid "记录游戏现场并暂停执行器"
+msgstr "Capture the game and pause automation"
+
+msgid "记录现场"
+msgstr "Capture evidence"
+
+msgid "忽略"
+msgstr "Ignore"
+
+msgid "现场证据"
+msgstr "Captured evidence"
+
+msgid "附带此刻画面"
+msgstr "Include current screenshot"
+
+msgid "问题描述"
+msgstr "Describe the issue"
+
+msgid "当时在做什么？画面停在哪里？"
+msgstr "What were you doing? Where did the game stop?"
+
+msgid "生成诊断 ZIP"
+msgstr "Create diagnostic ZIP"
+
+msgid "在文件夹中显示 ZIP"
+msgstr "Show ZIP in folder"
+
+msgid "再次复制文案"
+msgstr "Copy text again"
+
+msgid "保持暂停"
+msgstr "Keep paused"
+
+msgid "继续原任务"
+msgstr "Resume task"
+
+msgid "最近报告"
+msgstr "Recent reports"
+
+msgid "复制失败，请重试。"
+msgstr "Copy failed. Try again."
+
+msgid "记录现场并开始"
+msgstr "Capture and start report"
+
+msgid "incidents.log 已留存"
+msgstr "incidents.log captured"
+
+msgid "运行日志"
+msgstr "Execution log"
+
+msgid "故障截图"
+msgstr "Failure screenshot"
+
+msgid "关闭"
+msgstr "Close"
+
+msgid "打开目录"
+msgstr "Open folder"
+
+msgid "还没有生成过报告"
+msgstr "No reports yet"
+
+msgid "计划任务启动失败"
+msgstr "Scheduled starts that failed"
+
+msgid "配置备份与恢复"
+msgstr "Configuration backup and restore"
+
+msgid "恢复会替换当前设置与进度，完成后请重新启动。"
+msgstr ""
+"Restoring replaces your current settings and progress. Restart when it "
+"finishes."
+
+msgid "立即备份"
+msgstr "Back up now"
+
+msgid "恢复所选备份"
+msgstr "Restore selected backup"
+
+msgid "（无法校验）"
+msgstr " (unverified)"
+
+msgid "请先结束任务、启动或问题报告，并暂停执行器。"
+msgstr ""
+"Finish running tasks, startup, and any open report, then pause automation."
+
+msgid "请等待任务结束后重试。"
+msgstr "Wait for the task to finish and try again."
+
+msgid "配置与进度已备份。"
+msgstr "Settings and progress backed up."
+
+msgid "恢复配置"
+msgstr "Restore configuration"
+
+msgid "退出"
+msgstr "Quit"
+
+msgid "配置已恢复。关闭此窗口后重新启动客户端。"
+msgstr "Configuration restored. Close this window and restart the client."
+
+msgid "执行器尚未退出，配置恢复已取消。"
+msgstr "Automation did not stop. Configuration restore was canceled."
+
+msgid "当前配置来自 {previous}。请选择 {version} 的备份。恢复前会备份当前配置。"
+msgstr ""
+"The active configuration is from {previous}. Select a {version} backup. Your"
+" current data will be backed up before restoring."
+
+msgid "{date} · {count} 个文件"
+msgstr "{date} · {count} files"
+
+msgid "配置恢复失败：{error}"
+msgstr "Could not restore configuration: {error}"
+
+msgid ""
+"{time} · {task} · 退出码 {code}\n"
+"{reason}"
+msgstr ""
+"{time} · {task} · Exit code {code}\n"
+"{reason}"
+
+msgid "{name}加入一键日常"
+msgstr "Include {name} in daily routine"
+
+msgid "今日已完成 {done} 项，共勾选 {total} 项"
+msgstr "{done} of {total} selected tasks done today"
+
+msgid "{name} 运行中"
+msgstr "{name} is running"
+
+msgid "今日 {count} 项失败"
+msgstr "{count} failures today"
+
+msgid "{name}失败"
+msgstr "{name} failed"
+
+msgid "生成报告 · {name} · {reason}"
+msgstr "Create report · {name} · {reason}"
+
+msgid "标记「{name}」此条问题为已知晓"
+msgstr "Acknowledge this issue in {name}"
+
+msgid "，约 {minutes} 分钟后可执行"
+msgstr ", retry available in about {minutes} min"
+
+msgid " · 上次执行 {stamp}"
+msgstr " · Last run {stamp}"
+
+msgid "下一项 · {name}"
+msgstr "Next · {name}"
+
+msgid "{count} 个问题"
+msgstr "{count} issues"
+
+msgid "生成报告 · {detail}"
+msgstr "Create report · {detail}"
+
+msgid "已暂停 · {title}"
+msgstr "Paused · {title}"
+
+msgid "已留存 {count} 张故障截图{logs}。"
+msgstr "Captured {count} failure screenshots{logs}."
+
+msgid "{name}执行失败"
+msgstr "{name} failed"
+
+msgid "请打开 {path}"
+msgstr "Open {path}"
+
+msgid "{size} / {limit} 字 · 至少 5 字"
+msgstr "{size} / {limit} characters · 5 minimum"
+
+msgid "故障截图 ×{count}"
+msgstr "Failure screenshots ×{count}"
+
+msgid "运行事件 ×{count}"
+msgstr "Execution events ×{count}"

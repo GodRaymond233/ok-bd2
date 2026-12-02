@@ -14,6 +14,7 @@ ocr_bundle/onnxocr
 assets
 docs/guides
 docs/images/usage/collection-skill-group.png
+docs/images/usage/collection-battle-rewards.png
 docs/images/usage/collection-skill-setup.png
 docs/images/usage/trade-warehouse.png
 docs/images/usage/trade-skill-group.png
