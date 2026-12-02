@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from functools import partial
 from pathlib import Path
 
@@ -19,6 +20,8 @@ def check_on_start(options, about_tab):
 
 
 def launch_update(working, launcher, target, previous):
+    from win32api import GetTempPath
+
     if not launcher or not Path(launcher).is_file():
         raise ValueError("未找到安装版启动器，请通过安装目录中的启动器打开客户端。")
     expected = installed_base(working).parents[2] / "ok-bd2.exe"
@@ -27,20 +30,34 @@ def launch_update(working, launcher, target, previous):
     if not all(re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-.](?:alpha|beta|rc)(?:\.\d+)?)?", value)
                for value in (target, previous)):
         raise ValueError("请选择一个有效的版本标签。")
-    folder = Path(tempfile.mkdtemp(prefix="ok-bd2-update-"))
+    # PowerShell 5.1 validates the job against the Win32 temporary directory.
+    folder = Path(tempfile.mkdtemp(prefix="ok-bd2-update-", dir=GetTempPath()))
+    process = None
     try:
         helper = folder / "update.ps1"
         shutil.copyfile(Path(__file__).with_name("update.ps1"), helper)
         system32 = Path(os.environ["SystemRoot"]) / "System32"
         powershell = system32 / "WindowsPowerShell/v1.0/powershell.exe"
-        subprocess.Popen(
+        process = subprocess.Popen(
             [str(powershell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(helper),
              "-Launcher", str(launcher), "-Working", str(working), "-Target", target,
              "-Previous", previous, "-ClientPid", str(os.getpid())],
-            cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+            cwd=system32, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
         )
+        ready = folder / "ready"
+        deadline = time.monotonic() + 5
+        while not ready.is_file():
+            if process.poll() is not None:
+                raise OSError(f"更新助手启动失败（退出码 {process.returncode}），请重试。")
+            if time.monotonic() >= deadline:
+                raise OSError("更新助手未确认就绪，请重试。")
+            time.sleep(0.05)
     except Exception:
-        shutil.rmtree(folder)
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        if folder.exists():
+            shutil.rmtree(folder)
         raise
 
 

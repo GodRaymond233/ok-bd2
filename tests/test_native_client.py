@@ -30,6 +30,31 @@ class NativeWidgetsTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_update_handoff_uses_windows_temp_and_requires_helper_acknowledgement(self):
+        from win32api import GetTempPath
+
+        from src.compat.update_card_ui import launch_update
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        working = root / "data/apps/ok-bd2/working"
+        working.mkdir(parents=True)
+        launcher = root / "ok-bd2.exe"
+        launcher.touch()
+        process = Mock(returncode=1)
+        process.poll.return_value = 1
+        jobs = []
+
+        def start_helper(args, **kwargs):
+            job = Path(args[args.index("-File") + 1]).parent
+            jobs.append(job)
+            self.assertEqual(Path(GetTempPath()), job.parent)
+            return process
+
+        with patch("tempfile.tempdir", str(root)), patch("subprocess.Popen", start_helper):
+            with self.assertRaisesRegex(OSError, "更新助手启动失败"):
+                launch_update(working, launcher, "v2.2.8", "v2.2.7")
+            self.assertFalse(jobs[-1].exists())
+
     def test_startup_update_check_respects_saved_option_during_game_start(self):
         from ok.ui.qt.MainWindow import MainWindow
 

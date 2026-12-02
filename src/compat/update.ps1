@@ -12,9 +12,11 @@ if ($jobFolder.Name -notlike 'ok-bd2-update-*' -or
     throw 'Start version changes from the installed client.'
 }
 $response = Join-Path $PSScriptRoot 'response.json'
+$ready = Join-Path $PSScriptRoot 'ready'
 try {
-    $client = Get-Process -Id $ClientPid -ErrorAction SilentlyContinue
-    if ($client -and -not $client.WaitForExit(60000)) {
+    $client = Get-Process -Id $ClientPid -ErrorAction Stop
+    [IO.File]::WriteAllText($ready, '')
+    if (-not $client.WaitForExit(60000)) {
         throw 'The client did not exit. The update was cancelled.'
     }
     # PyAppify forwards requests to an existing launcher, including another installation.
@@ -49,9 +51,11 @@ try {
     Start-Process -FilePath $python -WorkingDirectory $Working `
         -ArgumentList @("`"$(Join-Path $Working 'main.py')`"") -WindowStyle Hidden
 } catch {
+    if (-not [IO.File]::Exists($ready)) { throw }
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'ok-bd2 update', 'OK', 'Error') | Out-Null
 } finally {
+    Remove-Item -LiteralPath $ready -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $response -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $PSScriptRoot -ErrorAction SilentlyContinue
