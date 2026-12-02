@@ -1,0 +1,439 @@
+diff --git a/src/ParaDesk.App/Core/Cli.cs b/src/ParaDesk.App/Core/Cli.cs
+index 3f464c3..bf140e3 100644
+--- a/src/ParaDesk.App/Core/Cli.cs
++++ b/src/ParaDesk.App/Core/Cli.cs
+@@ -17,6 +17,7 @@ namespace ParaDesk.Core
+         private static readonly string[] ClientVerbs =
+         {
+             "--status", "--start", "--detach", "--close", "--view-only", "--topmost",
++            "--compact-preview",
+             "--record", "--screenshot", "--notify", "--show", "--quit",
+         };
+ 
+@@ -259,6 +260,7 @@ namespace ParaDesk.Core
+                 case "status":
+                 case "detach":
+                 case "close":
++                case "compact-preview":
+                 case "show":
+                 case "quit":
+                     if (!Parse(rest, new[] { "--json" }, new string[0], opts, pos, out error)) return null;
+@@ -435,6 +437,7 @@ namespace ParaDesk.Core
+                 case "--close": return "--close [--json]";
+                 case "--view-only": return "--view-only on|off|toggle [--json]";
+                 case "--topmost": return "--topmost on|off|toggle [--json]";
++                case "--compact-preview": return "--compact-preview [--json]";
+                 case "--record": return "--record start|stop|pause|resume|toggle [--target desktop|monitor] [--json]";
+                 case "--screenshot": return L.T("--screenshot [<路径>] [--json]");
+                 case "--notify": return L.T("--notify [--title <标题>] [--body <正文>] [--level info|warn|error] [--sound] [--json]");
+@@ -461,6 +464,7 @@ namespace ParaDesk.Core
+             Item(sb, "--close", L.T("注销子会话（结束里面的所有程序），不弹确认框。"));
+             Item(sb, "--view-only on|off|toggle", L.T("仅查看：禁止用键鼠操作分身桌面。"));
+             Item(sb, "--topmost on|off|toggle", L.T("分身桌面窗口置顶。"));
++            Item(sb, "--compact-preview", L.T("将预览缩到最小并移到主屏左上角。"));
+             Item(sb, "--record start|stop|pause|resume|toggle [--target desktop|monitor]",
+                 L.T("录制。start 默认只录分身桌面窗口（画面没打开时返回 1）；要录显示器请加 --target monitor。"));
+             Item(sb, L.T("--screenshot [<路径>]"),
+diff --git a/src/ParaDesk.App/Core/Localization.Cli.cs b/src/ParaDesk.App/Core/Localization.Cli.cs
+index 7d71d7d..ff4a73c 100644
+--- a/src/ParaDesk.App/Core/Localization.Cli.cs
++++ b/src/ParaDesk.App/Core/Localization.Cli.cs
+@@ -43,6 +43,9 @@ namespace ParaDesk.Core
+             Add("多余的参数：{0}", "Unexpected argument: {0}");
+             Add("用法：", "Usage: ");
+             Add("--start [--profile <方案名>] [--wait] [--json]", "--start [--profile <name>] [--wait] [--json]");
++            Add("将预览缩到最小并移到主屏左上角。", "Shrink the preview and move it to the top left of the primary display.");
++            Add("预览已移至主屏左上角。", "The preview was moved to the top left of the primary display.");
++            Add("无法调整预览窗口。", "Could not resize the preview window.");
+             Add("--screenshot [<路径>] [--json]", "--screenshot [<path>] [--json]");
+             Add("--notify [--title <标题>] [--body <正文>] [--level info|warn|error] [--sound] [--json]",
+                 "--notify [--title <title>] [--body <text>] [--level info|warn|error] [--sound] [--json]");
+diff --git a/src/ParaDesk.App/Core/Localization.cs b/src/ParaDesk.App/Core/Localization.cs
+index 46f7418..7b2c1ca 100644
+--- a/src/ParaDesk.App/Core/Localization.cs
++++ b/src/ParaDesk.App/Core/Localization.cs
+@@ -270,6 +270,7 @@ namespace ParaDesk.Core
+                 Add("关闭桌面(&C)", "&Close desktop");
+                 Add("仅查看（不响应我的键鼠）(&V)", "&View only");
+                 Add("窗口置顶(&T)", "Always on &top");
++                Add("防止预览最小化", "Prevent preview minimization");
+                 Add("开始录制(&R)", "Start &recording");
+                 Add("停止录制(&R)", "Stop &recording");
+                 Add("识别屏幕(&I)", "&Identify screens");
+diff --git a/src/ParaDesk.App/Core/Settings.cs b/src/ParaDesk.App/Core/Settings.cs
+index f653ad5..d01c0e5 100644
+--- a/src/ParaDesk.App/Core/Settings.cs
++++ b/src/ParaDesk.App/Core/Settings.cs
+@@ -122,6 +122,7 @@ namespace ParaDesk.Core
+         [DataMember(Name = "schemaVersion")] public int SchemaVersion { get; set; }
+         [DataMember(Name = "language")] public string Language { get; set; }
+         [DataMember(Name = "minimizeToTray")] public bool MinimizeToTray { get; set; }
++        [DataMember(Name = "allowPreviewMinimize", EmitDefaultValue = false)] public bool AllowPreviewMinimize { get; set; }
+         [DataMember(Name = "runAtStartup")] public bool RunAtStartup { get; set; }
+         [DataMember(Name = "startMinimized")] public bool StartMinimized { get; set; }
+         [DataMember(Name = "confirmBeforeClose")] public bool ConfirmBeforeClose { get; set; }
+diff --git a/src/ParaDesk.App/Native/NativeMethods.cs b/src/ParaDesk.App/Native/NativeMethods.cs
+index bd2202d..8c12e0b 100644
+--- a/src/ParaDesk.App/Native/NativeMethods.cs
++++ b/src/ParaDesk.App/Native/NativeMethods.cs
+@@ -54,6 +54,9 @@ namespace ParaDesk.Native
+         [DllImport("user32.dll")]
+         public static extern int GetSystemMetrics(int nIndex);
+ 
++        [DllImport("user32.dll")]
++        public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
++
+         [DllImport("user32.dll", SetLastError = true)]
+         [return: MarshalAs(UnmanagedType.Bool)]
+         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+diff --git a/src/ParaDesk.App/Rdp/DesktopSurface.cs b/src/ParaDesk.App/Rdp/DesktopSurface.cs
+index 5759bb1..2de45f8 100644
+--- a/src/ParaDesk.App/Rdp/DesktopSurface.cs
++++ b/src/ParaDesk.App/Rdp/DesktopSurface.cs
+@@ -146,10 +146,16 @@ namespace ParaDesk.Rdp
+ 
+         public event EventHandler BoundsSaved;
+ 
+-        public DesktopSurface(DesktopProfile profile, MonitorInfo monitor)
++        private bool _preventMinimize;
++        private MinimizeGuard _minimizeGuard;
++        private bool _compactPreview;
++
++        public DesktopSurface(DesktopProfile profile, MonitorInfo monitor, bool preventMinimize)
+         {
+             _profile = profile;
+             _monitor = monitor;
++            _preventMinimize = preventMinimize;
++            MinimizeBox = !preventMinimize;
+             _viewOnlyRequested = profile.ViewOnly;
+             _alwaysOnTopRequested = profile.AlwaysOnTop;
+             _uiContext = new WindowsFormsSynchronizationContext();
+@@ -297,7 +303,8 @@ namespace ParaDesk.Rdp
+ 
+         private void SaveWindowGeometry()
+         {
+-            if (_profile.WindowMode == WindowMode.Fullscreen || WindowState != FormWindowState.Normal || _closedRaised)
++            if (_compactPreview || _profile.WindowMode == WindowMode.Fullscreen ||
++                WindowState != FormWindowState.Normal || _closedRaised)
+                 return;
+ 
+             Rectangle r = Bounds;
+@@ -320,6 +327,14 @@ namespace ParaDesk.Rdp
+ 
+         protected override void WndProc(ref Message m)
+         {
++            const int WM_SIZE = 0x0005;
++            const int SIZE_MINIMIZED = 1;
++            const int WM_SYSCOMMAND = 0x0112;
++            const int SC_MINIMIZE = 0xf020;
++            if (_preventMinimize && m.Msg == WM_SYSCOMMAND &&
++                (m.WParam.ToInt64() & 0xfff0) == SC_MINIMIZE)
++                return;
++
+             // 置顶的可靠做法：在 WM_WINDOWPOSCHANGING 里把 hwndInsertAfter 钳回 HWND_TOPMOST。
+             // 这是无竞态的，比起定时器反复 SetWindowPos 既省电又不会抢焦点。
+             if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING && _topMostWanted)
+@@ -333,6 +348,9 @@ namespace ParaDesk.Rdp
+             }
+             base.WndProc(ref m);
+ 
++            if (m.Msg == WM_SIZE && m.WParam.ToInt64() == SIZE_MINIMIZED)
++                RestoreProtectedPreview();
++
+             if (m.Msg == WM_DPICHANGED && !_closedRaised)
+             {
+                 Log.Info("画面窗口 DPI 变为 " + WindowDpi() + "，稍后重新下发分辨率与缩放");
+@@ -346,6 +364,52 @@ namespace ParaDesk.Rdp
+             OnGeometryChanged();
+         }
+ 
++        protected override void OnHandleCreated(EventArgs e)
++        {
++            base.OnHandleCreated(e);
++            SetMinimizeProtection(_preventMinimize);
++        }
++
++        protected override void OnHandleDestroyed(EventArgs e)
++        {
++            _minimizeGuard?.Dispose();
++            _minimizeGuard = null;
++            base.OnHandleDestroyed(e);
++        }
++
++        public void SetMinimizeProtection(bool enabled)
++        {
++            _preventMinimize = enabled;
++            // Explorer uses WS_MINIMIZEBOX to decide which windows Show Desktop minimizes.
++            if (MinimizeBox == enabled) MinimizeBox = !enabled;
++            if (!enabled)
++            {
++                _minimizeGuard?.Dispose();
++                _minimizeGuard = null;
++                return;
++            }
++            if (!IsHandleCreated || ClosingStarted) return;
++            if (_minimizeGuard == null)
++            {
++                _minimizeGuard = new MinimizeGuard(Handle);
++                if (!_minimizeGuard.Installed)
++                    Log.Warn("无法拦截系统最小化，将在预览最小化时尝试恢复。");
++            }
++            RestoreProtectedPreview();
++        }
++
++        private void RestoreProtectedPreview()
++        {
++            if (!_preventMinimize || !IsHandleCreated || ClosingStarted ||
++                !MinimizeGuard.IsIconic(Handle)) return;
++            BeginInvoke(new Action(() =>
++            {
++                if (_preventMinimize && !IsDisposed && IsHandleCreated && !ClosingStarted &&
++                    MinimizeGuard.IsIconic(Handle))
++                    MinimizeGuard.RestoreWithoutActivation(Handle);
++            }));
++        }
++
+         protected override void OnLocationChanged(EventArgs e)
+         {
+             base.OnLocationChanged(e);
+@@ -381,7 +445,7 @@ namespace ParaDesk.Rdp
+             if (_inSizeMove || _closedRaised) return;
+             if (WindowState == FormWindowState.Minimized) return;
+ 
+-            if (_profile.WindowMode == WindowMode.Fullscreen) SnapFullscreenBounds();
++            if (!_compactPreview && _profile.WindowMode == WindowMode.Fullscreen) SnapFullscreenBounds();
+             if (_viewOnly != null) _viewOnly.Reposition();
+             SyncResolutionToWindow();
+         }
+@@ -886,13 +950,37 @@ namespace ParaDesk.Rdp
+         /// <summary>把远端分辨率贴齐当前窗口（或自定义值）。</summary>
+         public void SyncResolutionToWindow()
+         {
+-            if (!_loggedIn || _ocx == null || ClosingStarted) return;
++            if (_compactPreview || !_loggedIn || _ocx == null || ClosingStarted) return;
+             if (!UsesCustomResolution && WindowState == FormWindowState.Minimized) return;
+ 
+             Size s = TargetDesktopSize();
+             ApplyResolution(s.Width, s.Height);
+         }
+ 
++        public bool TryCompactPreview()
++        {
++            if (!IsHandleCreated || ClosingStarted) return false;
++            var work = (Screen.PrimaryScreen ?? Screen.FromHandle(Handle)).WorkingArea;
++            const uint placement = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOZORDER;
++            const int SM_CXMINTRACK = 34, SM_CYMINTRACK = 35;
++
++            // Keep the negotiated remote resolution while the local preview is small.
++            _compactPreview = true;
++            if (MinimizeGuard.IsIconic(Handle)) MinimizeGuard.RestoreWithoutActivation(Handle);
++            if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
++            if (FormBorderStyle != FormBorderStyle.Sizable) FormBorderStyle = FormBorderStyle.Sizable;
++            if (!NativeMethods.SetWindowPos(Handle, IntPtr.Zero, work.Left, work.Top, 0, 0,
++                placement | NativeMethods.SWP_NOSIZE)) return false;
++
++            uint dpi = WindowDpi();
++            Size drawable = SizeFromClientSize(new Size(1, 1));
++            int width = Math.Max(Math.Max(MinimumSize.Width, drawable.Width),
++                NativeMethods.GetSystemMetricsForDpi(SM_CXMINTRACK, dpi));
++            int height = Math.Max(Math.Max(MinimumSize.Height, drawable.Height),
++                NativeMethods.GetSystemMetricsForDpi(SM_CYMINTRACK, dpi));
++            return NativeMethods.SetWindowPos(Handle, IntPtr.Zero, work.Left, work.Top, width, height, placement);
++        }
++
+         /// <summary>
+         /// 应用分辨率。主路径是 UpdateSessionDisplaySettings（不断线），
+         /// 失败则降级到 Reconnect(w,h)（原会话快速重连）。
+diff --git a/src/ParaDesk.App/Rdp/MinimizeGuard.cs b/src/ParaDesk.App/Rdp/MinimizeGuard.cs
+new file mode 100644
+index 0000000..1ddc127
+--- /dev/null
++++ b/src/ParaDesk.App/Rdp/MinimizeGuard.cs
+@@ -0,0 +1,73 @@
++using System;
++using System.Runtime.InteropServices;
++
++namespace ParaDesk.Rdp
++{
++    internal sealed class MinimizeGuard : IDisposable
++    {
++        private const int WH_CBT = 5;
++        private const int HCBT_MINMAX = 1;
++        private const int SW_SHOWMINIMIZED = 2;
++        private const int SW_SHOWNOACTIVATE = 4;
++        private const int SW_MINIMIZE = 6;
++        private const int SW_SHOWMINNOACTIVE = 7;
++        private const int SW_FORCEMINIMIZE = 11;
++
++        private readonly IntPtr _window;
++        private readonly HookProc _callback;
++        private IntPtr _hook;
++
++        public MinimizeGuard(IntPtr window)
++        {
++            _window = window;
++            _callback = OnWindowStateChanging;
++            _hook = SetWindowsHookEx(WH_CBT, _callback, IntPtr.Zero, GetCurrentThreadId());
++        }
++
++        public bool Installed { get { return _hook != IntPtr.Zero; } }
++
++        private IntPtr OnWindowStateChanging(int code, IntPtr wParam, IntPtr lParam)
++        {
++            if (code == HCBT_MINMAX && wParam == _window)
++            {
++                int show = (int)(lParam.ToInt64() & 0xffff);
++                if (show == SW_SHOWMINIMIZED || show == SW_MINIMIZE ||
++                    show == SW_SHOWMINNOACTIVE || show == SW_FORCEMINIMIZE)
++                    return new IntPtr(1);
++            }
++            return CallNextHookEx(_hook, code, wParam, lParam);
++        }
++
++        public static void RestoreWithoutActivation(IntPtr window)
++        {
++            ShowWindow(window, SW_SHOWNOACTIVATE);
++        }
++
++        public void Dispose()
++        {
++            if (_hook == IntPtr.Zero) return;
++            UnhookWindowsHookEx(_hook);
++            _hook = IntPtr.Zero;
++        }
++
++        private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
++
++        [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW")]
++        private static extern IntPtr SetWindowsHookEx(int id, HookProc callback, IntPtr module, uint threadId);
++
++        [DllImport("user32.dll")]
++        private static extern bool UnhookWindowsHookEx(IntPtr hook);
++
++        [DllImport("user32.dll")]
++        private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
++
++        [DllImport("kernel32.dll")]
++        private static extern uint GetCurrentThreadId();
++
++        [DllImport("user32.dll")]
++        private static extern bool ShowWindow(IntPtr window, int command);
++
++        [DllImport("user32.dll")]
++        internal static extern bool IsIconic(IntPtr window);
++    }
++}
+diff --git a/src/ParaDesk.App/Ui/AppContext.cs b/src/ParaDesk.App/Ui/AppContext.cs
+index a8f326b..2a185f5 100644
+--- a/src/ParaDesk.App/Ui/AppContext.cs
++++ b/src/ParaDesk.App/Ui/AppContext.cs
+@@ -562,6 +562,13 @@ namespace ParaDesk.Ui
+             _tray.CloseDesktopRequested += delegate { CloseDesktop(true); };
+             _tray.ViewOnlyToggled += delegate { SetViewOnly(!GetViewOnly()); };
+             _tray.TopMostToggled += delegate { SetAlwaysOnTop(!_settings.GetActiveProfile().AlwaysOnTop); };
++            _tray.PreviewMinimizeProtectionToggled += delegate
++            {
++                _settings.AllowPreviewMinimize = !_settings.AllowPreviewMinimize;
++                if (DesktopAttached) _surface.SetMinimizeProtection(!_settings.AllowPreviewMinimize);
++                ScheduleSave();
++                RefreshTray();
++            };
+             _tray.RecordToggled += delegate { ToggleRecording(); };
+             _tray.ScreenshotRequested += delegate { ScreenshotWithFeedback(); };
+             _tray.PauseToggled += delegate { TogglePauseWithFeedback(); };
+@@ -810,7 +817,7 @@ namespace ParaDesk.Ui
+             DesktopSurface s = null;
+             try
+             {
+-                s = new DesktopSurface(profile, monitor);
++                s = new DesktopSurface(profile, monitor, !_settings.AllowPreviewMinimize);
+                 s.StateChanged += OnSurfaceStateChanged;
+                 s.Closed2 += OnSurfaceClosed;
+                 s.BoundsSaved += OnSurfaceBoundsSaved;
+@@ -1695,7 +1702,8 @@ namespace ParaDesk.Ui
+             // 属于有副作用的调用，不该由每次状态刷新触发。
+             bool canStart = !attached && !IsHomeEditionCached() && EnvironmentLooksStartable();
+ 
+-            _tray.UpdateState(attached, exists, canStart, p.ViewOnly, p.AlwaysOnTop, IsRecording, IsRecordingPaused);
++            _tray.UpdateState(attached, exists, canStart, p.ViewOnly, p.AlwaysOnTop,
++                !_settings.AllowPreviewMinimize, IsRecording, IsRecordingPaused);
+             ScheduleStateWrite();
+ 
+             _lastSessionExists = exists;
+@@ -2179,6 +2187,12 @@ namespace ParaDesk.Ui
+                 case "view-only":
+                 case "viewonly": CmdSwitch(req, reply, true); return;
+                 case "topmost": CmdSwitch(req, reply, false); return;
++                case "compact-preview":
++                    if (DesktopAttached && _surface.State == Rdp.SurfaceState.Connected && _surface.TryCompactPreview())
++                        reply(ControlResponse.Success(L.T("预览已移至主屏左上角。"), null));
++                    else
++                        reply(ControlResponse.Fail(ExitCodes.Failed, L.T("无法调整预览窗口。")));
++                    return;
+                 case "record": CmdRecord(req, reply); return;
+                 case "screenshot": CmdScreenshot(req, reply); return;
+                 case "notify": CmdNotify(req, reply); return;
+diff --git a/src/ParaDesk.App/Ui/TrayService.cs b/src/ParaDesk.App/Ui/TrayService.cs
+index e854dea..e6c1e88 100644
+--- a/src/ParaDesk.App/Ui/TrayService.cs
++++ b/src/ParaDesk.App/Ui/TrayService.cs
+@@ -32,6 +32,7 @@ namespace ParaDesk.Ui
+         private readonly ToolStripMenuItem _miClose;
+         private readonly ToolStripMenuItem _miViewOnly;
+         private readonly ToolStripMenuItem _miTopMost;
++        private readonly ToolStripMenuItem _miPreventPreviewMinimize;
+         private readonly ToolStripMenuItem _miRecord;
+         private readonly ToolStripMenuItem _miPause;
+         private readonly ToolStripMenuItem _miScreenshot;
+@@ -56,6 +57,7 @@ namespace ParaDesk.Ui
+         public event EventHandler CloseDesktopRequested;
+         public event EventHandler ViewOnlyToggled;
+         public event EventHandler TopMostToggled;
++        public event EventHandler PreviewMinimizeProtectionToggled;
+         public event EventHandler RecordToggled;
+         public event EventHandler IdentifyRequested;
+         public event EventHandler ExitRequested;
+@@ -93,6 +95,8 @@ namespace ParaDesk.Ui
+             _miTopMost = new ToolStripMenuItem();
+             _miTopMost.CheckOnClick = true;
+             _miTopMost.Click += delegate { Raise(TopMostToggled); };
++            _miPreventPreviewMinimize = new ToolStripMenuItem { CheckOnClick = true };
++            _miPreventPreviewMinimize.Click += delegate { Raise(PreviewMinimizeProtectionToggled); };
+ 
+             _miRecord = new ToolStripMenuItem();
+             _miRecord.Click += delegate { Raise(RecordToggled); };
+@@ -117,7 +121,7 @@ namespace ParaDesk.Ui
+                 new ToolStripSeparator(),
+                 _miStart, _miDetach, _miClose,
+                 new ToolStripSeparator(),
+-                _miViewOnly, _miTopMost,
++                _miViewOnly, _miTopMost, _miPreventPreviewMinimize,
+                 new ToolStripSeparator(),
+                 _miRecord, _miPause, _miScreenshot, _miIdentify,
+                 new ToolStripSeparator(),
+@@ -162,6 +166,7 @@ namespace ParaDesk.Ui
+                 _miClose.Text = L.T("关闭桌面(&C)");
+                 _miViewOnly.Text = L.T("仅查看（不响应我的键鼠）(&V)");
+                 _miTopMost.Text = L.T("窗口置顶(&T)");
++                _miPreventPreviewMinimize.Text = L.T("防止预览最小化");
+                 _miScreenshot.Text = L.T("截图(&P)");
+                 _miIdentify.Text = L.T("识别屏幕(&I)");
+                 _miExit.Text = L.T("退出(&X)");
+@@ -172,7 +177,8 @@ namespace ParaDesk.Ui
+         }
+ 
+         public void UpdateState(bool desktopAttached, bool sessionExists, bool canStart,
+-                                bool viewOnly, bool topMost, bool recording = false, bool paused = false)
++                                bool viewOnly, bool topMost, bool preventPreviewMinimize,
++                                bool recording = false, bool paused = false)
+         {
+             if (_disposed) return;
+ 
+@@ -189,6 +195,7 @@ namespace ParaDesk.Ui
+             _miViewOnly.Checked = viewOnly;
+             _miTopMost.Enabled = desktopAttached;
+             _miTopMost.Checked = topMost;
++            _miPreventPreviewMinimize.Checked = preventPreviewMinimize;
+             _miPause.Enabled = recording;
+             _miScreenshot.Enabled = desktopAttached || HasAnyScreen();
+ 

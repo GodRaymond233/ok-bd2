@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 # Startup-folder shortcuts invoke this file directly.
@@ -293,8 +294,13 @@ def main():
     _enable_dpi_awareness()
     project = str(Path(sys.argv[sys.argv.index("--project") + 1]).resolve())
     os.chdir(project)
-    if not win_api.in_child_session()[0] or win_api.is_elevated():
+    log = AgentLog(project)
+    is_child, reason = win_api.in_child_session()
+    elevated = win_api.is_elevated()
+    if not is_child or elevated:
+        log("refusing BD2 agent launch:", reason, f"elevated={elevated}")
         return 1
+    log("BD2 agent entry:", f"session={win_api.current_session_id()}")
     from src.compat.windows_graphics import enable_windows_10_wgc
 
     enable_windows_10_wgc()
@@ -309,13 +315,16 @@ def main():
     agent = None
     try:
         protocol.write_json = private_json
-        agent = BD2Agent(project, AgentLog(project))
+        agent = BD2Agent(project, log)
         # The framework starts these in its own agent entry point; this agent replaces
         # it, so start them here too. Error boxes of packaged system apps otherwise
         # appear over the game and take the foreground away from it.
         threading.Thread(target=agent.close_startup_apps, daemon=True).start()
         threading.Thread(target=agent.dismiss_system_app_errors, daemon=True).start()
         agent.serve()
+    except Exception:
+        log("BD2 agent exited during startup or service:", traceback.format_exc())
+        raise
     finally:
         if agent:
             agent.restore_window_level()

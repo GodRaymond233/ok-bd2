@@ -1,10 +1,12 @@
 """Electron-facing setup and lifecycle of the experimental child session."""
 
 import atexit
+import logging
 import os
 import subprocess
 import sys
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
@@ -14,7 +16,12 @@ from ok.util.config import Config
 from src.child_session.agent import private_json
 from src.child_session.compat import BD2AgentClient
 from src.child_session.paradesk import ParaDeskViewer
+from src.child_session.scheduled_agent import launch_agent_in_session
 
+logger = logging.getLogger(__name__)
+
+AGENT_STARTUP_GRACE = 3
+AGENT_READY_TIMEOUT = 25
 SESSION_OCCUPIED = "分身桌面已被占用，请先在 ParaDesk 关闭分身桌面"
 
 
@@ -85,31 +92,63 @@ class ChildSessionController:
         opened = False
         ready = False
         try:
-            if self.viewer is None or self.viewer.poll() is not None:
-                if cancel.is_set():
-                    return False
-                self.connect(view_only=False, select_capture=False)
-                opened = True
-            status(
-                "正在连接 ParaDesk，分身就绪后会自动启动游戏",
-                max(1, int(deadline - monotonic())),
-            )
-            while not cancel.is_set():
-                exit_code = self.viewer.poll()
-                if exit_code:
-                    raise RuntimeError(f"ParaDesk 分身启动失败（退出码 {exit_code}）")
-                if exit_code is not None:
-                    raise RuntimeError("子会话查看器已关闭，本次游戏启动已取消")
-                if self.viewer.connected and self.client.try_call("ping") is not None:
+            with ExitStack() as agent_launch:
+                if self.viewer is None or self.viewer.poll() is not None:
                     if cancel.is_set():
                         return False
-                    self.manager.set_capture("ChildSession")
-                    ready = True
-                    return True
-                if monotonic() >= deadline:
-                    raise RuntimeError("等待子会话连接超时，请检查 Windows 登录")
-                cancel.wait(.25)
-            return False
+                    self.connect(view_only=False, select_capture=False)
+                    opened = True
+                status(
+                    "正在连接 ParaDesk，分身就绪后会自动启动游戏",
+                    max(1, int(deadline - monotonic())),
+                )
+                login_at = None
+                fallback_attempted = False
+                while not cancel.is_set():
+                    viewer = self.viewer
+                    exit_code = viewer.poll() if viewer is not None else 0
+                    if exit_code:
+                        raise RuntimeError(f"ParaDesk 分身启动失败（退出码 {exit_code}）")
+                    if exit_code is not None:
+                        raise RuntimeError("子会话查看器已关闭，本次游戏启动已取消")
+                    if viewer.connected:
+                        if login_at is None:
+                            if cancel.is_set():
+                                return False
+                            session = win_api.child_session_id()
+                            if session is None:
+                                raise RuntimeError("ParaDesk 登录后未找到 Windows 子会话")
+                            login_at = monotonic()
+                            viewer.compact_preview()
+                            logger.info("ParaDesk 已登录分身会话 %s，等待 BD2 代理", session)
+                            status("ParaDesk 已登录，正在等待 BD2 代理", AGENT_READY_TIMEOUT)
+                            if cancel.is_set():
+                                return False
+                        if self.client.try_call("ping") is not None:
+                            if cancel.is_set():
+                                return False
+                            self.manager.set_capture("ChildSession")
+                            ready = True
+                            return True
+                        elapsed = monotonic() - login_at
+                        if elapsed >= AGENT_READY_TIMEOUT:
+                            raise RuntimeError("ParaDesk 已登录，但 BD2 代理未就绪，请查看日志")
+                        if elapsed >= AGENT_STARTUP_GRACE and not fallback_attempted:
+                            if cancel.is_set():
+                                return False
+                            fallback_attempted = True
+                            try:
+                                agent_launch.enter_context(
+                                    launch_agent_in_session(
+                                        self.project, self.viewer_python(), session,
+                                    )
+                                )
+                            except RuntimeError as error:
+                                logger.warning("BD2 代理补启动失败：%s", error)
+                    elif monotonic() >= deadline:
+                        raise RuntimeError("等待 ParaDesk 登录超时，请检查 Windows 登录")
+                    cancel.wait(.25)
+                return False
         finally:
             if opened and not ready:
                 self.disconnect()

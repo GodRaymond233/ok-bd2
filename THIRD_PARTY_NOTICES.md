@@ -7,7 +7,7 @@ and does not replace the license texts supplied with the specific versions used.
 
 | Project | Use in this project | License / notice | Source |
 |---|---|---|---|
-| ParaDesk 1.2.0 | Optional Windows child-session viewer, shipped as the official portable release | MIT. ParaDesk and WPF UI 3.0.5 notices are included in `paradesk_bundle`. | https://github.com/sinpoce/ParaDesk/releases/tag/v1.2.0 |
+| ParaDesk 1.2.0 | Optional Windows child-session viewer, built from pinned source with a preview patch | MIT. ParaDesk and WPF UI 3.0.5 notices are included in `paradesk_bundle`. | https://github.com/sinpoce/ParaDesk/releases/tag/v1.2.0 |
 | ok-script 3.0.15b1 | Task framework, capture, input, OCR integration, update helpers | ok-script License: Apache License 2.0 as modified by Commons Clause and additional terms. The package's complete notice is preserved in `LICENSES/ok-script-3.0.15b1.txt`. | https://github.com/ok-oldking/ok-script |
 | ok-script Web runtime (copy) | `src/desktop/okweb` is a copy of the Web runtime of ok-script 2.0.6, which later versions removed; it serves the desktop client | `LICENSES/ok-script-2.0.6.txt` | https://github.com/ok-oldking/ok-script |
 | adbutils | ADB support through ok-script/device workflows | MIT | https://github.com/openatx/adbutils |

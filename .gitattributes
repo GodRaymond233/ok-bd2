@@ -4,3 +4,4 @@
 *.yml text eol=lf
 *.json text eol=lf
 deploy.txt text eol=lf
+desktop/scripts/paradesk-preview.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof

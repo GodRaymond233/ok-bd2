@@ -1,5 +1,6 @@
 """Start the installed ParaDesk viewer through its documented CLI."""
 
+import logging
 import os
 import shutil
 import subprocess
@@ -8,6 +9,8 @@ from threading import Lock
 from time import monotonic, sleep
 
 from ok.child_session import win_api
+
+logger = logging.getLogger(__name__)
 
 
 class ParaDeskViewer:
@@ -72,6 +75,15 @@ class ParaDeskViewer:
                     return None
             self.exit_code = result
             return result
+
+    def compact_preview(self):
+        try:
+            result = self.run("--compact-preview")
+        except (OSError, RuntimeError) as error:
+            logger.warning("无法缩小 ParaDesk 预览：%s", error)
+        else:
+            if result != 0:
+                logger.warning("无法缩小 ParaDesk 预览（退出码 %s）", result)
 
     def stop_waiting(self):
         if self.start.poll() is None:

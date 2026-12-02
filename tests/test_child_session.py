@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import numpy as np
 from ok.child_session import protocol
@@ -481,9 +481,54 @@ class ChildSessionTest(unittest.TestCase):
         controller.connect = Mock(side_effect=lambda **_: setattr(controller, "viewer", viewer))
         controller.disconnect = Mock()
         cancel = threading.Event()
-        with patch("src.child_session.controller.win_api.is_enabled", return_value=True):
+        with (
+            patch("src.child_session.controller.win_api.is_enabled", return_value=True),
+            patch("src.child_session.controller.win_api.child_session_id", return_value=7),
+        ):
             self.assertTrue(controller.prepare_start(cancel, Mock()))
         controller.connect.assert_called_once_with(view_only=False, select_capture=False)
+        viewer.compact_preview.assert_called_once_with()
+        controller.manager.set_capture.assert_called_once_with("ChildSession")
+        controller.disconnect.assert_not_called()
+
+    def test_logged_in_preview_compacts_before_scheduler_fallback_and_agent_handshake(self):
+        controller = ChildSessionController.__new__(ChildSessionController)
+        controller.project = "project"
+        controller.manager = Mock()
+        controller.viewer = None
+        controller.client = Mock()
+        viewer = Mock()
+        viewer.poll.return_value = None
+        controller.connect = Mock(side_effect=lambda **_: setattr(controller, "viewer", viewer))
+        controller.disconnect = Mock()
+        time_now = [0.0]
+        events = []
+        viewer.compact_preview.side_effect = lambda: events.append("compact")
+        cancel = threading.Event()
+
+        def advance(seconds):
+            time_now[0] += seconds
+
+        def ping(_):
+            events.append("ping")
+            return {"ok": True} if "start" in events else None
+
+        controller.client.try_call.side_effect = ping
+        launcher = MagicMock()
+        launcher.return_value.__enter__.side_effect = lambda *_: events.append("start")
+        with (
+            patch.object(cancel, "wait", side_effect=advance),
+            patch.object(controller, "viewer_python", return_value="pythonw.exe"),
+            patch("src.child_session.controller.monotonic", side_effect=lambda: time_now[0]),
+            patch("src.child_session.controller.win_api.is_enabled", return_value=True),
+            patch("src.child_session.controller.win_api.child_session_id", return_value=7),
+            patch("src.child_session.controller.launch_agent_in_session", launcher),
+        ):
+            self.assertTrue(controller.prepare_start(cancel, Mock()))
+        self.assertEqual("compact", events[0])
+        self.assertLess(events.index("ping"), events.index("start"))
+        launcher.assert_called_once_with("project", "pythonw.exe", 7)
+        launcher.return_value.__exit__.assert_called_once()
         controller.manager.set_capture.assert_called_once_with("ChildSession")
         controller.disconnect.assert_not_called()
 
@@ -505,6 +550,16 @@ class ChildSessionTest(unittest.TestCase):
             cli.assert_any_call("--view-only", "off")
             cli.assert_called_with("--topmost", "off")
 
+    def test_optional_preview_compaction_preserves_connection_on_old_or_unresponsive_paradesk(self):
+        viewer = object.__new__(ParaDeskViewer)
+        viewer.connected = True
+        for result in (2, RuntimeError("timeout")):
+            with self.subTest(result=result), self.assertLogs("src.child_session.paradesk"):
+                viewer.run = Mock(side_effect=[result])
+                viewer.compact_preview()
+                viewer.run.assert_called_once_with("--compact-preview")
+                self.assertTrue(viewer.connected)
+
     def test_auto_open_cancellation_closes_only_the_new_viewer(self):
         controller = ChildSessionController.__new__(ChildSessionController)
         controller.manager = Mock()
@@ -516,7 +571,10 @@ class ChildSessionTest(unittest.TestCase):
         viewer.poll.return_value = None
         controller.connect = Mock(side_effect=lambda **_: setattr(controller, "viewer", viewer))
         controller.disconnect = Mock()
-        with patch("src.child_session.controller.win_api.is_enabled", return_value=True):
+        with (
+            patch("src.child_session.controller.win_api.is_enabled", return_value=True),
+            patch("src.child_session.controller.win_api.child_session_id", return_value=7),
+        ):
             self.assertFalse(controller.prepare_start(cancel, Mock()))
         controller.manager.set_capture.assert_not_called()
         controller.disconnect.assert_called_once()

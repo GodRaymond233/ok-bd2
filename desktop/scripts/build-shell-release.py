@@ -24,6 +24,9 @@ from src.desktop.backups import file_hash, regular_tree  # noqa: E402
 from src.desktop.bootstrap import REQUIRED_SHELL_VERSION, check_shell  # noqa: E402
 from src.desktop.shell_install import install_shell  # noqa: E402
 
+PARADESK_SOURCE = "https://github.com/sinpoce/ParaDesk.git"
+PARADESK_COMMIT = "ad8c77a8151f42ab2341d33ec869daf1b91088c5"
+PARADESK_PREVIEW_PATCH = Path(__file__).with_name("paradesk-preview.patch")
 PARADESK_URL = (
     "https://github.com/sinpoce/ParaDesk/releases/download/v1.2.0/ParaDesk-1.2.0.zip"
 )
@@ -34,8 +37,23 @@ PARADESK_FILES = (
 )
 
 
+def build_paradesk_preview(source, package):
+    source.mkdir()
+    for command in (
+        ["git", "init", "--quiet"],
+        ["git", "fetch", "--quiet", "--depth", "1", PARADESK_SOURCE, PARADESK_COMMIT],
+        ["git", "checkout", "--quiet", "--detach", PARADESK_COMMIT],
+        ["git", "apply", str(PARADESK_PREVIEW_PATCH)],
+        ["dotnet", "build", "src/ParaDesk.App/ParaDesk.App.csproj", "-c", "Release", "--nologo"],
+    ):
+        subprocess.run(command, cwd=source, check=True)
+    built = source / "src/ParaDesk.App/bin/Release/net48"
+    for name in ("ParaDesk.exe", "ParaDesk.exe.config", "Wpf.Ui.dll"):
+        shutil.copyfile(built / name, package / name)
+
+
 def bundle_paradesk(root):
-    """Stage the pinned upstream portable release for both local and installer builds."""
+    """Stage the pinned ParaDesk release assets and the preview-enabled build."""
     root = root.resolve()
     with urllib.request.urlopen(PARADESK_URL, timeout=60) as response:
         data = response.read(8 * 1024 * 1024 + 1)
@@ -50,6 +68,7 @@ def bundle_paradesk(root):
             for name in PARADESK_FILES:
                 (package / name).write_bytes(archive.read(name))
         shutil.copyfile(ROOT / "LICENSES/wpf-ui-3.0.5.txt", package / "WPF-UI-LICENSE.txt")
+        build_paradesk_preview(Path(staging) / "paradesk-source", package)
         previous = Path(staging) / "previous"
         if target.exists():
             target.rename(previous)
