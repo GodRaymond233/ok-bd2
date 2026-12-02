@@ -465,6 +465,7 @@ class EquipmentFlowTest(unittest.TestCase):
             ):
                 task = self.task()
                 detail = equipment_screen(detail_labels)
+                task._read_equipment = Mock(return_value=detail)
                 task._apply_refinement_filter = Mock(return_value=True)
                 observations = iter((grid, detail, first, good))
                 task._wait_equipment = Mock(
@@ -499,6 +500,66 @@ class EquipmentFlowTest(unittest.TestCase):
                 self.assertEqual(int(accepted), actions.count("精炼一次"))
                 self.assertEqual(int(accepted), task._record_step.call_count)
                 self.assertEqual(int(accepted), task._confirm_refinement.call_count)
+
+    def test_gear_detail_retry_rechecks_original_cell_and_preserves_submission_count(self):
+        labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
+        grid = equipment_screen((*labels, ("21", .489, .438)))
+        grid.frame[460:490, 920:950] = (80, 160, 220)
+        grid.frame[440:460, 875:910] = 60
+        point = grid.scored_gear()[0][1]
+        other = equipment_screen((*labels, ("22", .489, .438)))
+        other.frame = grid.frame.copy()
+        moved = equipment_screen((*labels, ("21", .489, .438)))
+        moved.frame = np.roll(grid.frame, 126, axis=1)
+        detail = equipment_screen(EXCLUSIVE_DETAIL_LABELS)
+        forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("30", .807, .839),
+                                  ("精炼80", .84, .93)))
+        for scenario, recheck, second_detail, retry_count, success in (
+            ("same cell", [grid, grid], detail, 1, True),
+            ("late detail", [grid, detail], None, 0, True),
+            ("different score", [grid, other], None, 0, False),
+            ("moved cell", [grid, moved], None, 0, False),
+            ("still closed", [grid, grid], None, 1, False),
+            ("window changed", [grid, grid], None, 1, False),
+        ):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                task._apply_refinement_filter = Mock(return_value=True)
+                task._read_equipment = Mock(side_effect=recheck)
+                task._wait_equipment = Mock(side_effect=[grid, forge])
+                task._wait_gear_detail = Mock(side_effect=[None, second_detail])
+                task._record_step = Mock()
+                task._confirm_refinement = Mock(return_value=True)
+                if scenario == "window changed":
+                    task.operate_click.side_effect = [None, InputTargetChanged()]
+                with patch(
+                    "src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value="day",
+                ):
+                    self.assertIs(task._refine_once(grid, "day"), success)
+                calls = task.operate_click.call_args_list
+                retries = [c for c in calls if c.kwargs["name"] == "重新查看原格装备"]
+                self.assertEqual(retry_count, len(retries))
+                self.assertEqual(point, calls[0].args)
+                for click in [calls[0], *retries]:
+                    self.assertEqual(point, click.args)
+                    self.assertTrue(click.kwargs["require_fresh_target"])
+                self.assertEqual(int(success), sum(c.kwargs["name"] == "精炼一次" for c in calls))
+                self.assertEqual(int(success), task._record_step.call_count)
+                self.assertEqual(int(success), task._confirm_refinement.call_count)
+
+    def test_first_cell_retry_requires_two_occupied_matching_frames(self):
+        labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
+        grid = equipment_screen(labels)
+        point = grid.first_equipment_cell
+        x, y = round(point[0] * 1920), round(point[1] * 1080)
+        grid.frame[y-16:y, x-16:x] = 35
+        original = grid.gear_retry_images(point)
+        for last in (grid, equipment_screen(labels, fill=30)):
+            task = self.task()
+            task._read_equipment = Mock(side_effect=[grid, last])
+            confirmed = task._check_gear_retry(grid.inventory, point, None, original)
+            self.assertIs(confirmed, grid if last is grid else None)
+            task.operate_click.assert_not_called()
 
     def test_refinement_filter_confirms_requested_toggles_and_closes_on_failure(self):
         grid = equipment_screen((("装备766/814", .20, .05), ("一键分解", .89, .93)))
