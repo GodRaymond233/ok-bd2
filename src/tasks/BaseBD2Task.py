@@ -28,15 +28,19 @@ from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.task_notifications import log_task_completion
 from src.utils.activity_screen import ActivityScreen
+from src.utils.calibration import HD_720
 from src.utils.home_confirmation import (
     HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT,
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
+    HOME_LEFT_COLUMN_OCR_RELATIVE_ROI,
     HOME_LEFT_COLUMN_REQUIRED_HITS,
     RETURN_HOME_ANNOUNCEMENT_KEYWORD_GROUPS,
     RETURN_HOME_ANNOUNCEMENT_MAX_CLICKS,
     RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
     SCENE_HOME_BUTTON_STABILITY_RATIO,
     home_gacha_ocr_matches,
+    home_left_column_hits,
+    home_left_column_p95_brightness,
     home_temporary_announcement_detected,
     modal_backdrop_point,
     modal_cancel_point,
@@ -750,14 +754,22 @@ class BaseBD2Task(BaseTask):
 
     def _late_home_announcement(self, frame, signals):
         _, hits, brightness, gacha = signals
+        threshold = self._home_p95_threshold()
+        if (0 < hits < HOME_LEFT_COLUMN_REQUIRED_HITS and frame.shape[0] <= HD_720.height
+                and brightness < threshold and home_gacha_ocr_matches(gacha)):
+            left = self._quick_vision().ocr_text(
+                frame, "返回主页收尾 左列复读", relative_roi=HOME_LEFT_COLUMN_OCR_RELATIVE_ROI,
+                ocr_scale=2.0,
+            )
+            hits = home_left_column_hits(left)
         if not home_temporary_announcement_detected(
             left_hits=hits, required_left_hits=HOME_LEFT_COLUMN_REQUIRED_HITS,
-            brightness=brightness, brightness_threshold=self._home_p95_threshold(),
+            brightness=brightness, brightness_threshold=threshold,
             gacha_ocr_text=gacha,
         ):
             return None
         bbox = modal_panel_bbox(frame)
-        if bbox is None:
+        if bbox is None or home_left_column_p95_brightness(frame, bbox) >= threshold:
             return None
         _, update_notice, advertisement = read_home_announcement(frame, self._quick_vision(), gacha)
         if not (update_notice or advertisement):
