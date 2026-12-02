@@ -611,6 +611,23 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
     return float(np.percentile(gray, 95)) if gray.size else 0.0
 
 
+def read_home_announcement(frame, vision, gacha):
+    notice = normalize_ocr_text(vision.ocr_text(
+        frame, "返回主页公告", relative_roi=RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
+    ))
+    update_notice = "更新" in notice and "抢先看" in notice
+    ad_labels = ("7天内不再显示", "前往查看")
+    advertisement = all(label in notice for label in ad_labels)
+    if not update_notice and not advertisement and (
+        "7天" in notice or home_gacha_ocr_matches(gacha)
+    ):
+        right_text = normalize_ocr_text(vision.ocr_text(
+            frame, "主页广告右侧", relative_roi=RETURN_HOME_AD_RIGHT_OCR_REGION, target_height=0,
+        ))
+        advertisement = all(label in right_text for label in ad_labels)
+    return notice, update_notice, advertisement
+
+
 def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str, report):
     """Read all home anchors from one supplied frame. Input is owned by the caller."""
     left_text = vision.ocr_text(

@@ -31,6 +31,7 @@ from src.utils.home_confirmation import (
     scene_home_button_point,
 )
 from src.utils.vision_models import MatchResult
+from tests.helpers import FakeClock
 from tests.helpers.modal_glyph import draw_close_glyph
 
 
@@ -422,6 +423,74 @@ class HomeModalTest(unittest.TestCase):
                 result = task.dismiss_home_announcement(frame, (False, 0, 22.0, gacha), "测试")
                 self.assertEqual(recognized, result)
                 self.assertEqual(clicks, task.clicks)
+
+    def test_return_deadline_reconciles_one_verified_announcement_close(self):
+        panel = _popup_frame(with_glyph=False)
+        panel[:, :round(WIDTH * .03)] = 30
+        changed = panel.copy()
+        changed[350:600, 600:1000] = 160
+        moved = np.roll(panel, 60, axis=1)
+        moved[:, :round(WIDTH * .03)] = 30
+        unsafe = panel.copy()
+        unsafe[:, :round(WIDTH * .03)] = 200
+        home = _dimmed_frame(250)
+        loading = _dimmed_frame(0)
+        for name, frames, timeout, delivered, result, attempts in (
+            ("late notice", [panel, panel, loading, home], 0, True, True, 1),
+            ("unchanged after close", [panel] * 4, 0, True, False, 1),
+            ("already dispatched", [panel, panel, home], .25, True, True, 1),
+            ("clears on its own", [panel, home], 0, True, True, 0),
+            ("changed artwork", [panel, changed], 0, True, False, 0),
+            ("moved panel", [panel, moved], 0, True, False, 0),
+            ("lost backdrop", [panel, unsafe], 0, True, False, 0),
+            ("no panel", [_dimmed_frame()], 0, True, False, 0),
+            ("loading", [loading], 0, True, False, 0),
+            ("interval rejected", [panel, panel], 0, False, False, 1),
+            ("stale input", [panel, panel], 0, InputTargetChanged("stale"), False, 1),
+        ):
+            with self.subTest(name=name):
+                task = home_task()
+                task.capture_frame = Mock(side_effect=frames)
+                task.config["返回主页动作确认秒数"] = timeout
+                task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: "更新抢先看")
+                def signals(frame, _):
+                    if frame is home:
+                        return True, 3, 250., "抽抽乐"
+                    if frame is loading:
+                        return False, 0, 0., ""
+                    return False, 2, 72., "抽抽乐"
+                task._read_home_confirmation_signals = signals
+                task.operate_click = Mock(return_value=delivered)
+                if isinstance(delivered, Exception):
+                    task.operate_click.side_effect = delivered
+                clock = FakeClock()
+                clock.sleep(10)
+                task.sleep = clock.sleep
+                with patch("src.tasks.BaseBD2Task.monotonic", clock):
+                    self.assertEqual(result, task._confirm_home_after_return_action())
+                self.assertEqual(len(frames), task.capture_frame.call_count)
+                self.assertEqual(attempts, task.operate_click.call_count)
+                if attempts:
+                    task.operate_click.assert_called_once_with(
+                        .01, .5, name="主页弹窗关闭", after_sleep=.6, require_fresh_target=True,
+                    )
+
+    def test_late_advertisement_uses_only_the_verified_backdrop(self):
+        panel = _popup_frame(with_glyph=True)
+        for text, margin, expected in (
+            ("7天内不再显示 前往查看", 30, [(.01, .5)]),
+            ("7天内不再显示 前往查看", 200, []),
+            ("其他内容", 30, []),
+        ):
+            with self.subTest(text=text, margin=margin):
+                panel[:, :round(WIDTH * .03)] = margin
+                task = home_task()
+                task.config["返回主页动作确认秒数"] = 0
+                task.capture_frame = Mock(return_value=panel)
+                task._read_home_confirmation_signals = lambda *_: (False, 2, 72., "抽抽乐")
+                task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: text)
+                self.assertFalse(task._confirm_home_after_return_action())
+                self.assertEqual(expected, task.clicks)
 
     def test_unknown_home_panel_limits_clicks_on_verified_backdrop(self):
         for kind in (BaseBD2Task, AutoLoginTask):
