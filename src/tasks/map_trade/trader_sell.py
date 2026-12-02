@@ -269,7 +269,7 @@ class SellFlowMixin:
         catalog = self._sale_title_catalog(entries[0])
         config = self.task.config
         reserves = parse_sale_reserves(str(config.get("商品保留量", "")), catalog)
-        whitelist = self._sale_whitelist(catalog) if config.get("使用出售白名单", True) else None
+        whitelist = self._sale_whitelist(catalog) if config.get("使用出售白名单", False) else None
         use_blacklist = bool(config.get("使用出售黑名单", False))
         blacklist_names = split_items(config.get("出售黑名单", "")) if use_blacklist else ()
         blacklist = {sale_item_identity(name, catalog) for name in blacklist_names}

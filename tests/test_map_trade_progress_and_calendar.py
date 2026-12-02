@@ -792,7 +792,7 @@ class CalendarTest(unittest.TestCase):
         trader.task = SimpleNamespace(
             config={
                 "商品保留量": "杏仁=5000\n豆子=-1\n白糖=0",
-                "使用出售白名单": False,
+                "出售白名单": "小麦",
                 "使用出售黑名单": True,
                 "出售黑名单": "小麦",
             },

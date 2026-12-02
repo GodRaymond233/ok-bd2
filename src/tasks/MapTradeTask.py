@@ -273,7 +273,7 @@ class MapTradeTask(MapAutomationTaskBase):
                 "使用在线价表": True,
                 "自定义最高价表": _empty_manual_calendar(),
                 "出售保险": False,
-                "使用出售白名单": True,
+                "使用出售白名单": False,
                 "出售白名单": "，".join(DEFAULT_SALE_WHITELIST),
                 "使用出售黑名单": False,
                 "出售黑名单": "",
