@@ -19,6 +19,7 @@ from ok.util.logger import Logger
 from ok.util.process import prevent_sleeping
 
 from src.tasks.login_gate import defer_until_login
+from src.ui.task_icons import FAILURE_PROMPT_OPTION
 from src.utils.topmost_alert import show_task_failure_alert
 
 logger = Logger.get_logger(__name__)
@@ -139,7 +140,7 @@ def _execute(self):
                 communicate.screenshot.emit(
                     frame, f"error/error_{type(task).__name__}_{type(error).__name__}", True, None
                 )
-            if not is_trigger_task:
+            if not is_trigger_task and self.basic_options.get(FAILURE_PROMPT_OPTION, True):
                 # The app's own failure dialog stays behind the game window;
                 # raise an always-on-top box so a crash is actually noticed.
                 show_task_failure_alert(name, message)

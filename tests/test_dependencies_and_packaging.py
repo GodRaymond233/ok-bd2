@@ -21,6 +21,17 @@ from src.compat import dependency_guard as guard
 
 
 class EnsureCoreDependenciesTest(unittest.TestCase):
+    def test_unattended_repair_reports_restart_without_a_modal_dialog(self):
+        with (
+            patch.object(guard, "find_missing_modules", side_effect=[["win32con"], []]),
+            patch.object(guard, "read_locked_versions", return_value={"pywin32": "311"}),
+            patch.object(guard, "force_reinstall", return_value=True),
+            patch.object(guard, "_notify") as notify,
+            self.assertRaisesRegex(RuntimeError, "重新启动"),
+        ):
+            guard.ensure_core_dependencies(interactive=False)
+        notify.assert_not_called()
+
     def test_missing_module_repairs_from_locked_version_and_fallback_index(self):
         import importlib.util
 

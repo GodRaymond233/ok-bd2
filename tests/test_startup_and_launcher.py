@@ -132,7 +132,7 @@ class StartApplicationTest(unittest.TestCase):
             ),
             patch(
                 "src.compat.dependency_guard.ensure_core_dependencies",
-                side_effect=lambda: events.append("dependencies"),
+                side_effect=lambda *, interactive: events.append(("dependencies", interactive)),
             ),
         ]
         for item in patches:
@@ -166,7 +166,8 @@ class StartApplicationTest(unittest.TestCase):
         for acquired in (False, True):
             with self.subTest(acquired=acquired):
                 events = []
-                self.guarded_startup(events, acquired=acquired, argv=("main.py", "-t", "1", "-e"))
+                flag = "--task" if acquired else "-t"
+                self.guarded_startup(events, acquired=acquired, argv=("main.py", flag, "1", "-e"))
 
                 def config():
                     events.append("load_config")
@@ -177,7 +178,8 @@ class StartApplicationTest(unittest.TestCase):
                         startup.start_application(config)
                         self.assertEqual(
                             events[:4],
-                            [("lock", "headless"), "dependencies", "load_config", "guards"],
+                            [("lock", "headless"), ("dependencies", False),
+                             "load_config", "guards"],
                         )
                         self.assertEqual(
                             events[-4:], ["mcp", ("run_task", 1, True), "quit", "released"]

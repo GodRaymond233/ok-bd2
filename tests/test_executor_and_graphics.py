@@ -259,6 +259,7 @@ class ExecutorCleanupTest(unittest.TestCase):
         executor.exit_event = threading.Event()
         executor.paused = False
         executor._exclusive_owner = None
+        executor.basic_options = {executor_cleanup.FAILURE_PROMPT_OPTION: False}
         executor.current_task = None
         executor._last_frame_time = time.time()
         executor._frame = np.ones((2, 2, 3), dtype=np.uint8)

@@ -193,23 +193,28 @@ def _missing_packages(missing_modules: list[str]) -> dict[str, list[str]]:
     return packages
 
 
-def ensure_core_dependencies() -> None:
-    """损坏即强制重装并以弹窗收尾（退出码 0=已修复请重启，1=需人工处理）。"""
+def ensure_core_dependencies(*, interactive=True) -> None:
+    """Repair locked dependencies; unattended launches record a required restart as failure."""
     missing_modules = find_missing_modules()
     if not missing_modules:
         return
     _log(f"missing modules: {', '.join(missing_modules)}")
 
     locked = read_locked_versions()
+
+    def finish(message, *, repaired=False):
+        if not interactive:
+            raise RuntimeError(message)
+        _notify(message, error=not repaired)
+        raise SystemExit(0 if repaired else 1)
+
     if not locked:
-        _notify(
+        finish(
             "检测到核心依赖缺失（"
             + ", ".join(missing_modules)
             + "），但未能从 requirements.txt 读取到锁定版本，无法自动修复。\n"
             "请重新安装 ok-bd2，或把启动器日志发给维护者。",
-            error=True,
         )
-        raise SystemExit(1)
 
     results: dict[str, bool] = {}
     for package, _modules in _missing_packages(missing_modules).items():
@@ -224,12 +229,11 @@ def ensure_core_dependencies() -> None:
     repaired = [pkg for pkg, ok_flag in results.items() if ok_flag]
     if repaired and not still_missing:
         _log(f"repaired packages: {', '.join(repaired)}; restart required")
-        _notify(
+        finish(
             "检测到损坏的依赖（"
             + ", ".join(missing_modules)
-            + "）并已自动修复。\n请重新启动 ok-bd2。"
+            + "）并已自动修复。\n请重新启动 ok-bd2。", repaired=True,
         )
-        raise SystemExit(0)
 
     manual_lines = [
         f"检测到无法自动修复的核心依赖缺失：{', '.join(still_missing or missing_modules)}。",
@@ -239,5 +243,4 @@ def ensure_core_dependencies() -> None:
         "或重新安装 ok-bd2；仍失败请把 logs 与启动器日志发给维护者。",
     ]
     _log(f"repair incomplete: results={results}, still_missing={still_missing}")
-    _notify("\n".join(manual_lines), error=True)
-    raise SystemExit(1)
+    finish("\n".join(manual_lines))

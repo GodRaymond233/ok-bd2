@@ -51,4 +51,3 @@ class TaskIconsTest(unittest.TestCase):
                 self.assertGreaterEqual(min(y.min(), x.min()), 19)
                 self.assertLessEqual(max(y.max(), x.max()), 300)
                 self.assertTrue(is_single_color(load_icon(str(path))))
-

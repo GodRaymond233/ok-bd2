@@ -100,9 +100,7 @@ class DailyTab(CustomTab):
     def run_batch(self, mode, checked=False):
         batch = find_batch(self.executor)
         if batch and batch.config.get("启用", True) and not self.busy():
-            batch.request_run_mode(mode)
-            if og.app.start_controller.start(batch) is False:
-                batch.request_run_mode(RUN_MODE_ALL)
+            og.app.start_controller.start(batch, run_mode=mode)
         self.schedule_refresh()
 
     def configure(self, key, checked=False):

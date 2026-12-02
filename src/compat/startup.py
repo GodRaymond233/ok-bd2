@@ -103,7 +103,7 @@ $manager::CreateToastNotifier('io.github.godraymond233.okbd2.desktop').Show($toa
                 threading.Thread(target=notice.wait, daemon=True).start()
             except Exception as error:
                 print(f"计划任务通知失败：{error}", file=sys.stderr)
-    else:
+    elif not arguments.headless:
         from src.executor_guard import show_refusal_dialog
 
         show_refusal_dialog(message)
@@ -161,7 +161,7 @@ def parse_entry_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Entry flags read before ok-script parses its own (``-t``, ``-e``, ``-h``)."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("-h", "--headless", action="store_true")
-    parser.add_argument("-t", dest="task")
+    parser.add_argument("-t", "--task")
     arguments, _ = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
     return arguments
 
@@ -198,14 +198,19 @@ def _run_application(arguments, config_loader, configure) -> None:
     )
 
     headless = arguments.headless or arguments.task is not None
-    acquired, holder = acquire_executor_lock("headless" if headless else "qt")
+    try:
+        acquired, holder = acquire_executor_lock("headless" if headless else "qt")
+    except OSError as error:
+        _report_headless_failure(arguments, f"无法取得执行器锁，请检查已有实例及权限：{error}",
+                                 EXIT_EXECUTOR_LOCKED)
+        raise SystemExit(EXIT_EXECUTOR_LOCKED) from error
     if not acquired:
         _report_headless_failure(arguments, refusal_message(holder), EXIT_EXECUTOR_LOCKED)
         raise SystemExit(EXIT_EXECUTOR_LOCKED)
     engine = None
     failure = None
     try:
-        ensure_core_dependencies()
+        ensure_core_dependencies(interactive=not headless)
         import ok
 
         config = dict(config_loader())
@@ -215,7 +220,6 @@ def _run_application(arguments, config_loader, configure) -> None:
             config["gui"] = None
         from src.compat.backups import (
             ConfigVersionError,
-            clean_legacy_shell,
             prepare_installed_configs,
         )
         from src.telemetry import schedule_startup_telemetry, snapshot_telemetry_context
@@ -231,8 +235,6 @@ def _run_application(arguments, config_loader, configure) -> None:
             restored = recover_matching_config(config, error)
             raise SystemExit(0 if restored else EXIT_STARTUP_FAILED) from None
         schedule_startup_telemetry(config, telemetry_context)
-        if not headless:
-            clean_legacy_shell(Path.cwd())
         # The session lock replaces ok-script's mutex, which can kill an older instance.
         config["check_mutex"] = False
         install_executor_guards()

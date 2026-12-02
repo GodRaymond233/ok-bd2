@@ -21,6 +21,7 @@ from src.compat.starter_launch import (
     custom_launch_target,
     enable_starter_launch_uri,
 )
+from src.compat.update_card_ui import STARTUP_UPDATE_CHECK
 from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_wgc
 from src.game_path import calculate_pc_exe_path
 from src.interaction.BD2Interaction import BD2Interaction
@@ -77,10 +78,13 @@ basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
 basic_options.default_config[TELEMETRY_OPTION] = True
 basic_options.default_config[FAILURE_PROMPT_OPTION] = True
+basic_options.default_config[STARTUP_UPDATE_CHECK] = True
 basic_options.default_config["Start/Stop"] = "None"
 basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
 basic_options.config_description = dict(basic_options.config_description or {})
 basic_options.config_description[TELEMETRY_OPTION] = TELEMETRY_OPTION_DESCRIPTION
+basic_options.config_description[STARTUP_UPDATE_CHECK] = "打开客户端后在后台检查新版，有更新时提示。"
+basic_options.config_description[FAILURE_PROMPT_OPTION] = "询问是否生成问题报告；独立任务异常的置顶提醒也跟随此开关。"
 basic_options.config_description[LAUNCH_TARGET] = "填写游戏 .exe、.lnk、.url 的绝对路径，或 browndust2、googleplaygames 游戏协议。"
 basic_options.config_type = dict(basic_options.config_type or {})
 basic_options.config_type[DX11_OPTION] = {"hidden": True}
@@ -91,6 +95,7 @@ basic_options.config_type["游戏窗口校准"] = {
 }
 basic_options.config_type[TELEMETRY_OPTION] = {"group": "Application"}
 basic_options.config_type[FAILURE_PROMPT_OPTION] = {"group": "Application"}
+basic_options.config_type[STARTUP_UPDATE_CHECK] = {"group": "Application"}
 
 def blur_area(width, height):
     return Box(width * 0, height * 0.9769, to_x=width * 0.0943, to_y=height * 1)

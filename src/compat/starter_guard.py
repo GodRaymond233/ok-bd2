@@ -9,7 +9,7 @@ from functools import wraps
 from importlib import import_module
 from time import monotonic
 
-from ok import Logger
+from ok import Logger, og
 from ok.core.events import EventSignal
 
 from src.compat.starter_update import StarterObservation, StarterObserver
@@ -129,10 +129,15 @@ def _patch_start_cancellation(module) -> None:
         return controller.__dict__.setdefault("_bd2_cancel_lock", threading.RLock())
 
     @wraps(original_start)
-    def start(controller, task=None, exit_after=False, **kwargs):
+    def start(controller, task=None, exit_after=False, *, run_mode=None, **kwargs):
         with lock(controller):
-            if controller.starting:
+            if controller.starting or getattr(og.app, "diagnostic_pause", False):
                 return False
+            if select_mode := getattr(task, "request_run_mode", None):
+                from src.tasks.DailyBatchTask import RUN_MODE_ALL
+
+                if not task.enabled:
+                    select_mode(run_mode or RUN_MODE_ALL)
             controller._bd2_start_owner = object()
             controller._bd2_cancel_phase = "queued"
             controller._bd2_cancelled = False

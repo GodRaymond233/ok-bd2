@@ -31,6 +31,7 @@ class ReportFlow(QObject):
     """Own the pause and the background job across main-window recreation."""
 
     changed = Signal()
+    session_active = Signal(bool)
     completed = Signal(str, object, str)
 
     def __init__(self, state):
@@ -71,6 +72,7 @@ class ReportFlow(QObject):
         self.description = ""
         self.message = "正在记录现场…"
         og.app.diagnostic_pause = True
+        self.session_active.emit(True)
         self.run_job("prepare", partial(self.session.prepare, failure))
 
     def build(self):
@@ -96,7 +98,11 @@ class ReportFlow(QObject):
             self.message += "反馈文案已复制。" if copied else "请手动复制反馈文案。"
             if not revealed:
                 self.message += "请手动打开报告目录。"
-            self.state.mark_reported(self.session.snapshot.report_context.get("failure_run"))
+            context = result.manifest["report_context"]
+            if context.get("failure_evidence_available"):
+                self.state.mark_reported(context["failure_run"])
+            elif context.get("failure_run"):
+                self.message += "选定故障的证据已过期，保留待处理提醒。"
         self.changed.emit()
 
     def finish(self, resume):
@@ -109,6 +115,7 @@ class ReportFlow(QObject):
         else:
             self.session = None
             og.app.diagnostic_pause = False
+            self.session_active.emit(False)
         self.changed.emit()
 
     def copy_message(self):

@@ -303,19 +303,19 @@ class ScheduleHistoryTest(unittest.TestCase):
 
     def test_due_batch_requires_idle_executor_login_and_eligible_child(self):
         now = beijing(19, 9)
-        for case, expected_modes, started, accepted in (
-            ("due", ["incomplete"], True, True),
-            ("refused", ["incomplete", "all"], True, False),
-            ("switch off", [], False, False),
-            ("disabled batch", [], False, False),
-            ("busy", [], False, False),
-            ("pending login", [], False, False),
-            ("disabled child", [], False, False),
-            ("completed", [], False, False),
-            ("new scope", ["incomplete"], True, True),
-            ("backoff", [], False, False),
-            ("backoff elapsed", ["incomplete"], True, True),
-            ("disabled login", ["incomplete"], True, True),
+        for case, started, accepted in (
+            ("due", True, True),
+            ("refused", True, False),
+            ("switch off", False, False),
+            ("disabled batch", False, False),
+            ("busy", False, False),
+            ("pending login", False, False),
+            ("disabled child", False, False),
+            ("completed", False, False),
+            ("new scope", True, True),
+            ("backoff", False, False),
+            ("backoff elapsed", True, True),
+            ("disabled login", True, True),
         ):
             with self.subTest(case=case):
                 directory = self.path.parent / case
@@ -330,7 +330,6 @@ class ScheduleHistoryTest(unittest.TestCase):
                 }
                 batch = SimpleNamespace(
                     config=config,
-                    request_run_mode=Mock(),
                     child_tasks=[DailyBatchChild("狩猎", type(child))],
                 )
                 tasks = {type(child): child, DailyBatchTask: batch}
@@ -363,10 +362,8 @@ class ScheduleHistoryTest(unittest.TestCase):
                 ):
                     result = auto_scheduler.run_due_tasks_once(og)
                 self.assertEqual("一键完成日常（仅执行今日未完成）" if accepted else None, result)
-                self.assertEqual([call(batch)] if started else [], start.call_args_list)
-                self.assertEqual(
-                    [call(mode) for mode in expected_modes], batch.request_run_mode.call_args_list
-                )
+                self.assertEqual([call(batch, run_mode="incomplete")] if started else [],
+                                 start.call_args_list)
 
     def test_startup_schedules_once_retries_until_accepted_and_stops_on_exit(self):
         from ok.core.events import EventBus, EventSignal
