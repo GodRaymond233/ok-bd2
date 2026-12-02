@@ -31,7 +31,7 @@ from src.utils.home_confirmation import (
     HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT,
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
     HOME_LEFT_COLUMN_REQUIRED_HITS,
-    RETURN_HOME_ANNOUNCEMENT_KEYWORD_GROUPS,
+    RETURN_HOME_AD_RIGHT_OCR_REGION,
     RETURN_HOME_ANNOUNCEMENT_MAX_CLICKS,
     RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
     SCENE_HOME_BUTTON_STABILITY_RATIO,
@@ -887,6 +887,7 @@ class BaseBD2Task(BaseTask):
         *,
         context: str = "自动返回主页",
         dimmed_home: bool = False,
+        backdrop_only: bool = False,
     ) -> bool:
         """Dismiss a verified home overlay and reconcile each dispatched click."""
         if frame is None:
@@ -894,13 +895,13 @@ class BaseBD2Task(BaseTask):
         now = monotonic()
         frame_h, frame_w = frame.shape[:2]
         bbox = modal_panel_bbox(frame)
-        point = modal_close_point(bbox, frame_w, frame_h, frame=frame)
+        point = None if backdrop_only else modal_close_point(bbox, frame_w, frame_h, frame=frame)
         action = "右上角关闭"
-        if point is None and (bbox is not None or dimmed_home):
+        if not backdrop_only and point is None and (bbox is not None or dimmed_home):
             boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
             point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
             action = "关闭文字"
-        if point is None and dimmed_home and bbox is not None:
+        if point is None and (dimmed_home or backdrop_only) and bbox is not None:
             point = modal_backdrop_point(frame, bbox)
             action = "最左侧空白遮罩"
         if point is None:
@@ -1457,6 +1458,26 @@ class BaseBD2Task(BaseTask):
                 return True
             return False
 
+        vision = self._quick_vision()
+        notice = normalize_ocr_text(vision.ocr_text(
+            frame, "返回主页公告", relative_roi=RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
+        ))
+        update_notice = "更新" in notice and "抢先看" in notice
+        ad_labels = ("7天内不再显示", "前往查看")
+        advertisement = all(label in notice for label in ad_labels)
+        if not update_notice and not advertisement and (
+            "7天" in notice or home_gacha_ocr_matches(gacha)
+        ):
+            # The checkbox and link are small relative to the illustrated banner.
+            right_text = normalize_ocr_text(vision.ocr_text(
+                frame, "主页广告右侧", relative_roi=RETURN_HOME_AD_RIGHT_OCR_REGION,
+                target_height=0,
+            ))
+            advertisement = all(label in right_text for label in ad_labels)
+        if advertisement and not update_notice:
+            self.dismiss_home_modal_popup(frame, context=context, backdrop_only=True)
+            return True
+
         dimmed_home = home_temporary_announcement_detected(
             left_hits=hits, required_left_hits=HOME_LEFT_COLUMN_REQUIRED_HITS,
             brightness=brightness, brightness_threshold=threshold, gacha_ocr_text=gacha,
@@ -1464,12 +1485,7 @@ class BaseBD2Task(BaseTask):
         if dimmed_home and self.dismiss_home_modal_popup(frame, context=context, dimmed_home=True):
             return True
 
-        text = self._quick_vision().ocr_text(
-            frame, "返回主页公告", relative_roi=RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
-        )
-        notice = normalize_ocr_text(text)
-        if any(all(word in notice for word in group)
-               for group in RETURN_HOME_ANNOUNCEMENT_KEYWORD_GROUPS):
+        if update_notice:
             clicks = getattr(self, "_update_notice_clicks", 0)
             now = monotonic()
             next_click = getattr(self, "_next_notice_click", 0.0)
@@ -1488,7 +1504,7 @@ class BaseBD2Task(BaseTask):
 
         if "7天" not in notice:
             return False
-        full_notice = normalize_ocr_text(self._quick_vision().ocr_text(frame, "返回主页公告全图"))
+        full_notice = normalize_ocr_text(vision.ocr_text(frame, "返回主页公告全图"))
         if "7天内不再显示" in full_notice and any(
             word in full_notice for word in ("事前预约", "事前預約")
         ):
