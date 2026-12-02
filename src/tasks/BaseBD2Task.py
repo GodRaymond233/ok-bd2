@@ -47,6 +47,7 @@ from src.utils.home_confirmation import (
     modal_panel_bbox,
     news_back_point,
     news_page_detected,
+    read_home_announcement,
     read_home_signals,
     scene_fixed_home_point,
     scene_home_button_point,
@@ -135,6 +136,22 @@ class CartridgeSpecialPageResult(Enum):
     BLOCKED = "blocked"
 
 
+@dataclass(eq=False)
+class _HomeModalClose:
+    bbox: tuple[int, int, int, int] | None
+    point: tuple[float, float]
+    action: str
+    sample: np.ndarray
+
+    def key(self, frame_height):
+        panel = tuple(round(v / frame_height, 2) for v in self.bbox) if self.bbox else None
+        return self.action, round(self.point[0], 2), round(self.point[1], 2), panel
+
+    def panel_changed(self, previous: np.ndarray) -> bool:
+        difference = cv2.absdiff(self.sample, previous)
+        return float(np.mean(difference)) > 3 or float(np.mean(difference > 20)) > .03
+
+
 @dataclass(frozen=True)
 class RecentPvpCartridgeMatch:
     score: float = -1.0
@@ -159,6 +176,7 @@ class HomeModalStuck(RuntimeError):
 class BaseBD2Task(BaseTask):
     DEFAULT_MOVE = False
     return_home_after_run = True
+    _last_home_overlay_click_ns = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -689,6 +707,9 @@ class BaseBD2Task(BaseTask):
             float(self.config.get("返回主页动作确认秒数", 5.0)),
         )
         deadline = monotonic() + timeout
+        previous = None
+        passive_frames_left = 2
+        initial_click = self._last_home_overlay_click_ns
         while True:
             try:
                 frame = self.capture_frame()
@@ -696,16 +717,58 @@ class BaseBD2Task(BaseTask):
                 raise
             except Exception:
                 return False
+            if frame is None:
+                return False
             signals = self._read_home_confirmation_signals(frame, "返回主页收尾")
             if signals[0]:
                 self._auto_return_home_cooldown_until = 0.0
                 self.log_info("自动返回主页：已回到主页。")
                 return True
-            if monotonic() >= deadline:
-                return False
-            if not self.dismiss_home_announcement(frame, signals, "返回主页收尾"):
-                self.dismiss_blocking_modal(frame, context="自动返回主页收尾")
+            if monotonic() < deadline:
+                if not self.dismiss_home_announcement(frame, signals, "返回主页收尾"):
+                    self.dismiss_blocking_modal(frame, context="自动返回主页收尾")
+            elif self._last_home_overlay_click_ns != initial_click:
+                passive_frames_left -= 1
+                if passive_frames_left == 0:
+                    return False
+            else:
+                observation = self._late_home_announcement(frame, signals)
+                if observation is None:
+                    return False
+                identity, close = observation
+                if previous is None:
+                    previous = identity, close.sample
+                else:
+                    if identity != previous[0] or close.panel_changed(previous[1]):
+                        return False
+                    self._dismiss_home_modal_close(
+                        close, frame.shape[0], "返回主页收尾连续两帧确认公告",
+                    )
+                    if self._last_home_overlay_click_ns == initial_click:
+                        return False
             self.sleep(0.5)
+
+    def _late_home_announcement(self, frame, signals):
+        _, hits, brightness, gacha = signals
+        if not home_temporary_announcement_detected(
+            left_hits=hits, required_left_hits=HOME_LEFT_COLUMN_REQUIRED_HITS,
+            brightness=brightness, brightness_threshold=self._home_p95_threshold(),
+            gacha_ocr_text=gacha,
+        ):
+            return None
+        bbox = modal_panel_bbox(frame)
+        if bbox is None:
+            return None
+        _, update_notice, advertisement = read_home_announcement(frame, self._quick_vision(), gacha)
+        if not (update_notice or advertisement):
+            return None
+        close = self._home_modal_close_target(
+            frame, bbox, dimmed_home=True, backdrop_only=not update_notice,
+        )
+        if close is None:
+            return None
+        identity = (frame.shape[:2], update_notice, close.key(frame.shape[0]))
+        return identity, close
 
     def _finish_auto_return_failure(self, reason: str, *, notify: bool) -> bool:
         cooldown = max(
@@ -888,27 +951,36 @@ class BaseBD2Task(BaseTask):
         *,
         context: str = "自动返回主页",
         dimmed_home: bool = False,
+        backdrop_only: bool = False,
     ) -> bool:
         """Dismiss a verified home overlay and reconcile each dispatched click."""
         if frame is None:
             return False
-        now = monotonic()
-        frame_h, frame_w = frame.shape[:2]
         bbox = modal_panel_bbox(frame)
-        point = modal_close_point(bbox, frame_w, frame_h, frame=frame)
-        action = "右上角关闭"
-        if point is None and (bbox is not None or dimmed_home):
-            boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
-            point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
-            action = "关闭文字"
-        if point is None and dimmed_home and bbox is not None:
-            point = modal_backdrop_point(frame, bbox)
-            action = "最左侧空白遮罩"
-        if point is None:
+        close = self._home_modal_close_target(
+            frame, bbox, dimmed_home=dimmed_home, backdrop_only=backdrop_only,
+        )
+        if close is None:
             self._home_modal_unlocated = bbox is not None
             self.info_set("主页弹窗", f"{context}：面板 {bbox}，未定位到关闭叉号或安全关闭位置。")
             return False
-        self._home_modal_unlocated = False
+        return self._dismiss_home_modal_close(close, frame.shape[0], context)
+
+    def _home_modal_close_target(
+        self, frame, bbox, *, dimmed_home, backdrop_only,
+    ) -> _HomeModalClose | None:
+        frame_h, frame_w = frame.shape[:2]
+        point = None if backdrop_only else modal_close_point(bbox, frame_w, frame_h, frame=frame)
+        action = "右上角关闭"
+        if not backdrop_only and point is None and (bbox is not None or dimmed_home):
+            boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
+            point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
+            action = "关闭文字"
+        if point is None and (dimmed_home or backdrop_only) and bbox is not None:
+            point = modal_backdrop_point(frame, bbox)
+            action = "最左侧空白遮罩"
+        if point is None:
+            return None
 
         # Compare the panel rather than animated home artwork.
         if bbox is None:
@@ -917,16 +989,19 @@ class BaseBD2Task(BaseTask):
             x, y, width, height = bbox
             region = frame[y:y + height, x:x + width]
         sample = cv2.resize(to_gray(region), (48, 32), interpolation=cv2.INTER_AREA)
+        return _HomeModalClose(bbox, point, action, sample)
+
+    def _dismiss_home_modal_close(self, close, frame_h, context):
+        bbox, point, action = close.bbox, close.point, close.action
+        self._home_modal_unlocated = False
+        now = monotonic()
         retry = getattr(self, "_home_modal_retry", None)
         previous = getattr(self, "_home_modal_before_click", None)
         if retry is None:
             retry = self._home_modal_retry = RepeatedAction()
-        if previous is not None:
-            difference = cv2.absdiff(sample, previous)
-            if float(np.mean(difference)) > 3 or float(np.mean(difference > 20)) > .03:
-                retry.reset()
-        panel_key = tuple(round(v / frame_h, 2) for v in bbox) if bbox else None
-        key = (action, round(point[0], 2), round(point[1], 2), panel_key)
+        if previous is not None and close.panel_changed(previous):
+            retry.reset()
+        key = close.key(frame_h)
         total = getattr(self, "_home_modal_clicks", 0)
         edges = getattr(self, "_home_modal_edge_clicks", 0)
         backdrop = action == "最左侧空白遮罩"
@@ -949,7 +1024,8 @@ class BaseBD2Task(BaseTask):
         if dispatched is False:
             return False
         self._last_home_modal_close_at = monotonic()
-        self._home_modal_before_click = sample
+        self._last_home_overlay_click_ns = time.monotonic_ns()
+        self._home_modal_before_click = close.sample
         self._home_modal_clicks = total + 1
         self._home_modal_edge_clicks = edges + int(backdrop)
         retry.dispatched(key)
@@ -1143,12 +1219,14 @@ class BaseBD2Task(BaseTask):
             f"{context}：检测到新闻/公告整页，点击左上角返回 "
             f"x={point[0]:.2%}, y={point[1]:.2%}。"
         )
-        self.operate_click(
+        dispatched = self.operate_click(
             point[0],
             point[1],
             name="新闻页返回",
             after_sleep=0.8,
         )
+        if dispatched is not False:
+            self._last_home_overlay_click_ns = time.monotonic_ns()
         return True
 
     def _quick_vision(self):
@@ -1479,7 +1557,11 @@ class BaseBD2Task(BaseTask):
             now = monotonic()
             next_click = getattr(self, "_next_notice_click", 0.0)
             if clicks < RETURN_HOME_ANNOUNCEMENT_MAX_CLICKS and now >= next_click:
-                self.operate_click(*HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT, after_sleep=0.2)
+                dispatched = self.operate_click(
+                    *HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT, after_sleep=0.2,
+                )
+                if dispatched is not False:
+                    self._last_home_overlay_click_ns = time.monotonic_ns()
                 self._update_notice_clicks = clicks + 1
                 self._next_notice_click = now + 1.0
             return True

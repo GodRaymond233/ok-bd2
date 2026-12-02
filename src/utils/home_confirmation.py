@@ -35,6 +35,7 @@ RETURN_HOME_ANNOUNCEMENT_KEYWORD_GROUPS = (
     ("更新", "抢先看"),
     ("7天内不再显示", "前往查看"),
 )
+RETURN_HOME_AD_RIGHT_OCR_REGION = (0.58, 0.18, 0.81, 0.80)
 
 # 左上图标列整列大 ROI（我的小屋/格鲁TALK/街机游戏）。检测模型需要上下文，
 # 禁止单独拆出单标签小 ROI（实测丢字/返回空）。来源：BUG-20260829-01 实测标定。
@@ -612,6 +613,23 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
                 max(0, x - left):max(0, x + w - left)] = False
         gray = gray[visible]
     return float(np.percentile(gray, 95)) if gray.size else 0.0
+
+
+def read_home_announcement(frame, vision, gacha):
+    notice = normalize_ocr_text(vision.ocr_text(
+        frame, "返回主页公告", relative_roi=RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
+    ))
+    update_notice = "更新" in notice and "抢先看" in notice
+    ad_labels = ("7天内不再显示", "前往查看")
+    advertisement = all(label in notice for label in ad_labels)
+    if not update_notice and not advertisement and (
+        "7天" in notice or home_gacha_ocr_matches(gacha)
+    ):
+        right_text = normalize_ocr_text(vision.ocr_text(
+            frame, "主页广告右侧", relative_roi=RETURN_HOME_AD_RIGHT_OCR_REGION, target_height=0,
+        ))
+        advertisement = all(label in right_text for label in ad_labels)
+    return notice, update_notice, advertisement
 
 
 def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str, report):

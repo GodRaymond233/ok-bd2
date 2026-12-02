@@ -1054,6 +1054,14 @@ class ActivityFlowTest(unittest.TestCase):
                     record = run_history.read_stage(task, QUICK_BATTLE_STEP)
                     self.assertEqual(("done", evidence), (record["state"], record["evidence"]))
 
+                    task = self.task()
+                    task.recover_daily_home.side_effect = [False, True]
+                    with patch("src.tasks.ActivityDailyTask.capture_failure_frame"):
+                        self.assertFalse(task.run())
+                        self.assertTrue(task.run())
+                    task.operate_click.assert_not_called()
+                    self.assertEqual(record, run_history.read_stage(task, QUICK_BATTLE_STEP))
+
     def test_only_the_acknowledged_older_cycle_can_be_archived(self):
         task = self.task()
         prior = datetime(2026, 11, 22, 4, tzinfo=run_history.BEIJING_TZ).timestamp()
