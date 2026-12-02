@@ -1087,12 +1087,13 @@ class SandboxNavigationMixin:
             if current == target.key:
                 return NavigationResult(True, ScreenState.SANDBOX, f"已核实位于{target.title}")
             edge = (card.card_id, current, target.key)
-            if edge in WALK_LABEL_EDGES or edge in EVENT_WALK_EDGES:
+            # 已在无阵目标的中转图时，直接走登记的出口，避免传回脚下的阵。
+            approach = COLLECTION_CIRCLE_APPROACHES.get((card.card_id, target.key))
+            if (not returning_via_npc or current == approach) and (
+                edge in WALK_LABEL_EDGES or edge in EVENT_WALK_EDGES
+            ):
                 origin = next((item for item in card.targets if item.key == current), None)
-                if not returning_via_npc and origin is not None and (
-                    (card.card_id, origin.key, target.key) in WALK_LABEL_EDGES
-                    or (card.card_id, origin.key, target.key) in EVENT_WALK_EDGES
-                ):
+                if origin is not None:
                     walked = self._walk_to_collection_map(card, origin, target)
                     if walked.success:
                         return walked
