@@ -31,10 +31,7 @@ RETURN_HOME_ANNOUNCEMENT_OCR_REGION = (
     1560 / FHD_1080.width,
     900 / FHD_1080.height,
 )
-RETURN_HOME_ANNOUNCEMENT_KEYWORD_GROUPS = (
-    ("更新", "抢先看"),
-    ("7天内不再显示", "前往查看"),
-)
+RETURN_HOME_AD_RIGHT_OCR_REGION = (0.58, 0.18, 0.81, 0.80)
 
 # 左上图标列整列大 ROI（我的小屋/格鲁TALK/街机游戏）。检测模型需要上下文，
 # 禁止单独拆出单标签小 ROI（实测丢字/返回空）。来源：BUG-20260829-01 实测标定。

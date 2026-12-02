@@ -401,6 +401,28 @@ def _board_frame(with_glyph=True):
 
 
 class HomeModalTest(unittest.TestCase):
+    def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
+        labels = "7天内不再显示 前往查看"
+        for primary, alternate, gacha, margin, recognized, clicks in (
+            (labels, "", "", 30, True, [(.01, .5)]),
+            ("7天", labels, "", 30, True, [(.01, .5)]),
+            ("", labels, "抽抽乐", 30, True, [(.01, .5)]),
+            (labels, "", "", 200, True, []),
+            ("7天内不再显示", "前往查看", "", 30, False, []),
+        ):
+            with self.subTest(primary=primary, alternate=alternate, margin=margin):
+                task = home_task()
+                frame = _popup_frame()
+                frame[:, :round(WIDTH * .03)] = margin
+                read_text = Mock(side_effect=lambda _, name, **__: {
+                    "返回主页公告": primary,
+                    "主页广告右侧": alternate,
+                }.get(name, ""))
+                task._quick_vision = lambda: SimpleNamespace(ocr_text=read_text)
+                result = task.dismiss_home_announcement(frame, (False, 0, 22.0, gacha), "测试")
+                self.assertEqual(recognized, result)
+                self.assertEqual(clicks, task.clicks)
+
     def test_unknown_home_panel_limits_clicks_on_verified_backdrop(self):
         for kind in (BaseBD2Task, AutoLoginTask):
             task = home_task(kind)
