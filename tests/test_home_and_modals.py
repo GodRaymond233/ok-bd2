@@ -492,6 +492,23 @@ class HomeModalTest(unittest.TestCase):
                 self.assertFalse(task._confirm_home_after_return_action())
                 self.assertEqual(expected, task.clicks)
 
+    def test_small_late_notice_requires_two_left_labels_in_one_read(self):
+        panel = _popup_frame(with_glyph=False)
+        panel[:, :round(WIDTH * .03)] = 30
+        panel = cv2.resize(panel, (1280, 720), interpolation=cv2.INTER_AREA)
+        for enlarged, closes in (("格鲁TALK", False), ("我的小屋 格鲁TALK", True)):
+            with self.subTest(enlarged=enlarged):
+                task = home_task()
+                def read(frame, name, **kwargs):
+                    if name == "返回主页收尾 左列复读":
+                        self.assertIs(frame, panel)
+                        self.assertGreater(kwargs["ocr_scale"], 1)
+                        return enlarged
+                    return "更新抢先看"
+                task._quick_vision = lambda: SimpleNamespace(ocr_text=read)
+                observed = task._late_home_announcement(panel, (False, 1, 72., "抽抽乐"))
+                self.assertEqual(closes, observed is not None)
+
     def test_unknown_home_panel_limits_clicks_on_verified_backdrop(self):
         for kind in (BaseBD2Task, AutoLoginTask):
             task = home_task(kind)
