@@ -53,6 +53,7 @@ GRID_CELL_SIZE = (0.0653, 0.1208)
 GRID_COLUMNS = 8
 GRID_ROWS = 6
 EMPTY_CELL_MEAN = 45.0
+GEAR_BADGE_OFFSET = (0.02, 0.015)
 # 精炼页顶部的粉末/金币余额有两套布局：旧版贴右上角，新版在顶部中间
 # （2026-11-30 实机 2560x1440 上 1,015,101 与 3,391,827 居中排在标题行下方）。
 # 先读旧版位置，读不到再读中间位置：老客户端行为不变，新布局也能读到。
@@ -306,8 +307,38 @@ class EquipmentScreen:
             blue, green, red = badge.transpose(2, 0, 1)
             outline = (red - blue > 27) & (green - blue > 12) & (green > 119)
             if np.count_nonzero(outline) >= 22:
-                result.append((int(label), (x - 0.02, y - 0.015)))
+                result.append((int(label), (x - GEAR_BADGE_OFFSET[0], y - GEAR_BADGE_OFFSET[1])))
         return sorted(result)
+
+    def gear_retry_images(self, point):
+        """Snapshot the card artwork and surrounding grid before opening a detail."""
+        x, y = point
+        height, width = self.frame.shape[:2]
+        images = []
+        for dx, dy, size in ((0.018, 0.028, 32), (0.10, 0.18, 96)):
+            left, top = round(max(x - dx, 0.0) * width), round(max(y - dy, 0.0) * height)
+            right, bottom = round(min(x + dx, 1.0) * width), round(min(y + dy, 0.90) * height)
+            patch = self.frame[top:bottom, left:right]
+            if not patch.size:
+                return ()
+            images.append(cv2.resize(patch, (size, size), interpolation=cv2.INTER_AREA))
+        return tuple(images)
+
+    def same_gear_art(self, point, original):
+        images = self.gear_retry_images(point)
+        if not original or not images or cv2.cvtColor(original[0], cv2.COLOR_BGR2GRAY).std() < 12:
+            return False
+        return all(cv2.absdiff(a, b).mean() <= 8 for a, b in zip(original, images, strict=True))
+
+    def gear_badge_reading(self, point):
+        x, y = (coord + offset for coord, offset in zip(point, GEAR_BADGE_OFFSET, strict=True))
+        bounds = (x - 0.010, y - 0.0185, x + 0.010, y + 0.0185)
+        scores = {int(m[0]) for m, _ in self.matches(r"[0-9]{1,2}", bounds)}
+        height, width = self.frame.shape[:2]
+        left, top, right, bottom = bounds
+        badge = self.frame[round(top * height):round(bottom * height),
+                           round(left * width):round(right * width)]
+        return scores, cv2.resize(badge, (114, 120), interpolation=cv2.INTER_CUBIC)
 
     @property
     def detail_refine(self):
