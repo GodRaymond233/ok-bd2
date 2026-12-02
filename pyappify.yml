@@ -1,8 +1,7 @@
 name: "ok-bd2"
 uac: true
 icon: "icons/icon.png"
-# PyAppify checks stable releases at startup; the user chooses when to install.
-update_method: "MANUAL_UPDATE"
+update_method: "AUTO_UPDATE"
 profiles:
   - name: "China"
     git_url: "https://cnb.cool/GodRaymond233/ok-bd2-update.git"
