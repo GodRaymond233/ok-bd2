@@ -48,7 +48,10 @@ class Segment(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         tint = theme.color("border_strong" if tone == "neutral" else tone)
-        rect = QRectF(0, 4, self.width(), 6)
+        if label == "未参与":
+            tint.setAlphaF(.35)
+        height = 8 if label == "执行中" else 6
+        rect = QRectF(0, (self.height() - height) / 2, self.width(), height)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 3, 3)
         if label == "跳过":

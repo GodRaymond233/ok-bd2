@@ -3,9 +3,10 @@ from html import escape
 
 from ok import Config, og
 from ok.core.events import communicate
-from ok.ui.qt.kit import Button, Card, Dialog, Label, Pill, theme
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QHBoxLayout
+from ok.ui.qt.kit import Button, Dialog, Label, StatusDot, theme
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout
 
 from src.tasks.run_history import day_start_ts
 from src.tasks.today import find_batch, today_summary
@@ -74,7 +75,23 @@ class FailureState(QObject):
         self.resolve("superseded", lambda r: r["task"] == task and r["time"] <= finished)
 
 
-class FailureBanner(Card):
+class _ElidedLabel(Label):
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+    def paintEvent(self, event):
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, rect.width())
+        painter = QPainter(self)
+        self.style().drawItemText(
+            painter, rect, Qt.AlignLeft | Qt.AlignVCenter, self.palette(),
+            self.isEnabled(), text, self.foregroundRole(),
+        )
+
+
+class FailureBanner(QFrame):
     def __init__(self, window, state):
         super().__init__(parent=window)
         self.state = state
@@ -85,19 +102,31 @@ class FailureBanner(Card):
         self.record = None
         self.prompted = set()
         self.tray_run = None
-        self.pill = Pill()
-        self.summary = Label(role="strong")
+        self.setObjectName("bd2RunStrip")
+        self.setFixedHeight(40)
+        self.dot = StatusDot()
+        self.step = Label(role="mono")
+        self.summary = _ElidedLabel(role="strong")
         self.summary.setTextFormat(Qt.PlainText)
         self.summary.setMinimumWidth(0)
         self.bar = SegmentBar()
-        self.bar.setMaximumWidth(150)
+        self.tally = Label(role="caption")
+        self.issue = Label(role="caption")
+        self.has_progress = False
         self.generate = Button("生成报告", "bug", size="small")
-        self.dismiss = Button("", "x", size="small")
+        self.generate.setToolTip("生成报告")
+        self.generate.setAccessibleName("生成报告")
+        self.dismiss = Button("", "x", "subtle", size="small")
         self.dismiss.setToolTip("标记此问题为已知晓")
+        self.dismiss.setAccessibleName(self.dismiss.toolTip())
         row = QHBoxLayout(self)
-        row.setContentsMargins(12, 4, 8, 4)
-        for widget in (self.pill, self.summary, self.bar, self.generate, self.dismiss):
-            row.addWidget(widget, 1 if widget in (self.summary, self.bar) else 0)
+        row.setContentsMargins(24, 0, 24, 0)
+        row.setSpacing(8)
+        for widget in (self.dot, self.step, self.summary, self.bar, self.tally):
+            row.addWidget(widget)
+        row.addStretch(1)
+        for widget in (self.issue, self.generate, self.dismiss):
+            row.addWidget(widget)
         self.generate.clicked.connect(self.open_report)
         self.dismiss.clicked.connect(self.acknowledge)
         self.timer = QTimer(self)
@@ -113,9 +142,53 @@ class FailureBanner(Card):
             lambda: communicate.disconnect_where(lambda cb: getattr(cb, "__self__", None) is self)
         )
         state.changed.connect(self.refresh)
-        theme.changed.connect(self.refresh)
+        theme.changed.connect(self.apply_theme)
+        window.stack.currentChanged.connect(self.schedule_refresh)
         window.content_layer.layout().insertWidget(0, self)
+        self.apply_theme()
         self.refresh()
+
+    def apply_theme(self):
+        self.setStyleSheet(
+            f"QFrame#bd2RunStrip {{ background: transparent; border: none;"
+            f" border-bottom: 1px solid {theme.color('separator').name()}; }}"
+        )
+        self.issue.setStyleSheet(f"color: {theme.color('danger').name()};")
+        self.schedule_refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_width()
+
+    def minimumSizeHint(self):
+        # The strip drops optional controls as it shrinks; its wide layout must not size the window.
+        return QSize(0, self.height())
+
+    def fit_width(self):
+        width = self.width()
+        self.bar.setVisible(self.has_progress and width >= 460)
+        self.bar.setFixedWidth(248 if width >= 760 else 170)
+        self.tally.setVisible(self.has_progress and bool(self.tally.text()) and width >= 760)
+        self.summary.setMaximumWidth(320 if width >= 600 else 180)
+        self.generate.setText("生成报告" if width >= 600 else "")
+
+    def progress_title(self, running, batch):
+        summary = today_summary(og.executor)
+        states = daily_states(summary, running, batch)
+        self.bar.set_states(states)
+        enabled = [item for item in summary["items"] if item["enabled"]]
+        labels = [states[item["key"]][0] for item in enabled]
+        self.tally.setText(" · ".join(
+            f"{name} {labels.count(name)}" for name in ("已完成", "跳过") if name in labels
+        ))
+        for label in ("执行中", "待执行"):
+            if label in labels:
+                index = labels.index(label)
+                self.step.setText(f"{index + 1}/{len(enabled)}")
+                name = enabled[index]["name"]
+                return name if label == "执行中" else f"下一项 · {name}"
+        self.step.setText(f"{len(enabled)}/{len(enabled)}" if enabled else "")
+        return "收尾中" if enabled else "准备日常任务"
 
     def schedule_refresh(self, *_):
         if not self.timer.isActive() or self.timer.remainingTime() > 150:
@@ -127,7 +200,8 @@ class FailureBanner(Card):
         running = og.executor.current_task
         batch = find_batch(og.executor)
         active = running is not None and running is batch
-        self.setVisible(bool(records) or active)
+        on_daily_page = self.host.stack.currentWidget() is self.daily
+        self.setVisible(bool(records) or (active and not on_daily_page))
         self.generate.setVisible(bool(records))
         self.dismiss.setVisible(bool(records))
         daily_names = GROUPS["日常/周常"][2]
@@ -140,15 +214,26 @@ class FailureBanner(Card):
             )
         if records or active:
             rec = self.record
-            self.pill.setText("存在问题" if rec else "执行中")
-            self.pill.set_tone("danger" if rec else "accent")
-            title = f"{rec['task_name']} · {failure_detail(rec)}" if rec else batch.name
-            self.summary.setText(title[:32] + "…" if len(title) > 32 else title)
+            paused = active and bool(og.executor.paused)
+            self.has_progress = bool(active or rec["task"] in daily_names)
+            if self.has_progress:
+                title = self.progress_title(running, batch)
+            if rec:
+                detail = f"{rec['task_name']}失败 · {failure_detail(rec)}"
+                self.issue.setText(f"{len(records)} 个问题")
+                self.issue.setToolTip(detail)
+                self.generate.setToolTip(f"生成报告 · {detail}")
+                if not active:
+                    title = detail
+            if paused:
+                title = f"已暂停 · {title}"
+            self.dot.set_tone(("warning" if paused else "accent") if active else "danger")
+            self.step.setVisible(active and bool(self.step.text()))
+            self.issue.setVisible(active and bool(rec))
+            self.summary.setText(title)
             self.summary.setToolTip(title)
-            daily = active or (rec and rec["task"] in daily_names)
-            self.bar.setVisible(bool(daily))
-            if daily:
-                self.bar.set_states(daily_states(today_summary(og.executor), running, batch))
+            self.summary.setAccessibleName(title)
+            self.fit_width()
             offer = (rec and rec["run"] not in self.prompted
                      and self.host.basic_global_config.get(FAILURE_PROMPT_OPTION, True))
             if offer and not self.prompt.isActive():

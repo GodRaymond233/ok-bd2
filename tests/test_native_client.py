@@ -13,7 +13,7 @@ import numpy as np
 from ok import Config
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import QApplication, QTextBrowser, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget
 
 from src.compat.starter_wait_ui import StarterWaitDialog
 from src.diagnostics.report_session import ReportSession
@@ -103,6 +103,7 @@ class NativeWidgetsTest(unittest.TestCase):
         from src.ui.daily import DailyTab
         from src.ui.failure_alert import FailureBanner, FailureState
         from src.ui.report import ReportTab
+        from tests.test_today import _batch_executor
 
         folder = self.enterContext(tempfile.TemporaryDirectory())
         evidence = Mock()
@@ -120,8 +121,10 @@ class NativeWidgetsTest(unittest.TestCase):
         win.basic_global_config = {}
         layout = QVBoxLayout(win)
         daily, report = DailyTab(), ReportTab()
-        layout.addWidget(daily)
-        layout.addWidget(report)
+        win.stack = QStackedWidget()
+        layout.addWidget(win.stack)
+        win.stack.addWidget(daily)
+        win.stack.addWidget(report)
         win.navigation = Mock()
         banner = FailureBanner(win, state)
         now = time.time()
@@ -143,6 +146,25 @@ class NativeWidgetsTest(unittest.TestCase):
             state.archive()
         saved = Config("ledger", {"records": []}, folder=folder)["records"]
         self.assertEqual(["acknowledged", "superseded", "archived"], [r["status"] for r in saved])
+
+        executor, _ = _batch_executor({"日常": False})
+        runtime.executor = executor
+        batch = executor.onetime_tasks[0]
+        batch.info = {"当前子任务": "每周跑图"}
+        executor.current_task, executor.paused = batch, False
+        banner.refresh()
+        self.assertTrue(banner.isHidden())
+        win.stack.setCurrentWidget(report)
+        banner.refresh()
+        self.assertEqual(("2/2", "每周跑图"), (banner.step.text(), banner.summary.text()))
+        self.assertFalse(banner.isHidden())
+        executor.paused = True
+        evidence.failure_notifier({**rec, "run": "four", "time": time.time()})
+        self.assertEqual("已暂停 · 每周跑图", banner.summary.text())
+        self.assertEqual("1 个问题", banner.issue.text())
+        banner.dismiss.click()
+        self.assertFalse(banner.isHidden())
+        self.assertTrue(banner.issue.isHidden())
 
     def test_report_tab_builds_from_a_frozen_session_and_keeps_missing_evidence_open(self):
         from src.ui.failure_alert import FailureState
