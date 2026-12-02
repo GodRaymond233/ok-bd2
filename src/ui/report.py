@@ -1,201 +1,387 @@
+import base64
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from ok import og
-from ok.ui.qt.kit import Button, Label, show_toast, theme
+from ok.ui.qt.kit import Button, Card, Dialog, Label, Pill, ProgressRing, Switch
 from ok.ui.qt.widget.CustomTab import CustomTab
-from PySide6.QtCore import QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QImage, QPixmap
+from ok.util.explorer import reveal_in_explorer
+from PySide6.QtCore import QObject, QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QDialog,
     QHBoxLayout,
     QPlainTextEdit,
+    QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
+from src.diagnostics.bundle import MAX_DESCRIPTION_CHARS
 from src.diagnostics.report_session import ReportSession
 from src.diagnostics.service import DiagnosticsManager
 from src.executor_guard import legacy_guard
+from src.ui.task_icons import icon_path
+
+REPORTS = Path("logs/reports")
 
 
-class ReportDialog(QDialog):
-    built = Signal(object, str)
+class ReportFlow(QObject):
+    """Own the pause and the background job across main-window recreation."""
 
-    def __init__(self, session, parent):
-        super().__init__(parent)
-        self.session = session
-        self.building = False
-        self.setWindowTitle("生成问题报告")
-        self.resize(640, 480)
-        layout = QVBoxLayout(self)
-        snapshot = session.snapshot
-        preview = Label("当前没有可预览的游戏画面")
-        frame = snapshot.frame
-        self.include = QCheckBox("附带此刻的游戏截图")
-        self.include.setEnabled(frame is not None)
-        if frame is not None:
-            import cv2
+    changed = Signal()
+    completed = Signal(str, object, str)
 
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            height, width = rgb.shape[:2]
-            image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format_RGB888)
-            preview.setPixmap(QPixmap.fromImage(image).scaled(
-                QSize(580, 240), Qt.KeepAspectRatio, Qt.SmoothTransformation,
-            ))
-        self.description = QPlainTextEdit()
-        self.description.setPlaceholderText("当时在做什么？画面停在哪里？")
-        self.status = Label("；".join(snapshot.warnings), word_wrap=True)
-        for widget in (preview, self.include, self.description, self.status):
-            layout.addWidget(widget)
-        row = QHBoxLayout()
-        self.cancel = Button("关闭")
-        self.resume = Button("继续原任务")
-        self.save = Button("生成报告", variant="primary")
-        self.cancel.clicked.connect(self.reject)
-        self.resume.clicked.connect(self.resume_task)
-        self.resume.setEnabled(session.can_resume())
-        self.save.clicked.connect(self.build)
-        for button in (self.cancel, self.resume, self.save):
-            row.addWidget(button)
-        layout.addLayout(row)
-        self.built.connect(self.on_built)
-        theme.install(self)
+    def __init__(self, state):
+        super().__init__(state)
+        self.state = state
+        self.session = None
+        self.result = None
+        self.busy = False
+        self.message = ""
+        self.description = ""
+        self.include = False
+        self.completed.connect(self.on_completed)
+
+    def run_job(self, action, work):
+        self.busy = True
+        self.changed.emit()
+
+        def run():
+            try:
+                result = work()
+            except Exception as error:
+                self.completed.emit(action, None, str(error) or type(error).__name__)
+            else:
+                self.completed.emit(action, result, "")
+
+        QThreadPool.globalInstance().start(run)
+
+    def prepare(self, executor, failure):
+        if self.session or og.app.start_controller.starting:
+            return
+        self.session = ReportSession(
+            DiagnosticsManager(project_root=Path.cwd(), output_dir=REPORTS,
+                               app_version=str(og.config["version"])),
+            executor, og.device_manager, self.state.evidence,
+            lambda: legacy_guard().blocking_message(force=True),
+        )
+        self.result = None
+        self.description = ""
+        self.message = "正在记录现场…"
+        og.app.diagnostic_pause = True
+        self.run_job("prepare", partial(self.session.prepare, failure))
 
     def build(self):
-        description = self.description.toPlainText()
-        include = self.include.isChecked()
-        self.building = True
-        self.status.setText("正在整理诊断日志…")
-        for widget in (self.cancel, self.resume, self.save, self.description, self.include):
-            widget.setEnabled(False)
+        if self.session and not self.busy and not self.result:
+            self.message = "正在整理诊断日志…"
+            self.run_job("build", partial(self.session.build, self.description, self.include))
 
-        def build_zip():
-            try:
-                result = self.session.build(description, include)
-            except Exception as error:
-                self.built.emit(None, str(error))
+    def on_completed(self, action, result, error):
+        self.busy = False
+        self.message = error
+        if action == "prepare":
+            if error:
+                self.finish(False)
+                return
             else:
-                self.built.emit(result, "")
+                self.include = result.frame is not None
+                self.message = "；".join(result.warnings)
+        elif not error:
+            self.result = result
+            copied = self.copy_message()
+            revealed = self.reveal_report(result.archive_path)
+            self.message = "报告已生成。"
+            self.message += "反馈文案已复制。" if copied else "请手动复制反馈文案。"
+            if not revealed:
+                self.message += "请手动打开报告目录。"
+            self.state.mark_reported(self.session.snapshot.report_context.get("failure_run"))
+        self.changed.emit()
 
-        QThreadPool.globalInstance().start(build_zip)
-
-    def on_built(self, result, error):
-        self.building = False
-        self.cancel.setEnabled(True)
-        self.resume.setEnabled(self.session.can_resume())
-        if error:
-            self.status.setText(error)
-            self.save.setEnabled(True)
-            self.description.setEnabled(True)
-            self.include.setEnabled(self.session.snapshot.frame is not None)
-        else:
-            QApplication.clipboard().setText(result.group_message)
-            self.status.setText(f"报告已生成，反馈文案已复制。\n{result.archive_path}")
-
-    def resume_task(self):
-        try:
-            self.session.finish(True)
-        except ValueError as error:
-            self.status.setText(str(error))
+    def finish(self, resume):
+        if not self.session or self.busy:
             return
-        self.accept()
-
-    def reject(self):
-        if not self.building:
-            super().reject()
-
-    def closeEvent(self, event):
-        if self.building:
-            event.ignore()
+        try:
+            self.session.finish(resume)
+        except ValueError as error:
+            self.message = str(error)
         else:
-            super().closeEvent(event)
+            self.session = None
+            og.app.diagnostic_pause = False
+        self.changed.emit()
+
+    def copy_message(self):
+        try:
+            QApplication.clipboard().setText(self.result.group_message)
+            return QApplication.clipboard().text() == self.result.group_message
+        except Exception:
+            return False
+
+    @staticmethod
+    def reveal_report(path):
+        try:
+            return path.is_file() and reveal_in_explorer(path.resolve())
+        except Exception:
+            return False
+
+
+def frame_pixmap(frame):
+    import cv2
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    return QPixmap.fromImage(QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888))
 
 
 class ReportTab(CustomTab):
     name = "问题报告"
-    icon = "bug"
-    failure_received = Signal(object)
+    icon = icon_path("page-report")
 
     def __init__(self):
         super().__init__()
+        self.flow = None
         self.failure = None
-        self.result = None
-        self.session = None
-        self.add_widget(Label("问题报告", "title"))
-        self.status = Label("记录游戏现场并暂停执行器，生成可供反馈的诊断 ZIP。", word_wrap=True)
-        self.add_widget(self.status)
+        self.shown_snapshot = None
+        self.vBoxLayout.setSpacing(12)
+        self.add_widget(Label(self.name, "title"))
+        capture_card = Card()
+        layout = QVBoxLayout(capture_card)
+        self.pending = Label("记录游戏现场并暂停执行器", "strong", word_wrap=True)
+        self.pending.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.pending)
         row = QHBoxLayout()
         self.capture = Button("记录现场", "camera", "primary")
-        self.copy = Button("复制反馈文案", "chat")
-        self.reveal = Button("打开报告目录", "folder")
         self.capture.clicked.connect(self.open_report)
-        self.copy.clicked.connect(self.copy_message)
-        self.reveal.clicked.connect(self.reveal_report)
-        for button in (self.capture, self.copy, self.reveal):
-            row.addWidget(button)
+        self.ignore = Button("忽略", size="small")
+        self.ignore.clicked.connect(self.ignore_failure)
+        self.spinner = ProgressRing()
+        for widget in (self.capture, self.ignore, self.spinner):
+            row.addWidget(widget)
         row.addStretch()
-        self.addLayout(row)
-        self.copy.setEnabled(False)
-        self.reveal.setEnabled(False)
-        self.failure_received.connect(self.on_failure)
-        self.evidence = og.my_app.diagnostic_evidence
-        notifier = self.failure_received.emit
-        self.evidence.failure_notifier = notifier
+        layout.addLayout(row)
+        self.add_widget(capture_card)
+        self.status = Label(role="secondary", word_wrap=True)
+        self.status.setTextFormat(Qt.PlainText)
+        self.add_widget(self.status)
 
-        def disconnect():
-            if self.evidence.failure_notifier is notifier:
-                self.evidence.failure_notifier = None
+        self.form = Card()
+        form = QVBoxLayout(self.form)
+        form.addWidget(Label("现场证据", "strong"))
+        self.evidence_row = QHBoxLayout()
+        self.thumbs = QHBoxLayout()
+        form.addLayout(self.evidence_row)
+        form.addLayout(self.thumbs)
+        self.live = QWidget()
+        live = QVBoxLayout(self.live)
+        live.setContentsMargins(0, 0, 0, 0)
+        self.preview = Label()
+        live.addWidget(self.preview)
+        option = QHBoxLayout()
+        option.addWidget(Label("附带此刻画面"))
+        self.include = Switch()
+        self.include.toggled.connect(self.update_draft)
+        option.addWidget(self.include)
+        option.addStretch()
+        live.addLayout(option)
+        form.addWidget(self.live)
+        form.addWidget(Label("问题描述", "strong"))
+        self.description = QPlainTextEdit()
+        self.description.setPlaceholderText("当时在做什么？画面停在哪里？")
+        self.description.setFixedHeight(88)
+        self.description.textChanged.connect(self.update_draft)
+        form.addWidget(self.description)
+        actions = QHBoxLayout()
+        self.count = Label(role="caption")
+        actions.addWidget(self.count, 1)
+        self.save = Button("生成诊断 ZIP", "bug", "primary")
+        self.save.clicked.connect(lambda: self.flow.build())
+        actions.addWidget(self.save)
+        form.addLayout(actions)
+        self.add_widget(self.form)
 
-        self.destroyed.connect(disconnect)
+        self.result_card = Card()
+        result = QVBoxLayout(self.result_card)
+        self.result_path = Label(role="strong", word_wrap=True)
+        result.addWidget(self.result_path)
+        buttons = QHBoxLayout()
+        for title, icon, callback in (("在文件夹中显示 ZIP", "folder", self.reveal),
+                                      ("再次复制文案", "chat", self.copy)):
+            button = Button(title, icon)
+            button.clicked.connect(callback)
+            buttons.addWidget(button)
+        buttons.addStretch()
+        result.addLayout(buttons)
+        self.add_widget(self.result_card)
+        controls = QHBoxLayout()
+        self.keep = Button("保持暂停")
+        self.resume = Button("继续原任务", "play")
+        self.keep.clicked.connect(lambda: self.flow.finish(False))
+        self.resume.clicked.connect(lambda: self.flow.finish(True))
+        controls.addWidget(self.keep)
+        controls.addWidget(self.resume)
+        controls.addStretch()
+        self.addLayout(controls)
+        self.add_widget(Label("最近报告", "subtitle"))
+        self.recent = QVBoxLayout()
+        self.addLayout(self.recent)
+        self.update_recent()
+        self.refresh()
 
-    def on_failure(self, failure):
-        self.failure = failure
-        text = f"{failure['task_name']} 执行失败，可生成问题报告。"
-        self.status.setText(text)
-        self.evidence.report_action("prompt_offered", failure["run"])
-        window = self.window()
-        show_toast(window, text, tone="warning",
-                   action=("查看", lambda: window.switch_to(self)), duration=8000)
+    def bind_state(self, state):
+        if not hasattr(state, "report_flow"):
+            state.report_flow = ReportFlow(state)
+        self.flow = state.report_flow
+        self.flow.changed.connect(self.refresh)
+        state.changed.connect(self.refresh)
+        self.refresh()
 
-    def open_report(self):
-        if self.session or og.app.start_controller.starting:
-            self.status.setText("请先等待游戏启动或当前报告处理完成。")
-            return
-        session = ReportSession(
-            DiagnosticsManager(project_root=Path.cwd(), output_dir=Path("logs/reports"),
-                               app_version=str(og.config["version"])),
-            self.executor, og.device_manager, self.evidence,
-            lambda: legacy_guard().blocking_message(force=True),
-        )
-        self.session = session
-        og.app.diagnostic_pause = True
-        try:
-            session.prepare(self.failure)
-            self.failure = None
-            dialog = ReportDialog(session, self)
+    @property
+    def session(self):
+        return self.flow.session if self.flow else None
+
+    def open_report(self, checked=False, failure=None):
+        if self.flow:
+            self.flow.prepare(self.executor, failure or self.failure)
+
+    def ignore_failure(self):
+        if self.failure:
+            self.flow.state.acknowledge(self.failure["run"])
+
+    def copy(self):
+        copied = self.flow.copy_message()
+        self.status.setText("反馈文案已复制。" if copied else "复制失败，请重试。")
+        self.status.show()
+
+    def reveal(self):
+        if not self.flow.reveal_report(self.flow.result.archive_path):
+            self.status.setText(f"请打开 {self.flow.result.archive_path.resolve()}")
+            self.status.show()
+
+    def update_draft(self):
+        if self.flow:
+            self.flow.description = self.description.toPlainText()
+            self.flow.include = self.include.isChecked()
+        size = len(self.description.toPlainText().strip())
+        self.count.setText(f"{size} / {MAX_DESCRIPTION_CHARS} 字 · 至少 5 字")
+        self.save.setEnabled(bool(self.flow and not self.flow.busy
+                                  and 5 <= size <= MAX_DESCRIPTION_CHARS))
+
+    def refresh(self):
+        flow = self.flow
+        records = flow.state.unresolved() if flow else []
+        self.failure = records[-1] if records else None
+        text = "记录游戏现场并暂停执行器"
+        if self.failure:
+            from src.ui.failure_alert import failure_detail
+
+            rec = self.failure
+            when = datetime.fromtimestamp(rec["time"]).strftime("%H:%M")
+            text = f"{when}　{rec['task_name']} · {failure_detail(rec)}"
+        self.pending.setText(text)
+        self.capture.setText("记录现场并开始" if self.failure else "记录现场")
+        self.capture.setEnabled(bool(flow and not self.session))
+        self.ignore.setVisible(bool(self.failure and not self.session))
+        busy = bool(flow and flow.busy)
+        self.spinner.setVisible(busy)
+        self.status.setText(flow.message if flow else "")
+        self.status.setVisible(bool(self.status.text()))
+        snapshot = self.session.snapshot if self.session and not busy else self.shown_snapshot
+        result = flow.result if flow else None
+        if snapshot is not self.shown_snapshot:
+            self.shown_snapshot = snapshot
+            if snapshot:
+                self.show_snapshot(snapshot)
+        ready = bool(self.session and snapshot)
+        if not ready:
+            self.live.hide()
+        self.form.setVisible(bool(ready and not result))
+        self.form.setEnabled(not busy)
+        self.keep.setVisible(ready)
+        self.resume.setVisible(ready)
+        self.keep.setEnabled(not busy)
+        self.resume.setEnabled(bool(ready and not busy and self.session.can_resume()))
+        self.result_card.setVisible(bool(result))
+        if result:
+            self.result_path.setText(result.archive_path.name)
+            self.update_recent()
+        if not self.session:
+            self.shown_snapshot = None
+
+    @staticmethod
+    def clear_row(layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            if widget := item.widget():
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def show_snapshot(self, snap):
+        self.clear_row(self.evidence_row)
+        self.clear_row(self.thumbs)
+        logs = snap.logs or {}
+        frames = [f for f in logs.get("failure_frames", ()) if f.get("data")]
+        files = logs.get("files", {})
+        chips = [f"故障截图 ×{len(frames)}", f"运行事件 ×{len(snap.runtime_events)}"]
+        if any(name.endswith("incidents.log") for name in files):
+            chips.append("incidents.log 已留存")
+        if any(name.endswith("recent.log") for name in files):
+            chips.append("运行日志")
+        for text in chips:
+            self.evidence_row.addWidget(Pill(text))
+        self.evidence_row.addStretch()
+        for frame in frames[:4]:
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(base64.b64decode(frame["data"])):
+                continue
+            thumb = QToolButton()
+            thumb.setIcon(QIcon(pixmap))
+            thumb.setIconSize(QSize(96, 60))
+            thumb.setToolTip(frame.get("reason", "故障截图"))
+            thumb.clicked.connect(partial(self.show_image, pixmap))
+            self.thumbs.addWidget(thumb)
+        self.thumbs.addStretch()
+        self.live.setVisible(snap.frame is not None)
+        if snap.frame is not None:
+            self.preview.setPixmap(frame_pixmap(snap.frame).scaled(
+                480, 180, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.preview.clear()
+        description, include = self.flow.description, self.flow.include
+        self.description.setPlainText(description)
+        self.include.setChecked(include)
+        self.update_draft()
+
+    def show_image(self, pixmap, checked=False):
+        width = min(780, self.window().width() - 64)
+        dialog = Dialog(self, "故障截图", ok_text="关闭", width=width)
+        view = Label()
+        view.setPixmap(pixmap.scaled(width - 48, self.window().height() - 180,
+                                     Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        dialog.body.addWidget(view)
+        dialog.set_cancel_visible(False)
+        dialog.accepted.connect(dialog.deleteLater)
+        dialog.rejected.connect(dialog.deleteLater)
+        dialog.open()
+
+    def update_recent(self):
+        self.clear_row(self.recent)
+        files = []
+        for path in REPORTS.glob("*.zip"):
             try:
-                dialog.exec()
-            finally:
-                dialog.deleteLater()
-            if session.result:
-                self.result = session.result
-                self.status.setText(str(self.result.archive_path.resolve()))
-                self.copy.setEnabled(True)
-                self.reveal.setEnabled(True)
-        except Exception as error:
-            self.status.setText(f"记录现场失败：{error}")
-        finally:
-            session.finish(False)
-            og.app.diagnostic_pause = False
-            self.session = None
-
-    def copy_message(self):
-        if self.result:
-            QApplication.clipboard().setText(self.result.group_message)
-
-    def reveal_report(self):
-        from ok.util.explorer import reveal_in_explorer
-
-        if self.result and self.result.archive_path.is_file():
-            reveal_in_explorer(self.result.archive_path.resolve())
+                files.append((path.stat(), path))
+            except OSError:
+                continue
+        for stat, path in sorted(files, key=lambda item: item[0].st_mtime, reverse=True)[:3]:
+            card = Card()
+            row = QHBoxLayout(card)
+            when = datetime.fromtimestamp(stat.st_mtime).strftime("%m-%d %H:%M")
+            row.addWidget(Label(path.name, "strong"), 1)
+            row.addWidget(Label(f"{when} · {stat.st_size / 1024:.0f} KB", "caption"))
+            button = Button("打开目录", "folder", size="small")
+            button.clicked.connect(lambda checked=False, p=path: ReportFlow.reveal_report(p))
+            row.addWidget(button)
+            self.recent.addWidget(card)
+        if not files:
+            self.recent.addWidget(Label("还没有生成过报告", "secondary"))

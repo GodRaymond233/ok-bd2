@@ -25,8 +25,17 @@ class Globals:
 
     def on_show_main_window(self, window):
         from src.compat.starter_wait_ui import StarterWaitDialog
+        from src.ui.failure_alert import FailureBanner, FailureState
+        from src.ui.task_dialogs import install_task_actions
+        from src.ui.task_icons import apply_task_icons
 
         self.starter_wait = StarterWaitDialog(window)
+        apply_task_icons(og.executor)
+        install_task_actions(og.executor)
+        if not hasattr(self, "failure_state"):
+            self.failure_state = FailureState(self.diagnostic_evidence)
+        if not window.findChild(FailureBanner):
+            window.failure_banner = FailureBanner(window, self.failure_state)
 
     def stop(self):
         self.diagnostic_evidence.stop()

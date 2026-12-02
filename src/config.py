@@ -26,6 +26,7 @@ from src.game_path import calculate_pc_exe_path
 from src.interaction.BD2Interaction import BD2Interaction
 from src.process_feature import process_feature
 from src.telemetry import TELEMETRY_OPTION, TELEMETRY_OPTION_DESCRIPTION
+from src.ui.task_icons import DAILY_COLOR, FAILURE_PROMPT_OPTION, GROUPS
 
 # This marker is replaced with the Git tag when PyAppify creates the update
 # repository.  Source checkouts always read the project version from pyproject.
@@ -75,6 +76,7 @@ basic_options = create_basic_options()
 basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
 basic_options.default_config[TELEMETRY_OPTION] = True
+basic_options.default_config[FAILURE_PROMPT_OPTION] = True
 basic_options.default_config["Start/Stop"] = "None"
 basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
 basic_options.config_description = dict(basic_options.config_description or {})
@@ -88,6 +90,7 @@ basic_options.config_type["游戏窗口校准"] = {
     "type": "button", "callback": open_resolution_dialog, "group": "Game",
 }
 basic_options.config_type[TELEMETRY_OPTION] = {"group": "Application"}
+basic_options.config_type[FAILURE_PROMPT_OPTION] = {"group": "Application"}
 
 def blur_area(width, height):
     return Box(width * 0, height * 0.9769, to_x=width * 0.0943, to_y=height * 1)
@@ -102,9 +105,8 @@ config = {
     "custom_tabs": [["src.ui.daily", "DailyTab"], ["src.ui.report", "ReportTab"]],
     "task_category_icons": {"all": "grid", "onetime": "play", "trigger": "pulse"},
     "task_category_colors": {
-        "all": "#3484b5", "onetime": "#377cb8", "trigger": "#9360af",
-        "group:日常/周常": "#25816d", "group:自动刷级": "#b06b23",
-        "group:启动": "#507bb0", "group:测试": "#65788a", "group:上游扩展": "#8360a8",
+        "all": DAILY_COLOR, "onetime": DAILY_COLOR, "trigger": GROUPS["启动"][1],
+        **{f"group:{name}": GROUPS[name][1] for name in ("日常/周常", "自动刷级", "领奖与互动", "启动")},
     },
     "config_folder": "configs",
     "global_configs": [basic_options],
@@ -208,8 +210,6 @@ config = {
         ["src.tasks.MailRewardTask", "MailRewardTask"],
         ["src.tasks.MainStoryFarmTask", "MainStoryFarmTask"],
         ["src.tasks.GlutalkTask", "GlutalkTask"],
-        ["src.tasks.BD2InputTestTask", "BD2MouseClickInputTestTask"],
-        ["src.tasks.BD2InputTestTask", "BD2MouseWheelInputTestTask"],
         ["src.tasks.LauncherTask", "LauncherTask"],
     ],
     "trigger_tasks": [
