@@ -897,6 +897,33 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertTrue(navigator._navigate_collection_target(card, target).success)
                 self.assertEqual(expected, events)
 
+    def test_chapter_eighteen_walks_home_only_from_the_verified_approach(self):
+        card = CARD_BY_ID["Q_sp18"]
+        town, sanctuary, memory = card.targets
+        arrived = NavigationResult(True, ScreenState.SANDBOX)
+        failed = NavigationResult(False, ScreenState.SANDBOX, "出口未确认")
+        for current, walk_ok, expected_walks, expected_portals in (
+            (sanctuary.key, True, 1, 0), (sanctuary.key, False, 1, 1),
+            (memory.key, True, 0, 1), (None, True, 0, 1), (town.key, True, 0, 0),
+        ):
+            with self.subTest(current=current, walk_ok=walk_ok):
+                nav = frame_navigator(np.full((8, 8, 3), 100, np.uint8))
+                nav._detect_map_page_mode = Mock(
+                    return_value=SimpleNamespace(mode=MapPageMode.UNKNOWN)
+                )
+                nav._restore_navigation_field = Mock(return_value=arrived)
+                nav.current_collection_target = Mock(return_value=current)
+                nav._walk_to_collection_map = Mock(return_value=arrived if walk_ok else failed)
+                nav._open_teleport_map_anywhere = Mock(return_value=arrived)
+                nav._confirm_collection_arrival = Mock(return_value=arrived)
+                result = nav._navigate_collection_target(card, town, current_target=sanctuary)
+                self.assertTrue(result.success)
+                nav.current_collection_target.assert_called_once_with(card)
+                self.assertEqual(expected_walks, nav._walk_to_collection_map.call_count)
+                self.assertEqual(expected_portals, nav._open_teleport_map_anywhere.call_count)
+                if expected_walks:
+                    nav._walk_to_collection_map.assert_called_once_with(card, sanctuary, town)
+
     def test_chapter_eighteen_recovers_the_circle_before_changing_maps(self):
         card = CARD_BY_ID["Q_sp18"]
         town, sanctuary, memory = card.targets
