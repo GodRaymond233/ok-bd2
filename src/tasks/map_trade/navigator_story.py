@@ -10,6 +10,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.map_trade import event_card_art
 from src.tasks.map_trade.card_status import (
     CardActionState,
@@ -186,6 +187,12 @@ class StoryCardNavigationMixin:
             BATTLE_GAMEPLAY_CATEGORY_LABEL,
             LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
             LIFE_GAMEPLAY_CATEGORY_LABEL,
+            RECENT_CATEGORY_HIGHLIGHT_REGION,
+            RECENT_CATEGORY_LABEL,
+            SHOPKEEPER_CATEGORY_HIGHLIGHT_REGION,
+            SHOPKEEPER_CATEGORY_LABEL,
+            WEEKLY_REWARD_CATEGORY_HIGHLIGHT_REGION,
+            WEEKLY_REWARD_CATEGORY_LABEL,
         )
 
         normalized = normalize_text(self.vision.simplify(text))
@@ -198,6 +205,9 @@ class StoryCardNavigationMixin:
         if not Vision.evaluate_frame_geometry(frame).accepted:
             return text, ()
         regions = {
+            RECENT_CATEGORY_LABEL: RECENT_CATEGORY_HIGHLIGHT_REGION,
+            WEEKLY_REWARD_CATEGORY_LABEL: WEEKLY_REWARD_CATEGORY_HIGHLIGHT_REGION,
+            SHOPKEEPER_CATEGORY_LABEL: SHOPKEEPER_CATEGORY_HIGHLIGHT_REGION,
             BATTLE_GAMEPLAY_CATEGORY_LABEL: BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
             LIFE_GAMEPLAY_CATEGORY_LABEL: LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
         }
@@ -292,7 +302,7 @@ class StoryCardNavigationMixin:
                 return False
             centers.append(matches[0])
         return (
-            all(0 < x < w and 0.77 <= y / h <= 0.85 for x, y in centers)
+            all(0 < x < w and 0.73 <= y / h <= 0.85 for x, y in centers)
             and all(a[0] < b[0] for a, b in zip(centers, centers[1:]))
             and max(y for _, y in centers) - min(y for _, y in centers) <= h * 0.015
             and all(0.04 <= (b[0] - a[0]) / w <= 0.16
@@ -342,6 +352,7 @@ class StoryCardNavigationMixin:
 
     def _click_quick_switch(self, timeout: float, after_sleep: float) -> bool:
         end_at = monotonic() + max(0.0, timeout)
+        retried_unsent = False
         while monotonic() <= end_at:
             frame = self.vision.capture()
             result = self._find_quick_switch_button(frame)
@@ -374,7 +385,18 @@ class StoryCardNavigationMixin:
                 f"center={consensus.center}; hits={consensus.hit_count}/"
                 f"{consensus.sample_count}; spread={consensus.center_spread:.1f}",
             )
-            self.vision.click_client(consensus.center, shape, after_sleep=after_sleep)
+            try:
+                self.vision.click_client(consensus.center, shape, after_sleep=after_sleep)
+            except InputTargetChanged as exc:
+                if not exc.input_not_dispatched:
+                    raise
+                if retried_unsent:
+                    return False
+                retried_unsent = True
+                end_at = monotonic() + max(0.0, timeout)
+                self._status("快速切换按钮", "点击未发送，重新识别入口")
+                self.task.sleep(0.35)
+                continue
             return True
         return False
 
@@ -501,7 +523,14 @@ class StoryCardNavigationMixin:
                 return False
             # 合并OCR框不能定位单个标签；已确认完整菜单时使用本项目标定点。
             target = (targets[0][0] / width, targets[0][1] / height) if targets else point
-            self.task.operate_click(*target, after_sleep=0.5)
+            try:
+                self.task.operate_click(*target, after_sleep=0.5)
+            except InputTargetChanged as exc:
+                if not exc.input_not_dispatched:
+                    raise
+                self._status("卡带类别选择", "点击未发送，重新识别类别")
+                self.task.sleep(0.35)
+                continue
             if self._wait_for_cartridge_category(category=category, warn=False):
                 return True
         self._status("卡带类别选择", f"两次点击后仍未确认{label}")
@@ -2218,7 +2247,7 @@ class StoryCardNavigationMixin:
             ),
         )
         self.vision.click_client(
-            badge.best.result.center,
+            located.badge.best.result.center,
             badge_frame.shape,
             after_sleep=1.0,
         )
@@ -2550,22 +2579,19 @@ class StoryCardNavigationMixin:
             if not sandbox.success:
                 return sandbox
 
-        self._status("导航状态", "从卡带箱庭识别快速切换按钮")
-        if not self._click_quick_switch(
-            timeout=QUICK_SWITCH_CLICK_TIMEOUT,
-            after_sleep=QUICK_SWITCH_CLICK_AFTER_SLEEP,
-        ):
-            return NavigationResult(
-                False,
-                ScreenState.SANDBOX,
-                "卡带箱庭内未稳定识别到快速切换按钮",
+        for attempt in range(2):
+            self._status("导航状态", "从卡带箱庭识别快速切换按钮")
+            opened = self._click_quick_switch(
+                timeout=QUICK_SWITCH_CLICK_TIMEOUT,
+                after_sleep=QUICK_SWITCH_CLICK_AFTER_SLEEP,
             )
-        if not self._wait_for_quick_switch_page():
-            return NavigationResult(
-                False,
-                self.classify(),
-                "点击快速切换按钮后未确认卡带选择页",
-            )
+            if opened and self._wait_for_quick_switch_page():
+                break
+            state = self.classify()
+            if attempt or state != ScreenState.SANDBOX:
+                reason = ("点击快速切换按钮后未确认卡带选择页" if opened
+                          else "卡带箱庭内未稳定识别到快速切换按钮")
+                return NavigationResult(False, state, reason)
 
         if not self._ensure_cartridge_category(category):
             return NavigationResult(

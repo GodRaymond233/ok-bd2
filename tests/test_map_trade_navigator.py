@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.map_trade.event_card_art import find_card
 from src.tasks.map_trade.models import (
     CARD_BY_ID,
@@ -127,6 +128,7 @@ class NavigationImageTest(unittest.TestCase):
                 vision = Vision(task)
                 vision.click_client = lambda center, shape, **_kwargs: clicks.append(center)
                 navigator = Navigator(task, vision)
+                navigator.classify = Mock(return_value=ScreenState.UNKNOWN)
                 navigator._wait_for_quick_switch_page = lambda: page_ready
                 navigator._select_cartridge_category = lambda *_args: page_ready
                 result = navigator.open_cartridge_quick_switcher_from_sandbox(
@@ -151,6 +153,25 @@ class NavigationImageTest(unittest.TestCase):
         self.assertFalse(navigator.open_cartridge_quick_switcher_from_sandbox().success)
         navigator._find_quick_switch_button.assert_not_called()
         self.assertEqual([], clicks)
+
+    def test_quick_switch_resamples_an_unsent_click_and_retries_an_unchanged_field(self):
+        clock = FakeClock()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        click = Mock(side_effect=[InputTargetChanged("未发送"), None, None])
+        navigator = frame_navigator(frame, clock, click_client=click)
+        first = MatchResult(0.98, (500, 950), (44, 36))
+        moved = MatchResult(0.98, (600, 950), (44, 36))
+        navigator._find_quick_switch_button = Mock(side_effect=[first] * 2 + [moved] * 4)
+        navigator.classify = Mock(return_value=ScreenState.SANDBOX)
+        navigator._wait_for_quick_switch_page = Mock(side_effect=[False, True])
+        navigator._ensure_cartridge_category = Mock(return_value=True)
+        with patch("src.tasks.map_trade.navigator_story.monotonic", clock):
+            result = navigator.open_cartridge_quick_switcher_from_sandbox(
+                sandbox_already_confirmed=True,
+            )
+        self.assertTrue(result.success)
+        self.assertEqual([first.center, moved.center, moved.center],
+                         [c.args[0] for c in click.call_args_list])
 
     def test_event_cover_replay_handles_playing_card_scaling_and_absence(self):
         band = load_bgr(ROOT / "tests/fixtures/quick_switch/event_bar_video_1080.png")

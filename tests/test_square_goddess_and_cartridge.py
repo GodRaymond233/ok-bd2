@@ -65,11 +65,15 @@ class CartridgeFixtureTest(unittest.TestCase):
     def test_only_selected_category_is_highlighted(self):
         battle = BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION
         life = LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION
+        # 2026-08-14 fixtures predate the inserted 「每周奖励」 tab (+228px X) and
+        # bottom toggle bar (-45px Y); shift the tab strip to the 2026-12-03 layout.
         for name, selected, other in (("battle", battle, life), ("life", life, battle)):
             with self.subTest(category=name):
-                frame = cv2.imread(str(FIXTURES / f"{name}_gameplay_selected_fhd.png"))
-                self.assertIsNotNone(frame)
-                self.assertEqual((REFERENCE_HEIGHT, REFERENCE_WIDTH), frame.shape[:2])
+                raw = cv2.imread(str(FIXTURES / f"{name}_gameplay_selected_fhd.png"))
+                self.assertIsNotNone(raw)
+                self.assertEqual((REFERENCE_HEIGHT, REFERENCE_WIDTH), raw.shape[:2])
+                frame = np.zeros_like(raw)
+                frame[795:870, 1050:1465] = raw[840:915, 822:1237]
                 self.assertGreaterEqual(
                     category_highlight_ratio(frame, selected), GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO
                 )
