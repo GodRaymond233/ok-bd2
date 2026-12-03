@@ -26,6 +26,7 @@ from src.icons import TaskIcon
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.glutalk_vision import (
     AVAILABLE_TASK_DEFAULT_KEYWORDS,
+    AVAILABLE_TASK_RELATIVE_ROI,
     TalkAction,
     available_task_point,
     classify_talk_page,
@@ -79,6 +80,8 @@ UNLOCK_BACK_TEMPLATE = TemplateSpec(
 UNLOCK_CLOSE_POINT = (0.924, 0.564)
 
 UNLOCK_ATTEMPTS = 3
+LIST_SCROLL_POINT = (0.38, 0.56)
+LIST_SCROLL_MAX = 8
 
 
 class GlutalkTask(TaskVisionMixin, BaseBD2Task):
@@ -176,6 +179,18 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         if reason and reason != self._last_diagnostic:
             self.info_set("页面判定诊断", reason)
             self._last_diagnostic = reason
+
+    @staticmethod
+    def _list_sample(frame):
+        if frame is None or getattr(frame, "ndim", 0) < 2:
+            return None
+        height, width = frame.shape[:2]
+        x1, y1, x2, y2 = AVAILABLE_TASK_RELATIVE_ROI
+        crop = frame[int(height * y1) : int(height * y2), int(width * x1) : int(width * x2)]
+        if not crop.size:
+            return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+        return cv2.resize(gray, (32, 48), interpolation=cv2.INTER_AREA)
 
     def _keywords(self) -> tuple[str, ...]:
         raw = str(self.config.get("可对话关键词", ""))
@@ -411,6 +426,9 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         unreadable_quota = 0
         unlock_attempts = 0
         conversation_attempts: dict[tuple[float, float], int] = {}
+        list_scrolls = 0
+        last_list_sample = None
+        stable_list_scrolls = 0
 
         while monotonic() < end_at:
             frame, boxes, text = self._read()
@@ -597,6 +615,32 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
 
             if action is None:
                 if (
+                    view.page == "list"
+                    and unread is not None and unread > 0
+                    and not conversation_attempts
+                    and list_scrolls < LIST_SCROLL_MAX
+                    and stable_list_scrolls < 2
+                ):
+                    sample = self._list_sample(frame)
+                    if (
+                        sample is not None and last_list_sample is not None
+                        and float(cv2.absdiff(sample, last_list_sample).mean()) < 1.0
+                    ):
+                        stable_list_scrolls += 1
+                    else:
+                        stable_list_scrolls = 0
+                    if stable_list_scrolls < 2:
+                        list_scrolls += 1
+                        last_list_sample = sample
+                        idle = 0
+                        self.info_set(
+                            "可对话证据",
+                            f"未读消息 {unread}，向下滚动左侧列表查找"
+                            f"（第 {list_scrolls}/{LIST_SCROLL_MAX} 次）",
+                        )
+                        self.scroll_client(LIST_SCROLL_POINT, -3, count=2, after_sleep=0.55)
+                        continue
+                if (
                     remaining == 0 and (unread == 0 or unread is None)
                     and not character_attempts and not conversation_attempts
                     and not encounter_attempts and not encounter_confirm_attempts
@@ -629,6 +673,9 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
 
             reply_state = None
+            list_scrolls = 0
+            last_list_sample = None
+            stable_list_scrolls = 0
             if action.kind == "reply":
                 reply_state = (action.evidence, reply_message_state(boxes, width, height))
                 if (replies.pending is not None and replies.pending[0] == reply_state[0]
