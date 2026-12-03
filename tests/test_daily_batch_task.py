@@ -130,12 +130,32 @@ class DailyBatchTaskTest(unittest.TestCase):
                 )
                 self.assertEqual(result, task.run())
                 self.assertEqual(
-                    [("first", True)] + ([("later", True)] if result or recovered else []), calls
+                    [("first", True)] + ([("later", True)] if result else []), calls
                 )
+                self.assertEqual(int(result), first.recover_daily_home.call_count)
+                if not result:
+                    self.assertEqual("stopped", task.skip_reasons()["later"]["reason"])
                 self.assertIs(configs[0], first.config)
                 self.assertIs(configs[1], later.config)
                 self.assertFalse(first.config["启用"])
                 self.assertFalse(later.config["启用"])
+
+    def test_exception_stops_the_batch_without_attempting_home_recovery(self):
+        calls = []
+        first = _ChildTask("first", calls)
+        later = _ChildTask("later", calls)
+        first.run = mock.Mock(side_effect=RuntimeError("failure"))
+        first.recover_daily_home = mock.Mock(return_value=True)
+        task, _ = self.make_task(
+            {str: first, MapCollectionTask: later},
+            (DailyBatchChild("first", str), DailyBatchChild("later", MapCollectionTask)),
+            {"启用": True},
+        )
+        self.assertFalse(task.run())
+        first.recover_daily_home.assert_not_called()
+        self.assertEqual([], calls)
+        self.assertEqual("first", task.info["失败"])
+        self.assertEqual("stopped", task.skip_reasons()["later"]["reason"])
 
     def test_pvp_settlement_skips_in_both_modes_without_home_or_completion(self):
         for mode in (RUN_MODE_ALL, RUN_MODE_INCOMPLETE):

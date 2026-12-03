@@ -14,7 +14,7 @@ STAGES = (15, 10, 5)
 QUICK_BATTLE_STEP = "活动快速战斗"
 HOME_BANNER_ROI = (0.68, 0.42, 0.99, 0.85)
 STAGE_LIST = (0.122, 0.09, 0.158, 0.995)
-AP_COUNTER = (0.891, 0.016, 0.956, 0.082)
+AP_COUNTER = (0.86, 0.016, 0.956, 0.082)
 QUICK_BUTTON_BOUNDS = (0.49, 0.88, 0.67, 0.96)
 FREE_AP_SWITCH = (0.650, 0.351)
 MENU_BACK_POINT = (0.090, 0.046)
@@ -209,7 +209,8 @@ class ActivityScreen:
 
     @cached_property
     def ap(self):
-        number, _ = self.find(r"(\d{1,3})/(\d{1,3})", AP_COUNTER)
+        # The adjacent +N may appear in the same OCR box as the free-AP counter.
+        number, _ = self.find(r"(\d{1,3})/(\d{1,3})(?:\+\d{1,3})?", AP_COUNTER)
         if number:
             count, capacity = map(int, number.groups())
             if 0 <= count <= capacity and capacity > 0:
