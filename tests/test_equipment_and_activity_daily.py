@@ -771,6 +771,23 @@ class EquipmentFlowTest(unittest.TestCase):
 
 
 class ActivityFlowTest(unittest.TestCase):
+    def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        for text, x, expected in (
+            ("0/5", .886, (0, 5)),
+            ("0/5 +24", .903, (0, 5)),
+            ("3/5+24", .903, (3, 5)),
+            ("5+24", .912, None),
+            ("6/5+24", .903, None),
+            ("12:55", .885, None),
+            ("0/5", .832, None),
+        ):
+            with self.subTest(text=text, x=x):
+                box = SimpleNamespace(
+                    name=text, x=x*1920-12, y=.046*1080-8, width=24, height=16,
+                )
+                self.assertEqual(expected, ActivityScreen(frame, [box]).ap)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

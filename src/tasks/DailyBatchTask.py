@@ -168,7 +168,7 @@ class DailyBatchTask(BaseTask):
         """Why each child of the current or last run was skipped, by config key.
 
         ``reason`` is ``off`` (not taking part), ``stopped`` (an earlier child failed and
-        could not return home), ``done`` (completed this cycle), ``settlement`` (the weekly
+        stopped the batch), ``done`` (completed this cycle), ``settlement`` (the weekly
         PVP closure), ``cocktail`` (battle skipped) or ``not_due`` (failure back-off). Kept in
         memory until the next run.
         """
@@ -358,10 +358,11 @@ class DailyBatchTask(BaseTask):
                         failed.append(child.config_key)
                         publish_outcome()
                         self.log_warning(f"一键完成日常：{child.config_key} 失败。")
-                at_home = self._finish_child_at_home(task)
-                if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
-                    settled_for_run.append(child.config_key)
-                stop_remaining = child_result is False and not at_home
+                stop_remaining = child_result is False
+                if not stop_remaining:
+                    at_home = self._finish_child_at_home(task)
+                    if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
+                        settled_for_run.append(child.config_key)
             except (TaskDisabledException, FinishedException):
                 raise
             except Exception as exc:
@@ -369,7 +370,7 @@ class DailyBatchTask(BaseTask):
                 child_finished = time.time()
                 failed.append(child.config_key)
                 publish_outcome()
-                stop_remaining = not self._finish_child_at_home(task)
+                stop_remaining = True
                 self.log_error(
                     f"一键完成日常：{child.config_key} 异常。",
                     exc,
@@ -396,8 +397,7 @@ class DailyBatchTask(BaseTask):
         self.info_set("当前子任务", "-")
         publish_outcome()
         if failed:
-            self.info_set("状态", "一键完成日常中止。" if stop_remaining
-                          else f"一键完成日常执行结束，{len(failed)} 项失败。")
+            self.info_set("状态", "一键完成日常中止。")
             return False
 
         self.info_set("状态", "一键完成日常完成。")
