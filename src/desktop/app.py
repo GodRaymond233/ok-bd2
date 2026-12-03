@@ -605,6 +605,8 @@ def adapt_runtime(runtime, legacy_check=None, starter_wait=None):
     original_select_capture = runtime.select_capture
 
     def select_capture(method):
+        if runtime.child_session is not None and method != "ChildSession":
+            runtime.child_session.settings["auto_open"] = False
         if method == AUTO_CAPTURE:
             runtime.device_manager.set_capture(AUTO_CAPTURE_CONFIG)
             return runtime.capture_ui()
