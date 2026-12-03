@@ -739,5 +739,38 @@ class GlutalkTest(unittest.TestCase):
         self.assertIsNotNone(action)
         self.assertEqual("dismiss_reward", action.kind)
 
+    def test_glutalk_scrolls_left_list_when_unread_badge_is_offscreen(self):
+        from src.tasks.GlutalkTask import LIST_SCROLL_POINT
+
+        task = make_probe_task()
+        task.config["无动作判定轮数"] = 2
+        task.operate_click = Mock(return_value=True)
+        task.scroll_client = Mock()
+        frame1 = np.full((1000, 1000, 3), 20, dtype=np.uint8)
+        frame2 = np.full((1000, 1000, 3), 60, dtype=np.uint8)
+        reads = iter([
+            (frame1, [box("GLU TALK", 200, 250), box("未读消息 1", 260, 310),
+                      box("开始对话吧", 680, 560)],
+             "GLU TALK 未读消息 1 开始对话吧"),
+            (frame2, [box("GLU TALK", 200, 250), box("未读消息 1", 260, 310),
+                      box("1", 508, 567)],
+             "GLU TALK 未读消息 1 1"),
+            (frame2, [box("GLU TALK", 200, 250), box("EP1.对话结束", 660, 760)],
+             "GLU TALK EP1.对话结束"),
+        ])
+        task._read = lambda: next(reads)
+        clock = iter(range(1, 20)).__next__
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            result = task._advance_stage(1, 100.0)
+        self.assertEqual("ended", result)
+        task.scroll_client.assert_called_once_with(
+            LIST_SCROLL_POINT, -3, count=2, after_sleep=0.55,
+        )
+        self.assertTrue(
+            any(c.kwargs.get("name") == "格鲁TALKconversation"
+                for c in task.operate_click.call_args_list)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
