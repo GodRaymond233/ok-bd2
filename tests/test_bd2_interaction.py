@@ -92,6 +92,25 @@ class InputTest(unittest.TestCase):
         self.set_cursor = self.enterContext(patch.object(win_input, "SetCursorPos"))
         self.api_set = self.enterContext(patch.object(win32api, "SetCursorPos"))
         self.enterContext(patch.object(win32api, "GetCursorPos", return_value=(1, 2)))
+        self.enterContext(patch.object(win32api, "GetAsyncKeyState", return_value=0))
+
+    def test_standard_input_waits_for_alt_without_blocking_windows_input(self):
+        interaction, calls = make_interaction()
+        alt_down = True
+
+        def read_key(key):
+            return 0x8000 if key == win32con.VK_MENU and alt_down else 0
+
+        def release_alt(_):
+            nonlocal alt_down
+            alt_down = False
+            calls.append("released")
+
+        with patch.object(win32api, "GetAsyncKeyState", side_effect=read_key):
+            interaction.operate(
+                lambda: calls.append("click"), block=True, input_wait=release_alt,
+            )
+        self.assertEqual(["released", "click", "restore_cursor"], calls)
 
     def test_child_session_drag_and_wheel_use_only_the_child_mouse(self):
         from ok.device.interaction_methods.child_session import ChildSessionInteraction
@@ -163,7 +182,7 @@ class InputTest(unittest.TestCase):
                             task.operate_click(0.5, 0.5, require_fresh_target=True)
                         self.assertTrue(caught.exception.input_not_dispatched)
                     self.assertEqual(int(accepted), task.click.call_count)
-                    self.assertEqual(mode == CLICK_MODE_STANDARD, "unblock_input" in calls)
+                    self.assertNotIn("block_input", calls)
                     self.assertFalse(interaction._operating)
 
     def test_capture_only_publishes_frames_from_an_accessible_input_desktop(self):
@@ -215,30 +234,15 @@ class InputTest(unittest.TestCase):
                     self.assertEqual(0.0, task._active_time(lambda: now[0]))
                     self.assertEqual([], calls)
 
-    def test_operate_tracks_lock_ownership_and_propagates_callback_errors(self):
+    def test_operate_waits_for_mouse_and_propagates_cancellation_and_callback_errors(self):
         for name, buttons, error, expected in (
-            ("held", [True, False, False], None, ["wait", "block", "outer", "restore", "unblock"]),
-            (
-                "race",
-                [False, True, False, False],
-                None,
-                ["block", "unblock", "wait", "block", "outer", "restore", "unblock"],
-            ),
-            ("denied", [False], RuntimeError, ["block", "restore"]),
+            ("held", [True, False], None, ["wait", "outer", "restore"]),
             ("cancel", [True], TaskDisabledException, ["wait", "restore"]),
-            (
-                "nested",
-                [False, False],
-                ValueError,
-                ["block", "outer", "inner", "restore", "unblock"],
-            ),
-            ("unhealthy", [False, False], RuntimeError, ["block", "outer", "restore", "unblock"]),
+            ("nested", [False, False], ValueError, ["outer", "inner", "restore"]),
         ):
             with self.subTest(scenario=name):
                 interaction, calls = make_interaction()
                 interaction._mouse_buttons_down = Mock(side_effect=buttons)
-                interaction.block_input = lambda: calls.append("block") or name != "denied"
-                interaction.unblock_input = lambda: calls.append("unblock") or name != "unhealthy"
                 interaction._restore_cursor = lambda: calls.append("restore")
 
                 def wait(_):
@@ -258,10 +262,6 @@ class InputTest(unittest.TestCase):
                 self.assertEqual(expected, calls)
                 self.assertFalse(interaction._operating)
                 self.assertTrue(interaction.wait_until_idle(0))
-                if name == "unhealthy":
-                    with self.assertRaises(RuntimeError):
-                        interaction.operate(outer)
-                    self.assertEqual(expected, calls)
 
     def test_cursor_admission_recovers_times_out_or_propagates_cancellation(self):
         locked = win32api.error(5, "GetCursorPos", "denied")
@@ -304,9 +304,7 @@ class InputTest(unittest.TestCase):
                     self.set_cursor.assert_not_called()
                     self.assertEqual(0 if error is win32api.error else 1, status.call_count)
                 else:
-                    self.assertEqual(
-                        ["block_input", "click", "restore_cursor", "unblock_input"], calls
-                    )
+                    self.assertEqual(["click", "restore_cursor"], calls)
                     self.assertTrue(interaction._activate_required)
                     self.assertEqual((7, 8) if reads else (1, 2), interaction.cursor_position)
                     self.assertEqual(2, status.call_count)
@@ -329,7 +327,48 @@ class InputTest(unittest.TestCase):
             [win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP],
             [c.args[1] for c in post.call_args_list],
         )
-        self.assertEqual(["block_input", "restore_cursor", "unblock_input"], calls)
+        self.assertEqual(["restore_cursor"], calls)
+
+    def test_user_pointer_move_cancels_prepared_click_and_keeps_new_position(self):
+        interaction, _ = make_interaction()
+        interaction._restore_cursor = BD2Interaction._restore_cursor.__get__(interaction)
+        interaction.capture = SimpleNamespace(get_abs_cords=lambda x, y: (x, y))
+        interaction.try_activate = Mock()
+        interaction.post = Mock()
+        self.get_cursor.side_effect = [(1, 2), (40, 50), (40, 50)]
+        with patch.object(win_input.time, "sleep"), self.assertRaises(InputTargetChanged):
+            interaction.operate(lambda: interaction.click(10, 20), block=True)
+        interaction.post.assert_not_called()
+        self.assertEqual([call((1, 2)), call((10, 20))], self.set_cursor.call_args_list)
+
+    def test_native_drag_rejects_occlusion_and_releases_after_user_moves_pointer(self):
+        for covered in (True, False):
+            with self.subTest(covered=covered):
+                interaction, _ = make_interaction()
+                interaction.hwnd_window = SimpleNamespace(top_hwnd=123, hwnd=123)
+                interaction.capture = SimpleNamespace(get_abs_cords=lambda x, y: (x, y))
+                interaction.try_activate = Mock()
+                self.get_cursor.side_effect = [(1, 2), (10, 20)]
+                task = object.__new__(BaseBD2Task)
+                task._executor = SimpleNamespace(interaction=interaction)
+                task._wait_for_input = Mock()
+                task.info_set = Mock()
+                task.sleep = Mock()
+                with (
+                    patch.object(win_input.win32gui, "WindowFromPoint", return_value=200),
+                    patch.object(
+                        win_input.win32gui, "GetAncestor", return_value=200 if covered else 123,
+                    ),
+                    patch.object(win32api, "mouse_event") as event,
+                    patch.object(win_input.time, "sleep"),
+                    self.assertRaises(InputTargetChanged if covered else RuntimeError) as caught,
+                ):
+                    task.drag_client((10, 20), (30, 40))
+                self.assertEqual(covered, caught.exception.input_not_dispatched)
+                self.assertEqual(
+                    [] if covered else [win32con.MOUSEEVENTF_LEFTDOWN, win32con.MOUSEEVENTF_LEFTUP],
+                    [sent.args[0] for sent in event.call_args_list],
+                )
 
     def test_background_click_scroll_and_drag_send_only_window_input(self):
         interaction, calls = make_interaction()

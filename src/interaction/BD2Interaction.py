@@ -46,12 +46,10 @@ class BD2Interaction(PostMessageInteraction):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cursor_position = None
+        self._cursor_target = None
         self._operating = False
-        self._input_blocked = False
-        self._input_unhealthy = False
         self._input_lock = threading.RLock()
         self._click_mode_provider: Callable[[], str] | None = None
-        self.user32 = ctypes.windll.user32
         self._activate_required = True
         # ok-script 3.0.10's PostMessageInteraction registers itself already.
         if self not in self.hwnd_window.visible_monitors:
@@ -140,6 +138,7 @@ class BD2Interaction(PostMessageInteraction):
                     key=key,
                 )
 
+            self.require_pointer_idle()
             self.try_activate()
             if x < 0:
                 x, y = round(self.capture.width * 0.5), round(self.capture.height * 0.5)
@@ -149,8 +148,9 @@ class BD2Interaction(PostMessageInteraction):
                 if should_restore:
                     self.cursor_position = GetCursorPos()
                 abs_x, abs_y = self.capture.get_abs_cords(x, y)
-                self._place_cursor((abs_x, abs_y))
+                self.place_cursor((abs_x, abs_y))
                 time.sleep(0.025)
+                self.require_pointer_idle((abs_x, abs_y))
 
             click_pos = win32api.MAKELONG(x, y)
             if key == "left":
@@ -197,7 +197,7 @@ class BD2Interaction(PostMessageInteraction):
         desktop) ``GetCursorPos`` still succeeds while ``SetCursorPos`` is
         refused, so a click used to die mid-task with
         ``pywintypes.error: (0, 'SetCursorPos', ...)``.  Probe both APIs here,
-        before any callback or input blocking starts, and wait for the desktop
+        before any callback starts, and wait for the desktop
         to come back the same way the old ``GetCursorPos`` probe did.
         """
 
@@ -236,57 +236,41 @@ class BD2Interaction(PostMessageInteraction):
             if self.background_click_enabled():
                 block = False
                 restore_cursor = False
-            result = None
             is_outer_operate = False
-            owns_block = False
             dispatched = False
             try:
-                if getattr(self, "_input_unhealthy", False):
-                    raise RuntimeError("鼠标输入状态异常，请恢复输入并重启任务程序")
                 if not self._operating:
                     self.cursor_position = self.wait_for_input(input_wait, input_status)
+                    self._cursor_target = None
                     self._operating = True
                     is_outer_operate = True
-                if block and not getattr(self, "_input_blocked", False):
+                if block:
                     deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
-                    while True:
-                        if not self._mouse_buttons_down():
-                            if not self.block_input():
-                                raise RuntimeError("无法取得鼠标输入屏蔽，本次操作尚未执行")
-                            owns_block = True
-                            self._input_blocked = True
-                            if not self._mouse_buttons_down():
-                                break
-                            if not self.unblock_input():
-                                self._input_unhealthy = True
-                                raise RuntimeError("鼠标输入屏蔽释放失败，停止操作")
-                            owns_block = False
-                            self._input_blocked = False
+                    waited = False
+                    # BlockInput also discards physical keyboard releases.
+                    while self._user_pointer_input_active():
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise TimeoutError("等待鼠标五键松开超时，本次操作尚未执行")
-                        if input_status is not None:
-                            input_status("请松开鼠标左、右、中键及两侧键，等待恢复")
+                            raise TimeoutError("等待鼠标和修饰键松开超时，本次操作尚未执行")
+                        if not waited and input_status is not None:
+                            input_status("等待鼠标按键和修饰键松开")
+                        waited = True
                         input_wait(min(INPUT_WAIT_INTERVAL, remaining))
+                    if waited and is_outer_operate:
+                        self.cursor_position = GetCursorPos()
+                        if input_status is not None:
+                            input_status("用户输入已释放，继续检查本次操作")
                 dispatched = True
-                result = fun()
+                return fun()
             except Exception as e:
                 e.input_not_dispatched = not dispatched or getattr(e, "input_not_dispatched", False)
                 logger.error("operate exception", e)
                 raise
             finally:
-                try:
-                    if is_outer_operate:
-                        self._operating = False
-                        if restore_cursor:
-                            self._restore_cursor()
-                finally:
-                    if owns_block:
-                        if not self.unblock_input():
-                            self._input_unhealthy = True
-                            raise RuntimeError("鼠标输入屏蔽释放失败，停止操作")
-                        self._input_blocked = False
-            return result
+                if is_outer_operate:
+                    self._operating = False
+                    if restore_cursor:
+                        self._restore_cursor()
 
     def wait_until_idle(self, timeout: float = 2.0) -> bool:
         """Wait until the current mouse operation releases the interaction lock."""
@@ -326,13 +310,14 @@ class BD2Interaction(PostMessageInteraction):
         with self._input_lock:
             return super().mouse_up(key=key)
 
-    def _place_cursor(self, position, attempts: int = 3):
+    def place_cursor(self, position, attempts: int = 3):
         """Move the cursor onto the click target; a momentary desktop switch wins
         a retry instead of aborting the whole task."""
 
         for attempt in range(1, attempts + 1):
             try:
                 SetCursorPos(position)
+                self._cursor_target = position
                 return
             except Exception as error:
                 if attempt >= attempts:
@@ -345,15 +330,26 @@ class BD2Interaction(PostMessageInteraction):
     def _restore_cursor(self):
         time.sleep(0.025)
         try:
-            SetCursorPos(self.cursor_position)
+            if (self._cursor_target is not None and GetCursorPos() == self._cursor_target
+                    and not self._mouse_buttons_down()):
+                SetCursorPos(self.cursor_position)
         except Exception as e:
             logger.error("restore cursor exception", e)
+        finally:
+            self._cursor_target = None
 
-    def block_input(self):
-        return bool(self.user32.BlockInput(True))
+    def require_pointer_idle(self, position=None):
+        if self._user_pointer_input_active() or (
+            position is not None and GetCursorPos() != position
+        ):
+            raise InputTargetChanged("用户输入或指针位置已变化，本次操作尚未发送")
 
-    def unblock_input(self):
-        return bool(self.user32.BlockInput(False))
+    def _user_pointer_input_active(self):
+        return self._mouse_buttons_down() or any(
+            win32api.GetAsyncKeyState(key) & 0x8000
+            for key in (win32con.VK_MENU, win32con.VK_CONTROL, win32con.VK_SHIFT,
+                        win32con.VK_LWIN, win32con.VK_RWIN)
+        )
 
     def _mouse_buttons_down(self):
         return any(
