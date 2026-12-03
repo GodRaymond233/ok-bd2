@@ -22,7 +22,7 @@ from src.diagnostics.runtime import (
     task_error,
     task_stopped,
 )
-from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
+from src.interaction.BD2Interaction import BD2Interaction, InputTargetChanged, retry_unsent_step
 from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.task_notifications import log_task_completion
@@ -1349,6 +1349,7 @@ class BaseBD2Task(BaseTask):
         def action():
             import win32api
             import win32con
+            import win32gui
 
             steps = max(6, round(duration / 0.03))
             if background:
@@ -1379,15 +1380,31 @@ class BaseBD2Task(BaseTask):
 
             start_abs = to_screen(start)
             end_abs = to_screen(end)
-            win32api.SetCursorPos(start_abs)
+            desktop = isinstance(interaction, BD2Interaction)
+            place_cursor = interaction.place_cursor if desktop else win32api.SetCursorPos
+            if desktop:
+                interaction.require_pointer_idle()
+            place_cursor(start_abs)
             time.sleep(0.03)
+            if desktop:
+                interaction.require_pointer_idle(start_abs)
+                hit = win32gui.WindowFromPoint(start_abs)
+                window = interaction.hwnd_window
+                if not hit or win32gui.GetAncestor(hit, win32con.GA_ROOT) != (
+                    window.top_hwnd or window.hwnd
+                ):
+                    raise InputTargetChanged("拖动起点已不在游戏窗口内，本次拖动尚未发送")
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
             try:
+                previous = start_abs
                 for index in range(1, steps + 1):
+                    if desktop and win32api.GetCursorPos() != previous:
+                        raise RuntimeError("拖动期间用户移动了指针，已结束本次拖动")
                     ratio = index / steps
                     x = round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio)
                     y = round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio)
-                    win32api.SetCursorPos((x, y))
+                    previous = (x, y)
+                    place_cursor(previous)
                     time.sleep(duration / steps)
             finally:
                 win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
@@ -1428,7 +1445,13 @@ class BaseBD2Task(BaseTask):
                 interaction.try_activate()
             capture = getattr(interaction, "capture", None)
             if not background and capture is not None and hasattr(capture, "get_abs_cords"):
-                win32api.SetCursorPos(capture.get_abs_cords(x, y))
+                point = capture.get_abs_cords(x, y)
+                if isinstance(interaction, BD2Interaction):
+                    interaction.require_pointer_idle()
+                    interaction.place_cursor(point)
+                    interaction.require_pointer_idle(point)
+                else:
+                    win32api.SetCursorPos(point)
             for index in range(wheel_count):
                 interaction.scroll(x, y, int(scroll_amount))
                 if index + 1 < wheel_count:
