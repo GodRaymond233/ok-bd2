@@ -156,6 +156,7 @@ STORY_SUBTITLE_ARROW = TemplateSpec(
 # Some interludes render just one short line in the middle of a black screen.
 STORY_CENTER_TEXT_ROI = _main_story_roi(660, 466, 1260, 614)
 STORY_CLICK_ATTEMPTS = 2
+CUTSCENE_MAX_SKIPS = 12
 STORY_CLICK_CONFIRM_SECONDS = 3.0
 STORY_POINT_TOLERANCE = 8.0
 
@@ -218,7 +219,11 @@ class StoryAction:
             return False
         if self.subtitle_arrow != previous.subtitle_arrow:
             return False
-        if not self.subtitle_arrow and not self.same_step(previous):
+        if (
+            self.state is not MainStoryWalkState.CUTSCENE
+            and not self.subtitle_arrow
+            and not self.same_step(previous)
+        ):
             return False
         if self.point is None or previous.point is None:
             return self.point is previous.point
@@ -576,8 +581,10 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
         last_still_reported = -1
         previous_story = None
         submitted_story = None
+        submitted_cutscene_signature = None
         dialogue_before_skip = None
         story_attempts = 0
+        cutscene_skips = 0
         story_retry_at = 0.0
         skip_confirm_rounds = 0
         battles = 0
@@ -632,6 +639,8 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
             previous_story = story_action
             if story_action is None and state is not MainStoryWalkState.UNKNOWN:
                 submitted_story = None
+                submitted_cutscene_signature = None
+                cutscene_skips = 0
 
             previous_state = last_state
             if state is not last_state:
@@ -654,6 +663,9 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                     last_progress_at = now
                 if state is not MainStoryWalkState.SKIP_CONFIRM:
                     skip_confirm_rounds = 0
+                if state not in (MainStoryWalkState.CUTSCENE, MainStoryWalkState.UNKNOWN):
+                    submitted_cutscene_signature = None
+                    cutscene_skips = 0
 
             signature = objective_signature(objective_text)
             if signature:
@@ -838,7 +850,29 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                     self.sleep(1.0)
 
             elif story_confirmed:
-                if submitted_story is None or not story_action.same_step(submitted_story):
+                cutscene_switched = (
+                    state is MainStoryWalkState.CUTSCENE
+                    and submitted_story is not None
+                    and (
+                        submitted_story.state is not MainStoryWalkState.CUTSCENE
+                        or (
+                            cutscene_skips < CUTSCENE_MAX_SKIPS
+                            and (
+                                not story_action.same_step(submitted_story)
+                                or scene_motion_delta(
+                                    submitted_cutscene_signature, frame_signature,
+                                )
+                                >= still_threshold
+                            )
+                        )
+                    )
+                )
+                step_changed = submitted_story is None or (
+                    cutscene_switched
+                    if state is MainStoryWalkState.CUTSCENE
+                    else not story_action.same_step(submitted_story)
+                )
+                if step_changed:
                     if submitted_story is not None:
                         last_progress_at = now
                     story_attempts = 0
@@ -848,8 +882,11 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                             frame, f"{story_action.label}后剧情未推进", evidence, objective_text,
                         )
                     point = story_action.point or self._main_story_subtitle_point(frame, threshold)
-                    if state is MainStoryWalkState.CUTSCENE and story_attempts == 0:
-                        dialogue_before_skip = self._walk_dialogue_before_skip(frame, threshold)
+                    if state is MainStoryWalkState.CUTSCENE:
+                        if story_attempts == 0:
+                            dialogue_before_skip = self._walk_dialogue_before_skip(frame, threshold)
+                        submitted_cutscene_signature = frame_signature
+                        cutscene_skips += 1
                     story_attempts += 1
                     submitted_story = story_action
                     story_retry_at = now + STORY_CLICK_CONFIRM_SECONDS
@@ -1002,7 +1039,7 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                     state = MainStoryWalkState.UNKNOWN
                 else:
                     story_action, visual_skip = self._walk_story_action(
-                        frame, state, story, threshold,
+                        frame, state, story, threshold, center_text=skip_confirm,
                     )
                     if visual_skip:
                         cutscene = f"跳过图标+F2键帽（OCR={cutscene or '-'}）"
@@ -1024,12 +1061,15 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
         )
         return state, evidence, objective, tracker_seen, story_action
 
-    def _walk_story_action(self, frame, state, story, threshold) -> tuple[StoryAction | None, bool]:
+    def _walk_story_action(
+        self, frame, state, story, threshold, center_text: str = "",
+    ) -> tuple[StoryAction | None, bool]:
+        cutscene_line = story.strip() if normalize_ocr_text(story) else center_text.strip()
         skip_point = self._walk_story_skip_point(frame)
         if skip_point is not None:
-            return StoryAction(MainStoryWalkState.CUTSCENE, skip_point), True
+            return StoryAction(MainStoryWalkState.CUTSCENE, skip_point, cutscene_line), True
         if state is MainStoryWalkState.CUTSCENE:
-            return StoryAction(state, CUTSCENE_SKIP_POINT), False
+            return StoryAction(state, CUTSCENE_SKIP_POINT, cutscene_line), False
         bubble_action = self._walk_story_bubble_action(frame, threshold)
         if bubble_action is not None:
             return bubble_action, False

@@ -440,6 +440,63 @@ class WalkLoopTest(unittest.TestCase):
                 if reason:
                     self.assertIn(reason, task.infos["推主线停止原因"])
 
+    def test_cutscene_skip_continues_when_dialogue_or_scene_advances_and_caps_total_skips(self):
+        point = (1640, 60)
+        seg1 = walk.StoryAction(State.CUTSCENE, point, "梦了吗?")
+        seg2 = walk.StoryAction(State.CUTSCENE, point, "这边出了点状况。")
+        seg3 = walk.StoryAction(State.CUTSCENE, point, "什么问题？今天不用营业了吗？")
+        self.assertTrue(seg2.confirms(seg1))
+
+        # 1) Multi-segment cutscene where dialogue advances after each skip.
+        task = WalkTask([(State.UNKNOWN, "")])
+        task._walk_dialogue_before_skip = Mock(return_value=None)
+        task._walk_state = Mock(
+            side_effect=[
+                (State.CUTSCENE, "剧情1", "", False, seg1),
+                (State.CUTSCENE, "剧情1", "", False, seg1),
+                (State.CUTSCENE, "剧情2", "", False, seg2),
+                (State.CUTSCENE, "剧情3", "", False, seg3),
+                (State.ALL_CLEAR, "", "", False, None),
+            ]
+        )
+        self.assertTrue(task.run())
+        self.assertEqual([point] * 3, task.clicks)
+
+        # 2) Multi-segment cutscene with empty text but distinct scene transitions.
+        blank_skip = walk.StoryAction(State.CUTSCENE, point)
+        scenes = [np.full((1080, 1920, 3), value, np.uint8) for value in (20, 20, 120, 220, 220)]
+        task = WalkTask([(State.UNKNOWN, "")], frames=lambda idx: scenes[min(idx, len(scenes) - 1)])
+        task._walk_dialogue_before_skip = Mock(return_value=None)
+        task._walk_state = Mock(
+            side_effect=[
+                (State.CUTSCENE, "过场1", "", False, blank_skip),
+                (State.CUTSCENE, "过场1", "", False, blank_skip),
+                (State.CUTSCENE, "过场2", "", False, blank_skip),
+                (State.CUTSCENE, "过场3", "", False, blank_skip),
+                (State.ALL_CLEAR, "", "", False, None),
+            ]
+        )
+        self.assertTrue(task.run())
+        self.assertEqual([point] * 3, task.clicks)
+
+        # 3) Nearby failure: endless changing cutscenes still stop at CUTSCENE_MAX_SKIPS.
+        task = WalkTask([(State.UNKNOWN, "")], **{"推主线时间上限分钟": 5})
+        task._walk_dialogue_before_skip = Mock(return_value=None)
+        endless = [
+            (
+                State.CUTSCENE,
+                f"段{i}",
+                "",
+                False,
+                walk.StoryAction(State.CUTSCENE, point, f"对白{chr(65 + (i % 26)) * 6}{i}"),
+            )
+            for i in range(walk.CUTSCENE_MAX_SKIPS + 20)
+        ]
+        task._walk_state = Mock(side_effect=endless)
+        self.assertFalse(task.run())
+        self.assertIn("跳过剧情后剧情未推进", task.infos["推主线停止原因"])
+        self.assertEqual(walk.CUTSCENE_MAX_SKIPS + walk.STORY_CLICK_ATTEMPTS - 1, len(task.clicks))
+
     def test_field_interaction_requires_a_stable_target_and_observed_effect(self):
         target = walk.TRACKER_OBJECTIVE_POINT
         for scenario, expected, clicks, interactions in (
