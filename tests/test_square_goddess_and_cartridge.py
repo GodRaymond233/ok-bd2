@@ -17,11 +17,12 @@ from src.tasks.map_trade.models import MatchResult
 from src.tasks.map_trade.navigator_constants import QUICK_SWITCH_TEMPLATE as NAVIGATOR_SWITCH
 from src.tasks.PVPTask import QUICK_PACK_TEMPLATE
 from src.tasks.SquareGoddessTask import (
+    CARTRIDGE_LIST_ENTRY_POINT,
     FANTASIA_SQUARE_TEMPLATE,
     GODDESS_ALREADY_COMPLETE,
     GODDESS_NAVIGATION_CLICKED,
     QUICK_SWITCH_TEMPLATE,
-    SQUARE_CARTRIDGE_SLOT_POINT,
+    SQUARE_CARTRIDGE_TEMPLATE,
     SQUARE_HOME_POINT,
     SQUARE_NOTICE_TEMPLATE,
     TEMPLATE_DIR,
@@ -30,10 +31,8 @@ from src.tasks.SquareGoddessTask import (
 from src.utils import task_vision
 from src.utils.cartridge_quick_switch import (
     BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
     LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-    LIFE_GAMEPLAY_CATEGORY_POINT,
     REFERENCE_HEIGHT,
     REFERENCE_WIDTH,
     category_highlight_ratio,
@@ -213,39 +212,199 @@ class GoddessNavigationTest(unittest.TestCase):
                 self.assertEqual(expected_reads, task._observe_goddess_navigation.call_count)
 
 
-class SquareGoddessTest(StageHistoryTestCase):
-    def test_slot_two_requires_life_category_and_confirmed_square(self):
-        category = call(*LIFE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
-        slot = call(*SQUARE_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
-        for highlighted, square, expected, slots, rewards in (
-            (False, [], False, [category], 0),
-            (True, [True], True, [category, slot], 0),
-            (True, [False, True], True, [category, slot], 1),
-            (True, [False, False], False, [category, slot], 1),
+class SquareCardSelectionTest(unittest.TestCase):
+    def _task(self, scores):
+        task = square_task()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task.capture_frame = Mock(return_value=frame)
+        remaining = list(scores)
+
+        def match(*_args):
+            score = remaining.pop(0) if remaining else scores[-1]
+            return MatchResult(score=score, position=(300, 500), size=(160, 140))
+
+        task._match = Mock(side_effect=match)
+        task._passes = lambda result, _spec: result.score >= 0.82
+        task._text_point = Mock(return_value=(0.4, 0.9))
+        task.ocr = Mock(return_value=[])
+        return task
+
+    def test_click_lands_on_the_matched_card_center(self):
+        task = self._task([0.9])
+        self.assertTrue(task._open_square_cartridge())
+        task.operate_click.assert_called_once()
+        x, y = task.operate_click.call_args.args
+        self.assertAlmostEqual(x, 380 / 1920)
+        self.assertAlmostEqual(y, 570 / 1080)
+
+    def test_missing_card_falls_back_to_the_life_category_tab(self):
+        task = self._task([0.3, 0.9])
+        self.assertTrue(task._open_square_cartridge())
+        self.assertEqual(2, task.operate_click.call_count)
+        self.assertEqual((0.4, 0.9), task.operate_click.call_args_list[0].args)
+
+    def test_unreadable_tab_never_clicks_a_guessed_point(self):
+        task = self._task([0.3])
+        task._text_point = Mock(return_value=None)
+        self.assertFalse(task._open_square_cartridge())
+        task.operate_click.assert_not_called()
+        task.sleep.assert_not_called()
+
+    def test_collection_scrolls_down_and_reverses_if_card_is_still_hidden(self):
+        for scores, amounts in (
+            ([0.3, 0.9, 0.9], [-3]),
+            ([0.3, 0.3, 0.3, 0.3, 0.9, 0.9], [-3, -3, -3, 3]),
         ):
-            with self.subTest(highlighted=highlighted, square=square):
+            with self.subTest(amounts=amounts):
+                task = self._task(scores)
+                task._ocr_text = Mock(return_value="游戏卡珍藏集？")
+                task.scroll_client = Mock()
+                self.assertTrue(task._open_square_cartridge())
+                self.assertEqual(
+                    amounts, [args.args[1] for args in task.scroll_client.call_args_list]
+                )
+                task.operate_click.assert_called_once()
+                task._text_point.assert_not_called()
+
+    def test_collection_stops_when_scroll_opens_another_screen(self):
+        task = self._task([0.3, 0.9])
+        task._ocr_text = Mock(side_effect=["游戏卡珍藏集", "游戏卡珍藏集", "其他页面"])
+        task.scroll_client = Mock()
+        self.assertFalse(task._open_square_cartridge())
+        task.scroll_client.assert_called_once()
+        task.operate_click.assert_not_called()
+
+    def test_collection_finds_the_active_square_card_by_its_two_line_title(self):
+        task = self._task([0.3])
+        task._ocr_text = Mock(return_value="游戏卡珍藏集")
+        task.scroll_client = Mock()
+        titles = [ocr_box("FANTASIA", 490, 780, 100), ocr_box("FANTASIA", 1060, 775, 130)]
+        square = [ocr_box("STUARE", 40, 92, 130)]
+        territory = [ocr_box("TERRITORY", 25, 82, 170)]
+        task.ocr.side_effect = [titles, square, territory] * 2
+        self.assertTrue(task._open_square_cartridge())
+        self.assertEqual((540 / 1920, 795 / 1080), task.operate_click.call_args.args)
+        task.operate_click.assert_called_once()
+        task.scroll_client.assert_not_called()
+
+    def test_collection_ignores_fantasia_without_the_adjacent_square_subtitle(self):
+        task = self._task([0.3])
+        task.ocr.side_effect = [
+            [ocr_box("FANTASIA", 490, 780, 100)],
+            [ocr_box("SQUARE", 35, 3, 90), ocr_box("TERRITORY", 25, 82, 170)],
+        ]
+        self.assertIsNone(task._collection_square_card_point(task.capture_frame()))
+        task.operate_click.assert_not_called()
+
+    def test_square_card_is_found_on_the_package_screen(self):
+        frame = cv2.imread(str(FIXTURES / "life_gameplay_selected_fhd.png"))
+        self.assertIsNotNone(frame)
+        result = task_vision.match_template(
+            frame, SQUARE_CARTRIDGE_TEMPLATE, {}, TEMPLATE_DIR, cache={}, min_size=5
+        )
+        self.assertTrue(
+            task_vision.passes_match(result, SQUARE_CARTRIDGE_TEMPLATE, {}), result
+        )
+        center_x = result.position[0] + result.size[0] / 2
+        center_y = result.position[1] + result.size[1] / 2
+        # 2 号卡（FANTASIA SQUARE）在 1920x1080 下位于这一带；1 号卡在 x<250。
+        self.assertTrue(260 <= center_x <= 420, result)
+        self.assertTrue(920 <= center_y <= 1030, result)
+
+    def test_card_template_loads_the_square_face_asset(self):
+        template, _mask = task_vision.load_template(
+            TEMPLATE_DIR, SQUARE_CARTRIDGE_TEMPLATE
+        )
+        self.assertEqual(2, template.ndim)
+        self.assertGreater(template.shape[1], 40)
+
+    def test_text_point_uses_the_ocr_box_center(self):
+        task = square_task()
+        task.capture_frame = Mock(return_value=np.zeros((1440, 2560, 3), dtype=np.uint8))
+        task._bd2_ocr_boxes = Mock(
+            return_value=[ocr_box("生活玩法游戏卡带", 1200, 380, 320, 60)]
+        )
+        self.assertEqual((1360 / 2560, 410 / 1440), task._text_point("生活玩法游戏卡带"))
+        self.assertIsNone(task._text_point("店长游戏卡"))
+
+
+class SquareGoddessTest(StageHistoryTestCase):
+    def test_entry_opens_the_list_then_the_square_card(self):
+        for list_open, found, square, expected in (
+            (False, True, [True], False),
+            (True, False, [], False),
+            (True, True, [True], True),
+            (True, True, [False, True], True),
+            (True, True, [False, False], False),
+        ):
+            with self.subTest(list_open=list_open, found=found, square=square):
                 task = square_task()
-                task.open_cartridge_quick_switcher = Mock(return_value=True)
-                task._wait_for_life_gameplay_category = Mock(return_value=highlighted)
+                task.capture_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+                task._is_cartridge_collection = Mock(return_value=False)
+                task._wait_for_cartridge_home = Mock(return_value=True)
+                task._open_cartridge_list = Mock(return_value=list_open)
+                task._open_square_cartridge = Mock(return_value=found)
                 task._wait_for_template = Mock(side_effect=square)
+                task._save_flow_diagnostic = Mock()
                 task._handle_recent_cartridge_special_pages = Mock(
                     return_value=CartridgeSpecialPageResult.HANDLED
                 )
                 self.assertIs(task._enter_square_from_home(), expected)
-                self.assertEqual(slots, task.operate_click.call_args_list)
                 self.assertEqual(
-                    [call(0.5)]
-                    + [call(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)] * int(highlighted),
-                    task.sleep.call_args_list,
-                )
-                self.assertEqual(
-                    [call(allow_pvp_pages=False)] * rewards,
+                    [call(allow_pvp_pages=False)]
+                    * (1 if found and square and not square[0] else 0),
                     task._handle_recent_cartridge_special_pages.call_args_list,
                 )
                 self.assertEqual(
-                    [FANTASIA_SQUARE_TEMPLATE] * len(square),
+                    [FANTASIA_SQUARE_TEMPLATE]
+                    * (len(square) if list_open and found else 0),
                     [c.args[0] for c in task._wait_for_template.call_args_list],
                 )
+
+    def test_list_entry_clicks_the_p_card_before_waiting(self):
+        task = square_task()
+        task.click_relocating_unsent = Mock(return_value=True)
+        task._wait_for_quick_switch_page = Mock(return_value=True)
+        self.assertTrue(task._open_cartridge_list())
+        click = task.click_relocating_unsent.call_args.args[0]
+        click()
+        task.operate_click.assert_called_once_with(
+            *CARTRIDGE_LIST_ENTRY_POINT, after_sleep=0.0
+        )
+
+    def test_list_page_is_recognized_by_its_category_tabs(self):
+        task = square_task()
+        task.capture_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        task._active_time = Mock(return_value=0.0)
+        task._ocr_text = Mock(
+            return_value="最近 店长游戏卡 角色游戏卡 生活玩法游戏卡带 剧情游戏卡"
+        )
+        self.assertTrue(task._wait_for_quick_switch_page())
+
+    def test_collection_title_confirms_page_when_only_two_categories_are_visible(self):
+        task = square_task()
+        task.capture_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        task._active_time = Mock(return_value=0.0)
+        task._ocr_text = Mock(
+            side_effect=lambda frame, name, roi=None: (
+                "游戏卡珍藏集？" if roi else "角色游戏卡 生活玩法游戏卡带"
+            )
+        )
+        self.assertTrue(task._wait_for_quick_switch_page())
+        task.capture_frame.assert_called_once()
+
+    def test_entry_resumes_search_when_collection_is_already_open(self):
+        task = square_task()
+        task.capture_frame = Mock(return_value=np.zeros((1080, 1920, 3), dtype=np.uint8))
+        task._ocr_text = Mock(return_value="游戏卡珍藏集")
+        task._wait_for_cartridge_home = Mock()
+        task._open_cartridge_list = Mock()
+        task._open_square_cartridge = Mock(return_value=True)
+        task._wait_for_template = Mock(return_value=True)
+        self.assertTrue(task._enter_square_from_home())
+        task._open_square_cartridge.assert_called_once()
+        task._wait_for_cartridge_home.assert_not_called()
+        task._open_cartridge_list.assert_not_called()
 
     def test_quick_switch_click_uses_three_consecutive_stable_frames(self):
         task = object.__new__(SquareGoddessTask)

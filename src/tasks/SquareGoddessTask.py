@@ -1,5 +1,4 @@
 import re
-from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 
@@ -15,15 +14,10 @@ from src.utils.calibration import FHD_1080, HD_720
 from src.utils.cartridge_quick_switch import (
     CHARACTER_CATEGORY_LABEL,
     EVENT_CATEGORY_LABEL,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
-    GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-    LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
     LIFE_GAMEPLAY_CATEGORY_LABEL,
-    LIFE_GAMEPLAY_CATEGORY_OCR_ROI,
-    LIFE_GAMEPLAY_CATEGORY_POINT,
     QUICK_SWITCH_SEARCH_REGIONS,
+    RECENT_CATEGORY_LABEL,
     SHOPKEEPER_CATEGORY_LABEL,
-    category_highlight_ratio,
 )
 from src.utils.goddess_navigation import (
     NEW_DAILY_ICON,
@@ -44,8 +38,11 @@ REFERENCE_WIDTH = FHD_1080.width
 REFERENCE_HEIGHT = FHD_1080.height
 HD720_REFERENCE_WIDTH = HD_720.width
 HD720_REFERENCE_HEIGHT = HD_720.height
-SQUARE_CARTRIDGE_SLOT_POINT = (331 / REFERENCE_WIDTH, 970 / REFERENCE_HEIGHT)
 SQUARE_HOME_POINT = (1797 / REFERENCE_WIDTH, 63 / REFERENCE_HEIGHT)
+# 主页右下角「返回战场 F」右边那格卡带入口（P），点开就是带类别标签的卡带列表。
+CARTRIDGE_LIST_ENTRY_POINT = (0.900, 0.911)
+CARTRIDGE_COLLECTION_TITLE_ROI = (220, 20, 245, 65)
+CARTRIDGE_COLLECTION_SCROLL_POINT = (0.52, 0.55)
 # The dispatch notice sits in the right-center task column; slot 5 in the
 # lower action wheel is outside this candidate-center region.
 SQUARE_NOTICE_CANDIDATE_CENTER_ROI = (0.68, 0.75, 0.80, 0.92)
@@ -76,8 +73,7 @@ class SquareGoddessTask(BaseBD2Task):
         "快速切换按钮",
         "卡带选择页 OCR",
         "卡带选择页 OCR 命中",
-        "生活玩法游戏卡带 OCR",
-        "生活玩法类别高亮",
+        "广场卡带",
         "梦幻广场",
         "广场感叹号",
         "广场派遣结果",
@@ -100,7 +96,7 @@ class SquareGoddessTask(BaseBD2Task):
         super().__init__(*args, **kwargs)
         self.name = "广场女神像"
         self.description = (
-            "从快速切换页的生活玩法游戏卡带2号位进入梦幻广场并完成女神像许愿。"
+            "从卡带列表的梦幻广场卡带进入梦幻广场并完成女神像许愿。"
         )
         self.icon = FluentIcon.GAME
         self.group_name = "日常/周常"
@@ -118,8 +114,7 @@ class SquareGoddessTask(BaseBD2Task):
                 "快速卡带等待秒数": 10.0,
                 "快速切换按钮阈值": 0.88,
                 "卡带选择页确认等待秒数": 10.0,
-                "玩法类别高亮确认秒数": 3.0,
-                "玩法类别高亮像素比例": GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
+                "广场卡带阈值": 0.82,
                 "广场 OCR 阈值": 0.2,
                 "广场入场等待秒数": 30.0,
                 "祈祷完成后感叹号等待秒数": 5.0,
@@ -140,9 +135,7 @@ class SquareGoddessTask(BaseBD2Task):
                 "广场 OCR 阈值": "广场入场流程 OCR 使用的最低可信度。",
                 "主页压暗阈值": "主页左列灰度 p95 低于该值视为被公告压暗（0-255）。",
                 "快速切换按钮阈值": "识别 QuickSwitchPlayIco.png 快速切换按钮的模板匹配阈值。",
-                "玩法类别高亮像素比例": (
-                    "生活玩法游戏卡带标签确认为高亮状态所需的最低亮色像素占比。"
-                ),
+                "广场卡带阈值": "在卡带列表里识别梦幻广场卡面 Q_square.png 的匹配阈值。",
                 "广场入场等待秒数": "点击广场卡带后等待梦幻广场场景出现的最长时间。",
                 "祈祷完成后感叹号等待秒数": (
                     "确认祈祷完成或今日已完成后，再次等待并点击感叹号小任务的最长时间。"
@@ -173,7 +166,7 @@ class SquareGoddessTask(BaseBD2Task):
             return True
 
         self.info_set("状态", "广场女神像启动。")
-        self.log_info("广场女神像：开始从主页进入梦幻广场。")
+        self.log_info("广场女神像：开始进入梦幻广场。")
         if not self._enter_square_from_home():
             self.info_set("状态", "广场女神像失败：未能进入梦幻广场。")
             return False
@@ -209,42 +202,20 @@ class SquareGoddessTask(BaseBD2Task):
         return True
 
     def _enter_square_from_home(self) -> bool:
-        self.info_set("当前阶段", "打开卡带快速切换")
-        def click_quick_switch():
-            # 前台丢失时代理会明确回「未发送」，此时重新截图定位再点一次是安全的。
-            return self.click_relocating_unsent(
-                lambda: self._click_template_until(
-                    replace(
-                        QUICK_SWITCH_TEMPLATE,
-                        roi=None,
-                        candidate_center_roi=None,
-                        relative_rois=(),
-                    ),
-                    timeout=float(self.config.get("快速卡带等待秒数", 10.0)),
-                    name="快速切换按钮",
-                    after_sleep=0.0,
-                    stabilize=True,
-                )
-            )
+        self.info_set("当前阶段", "打开卡带列表")
+        if not self._is_cartridge_collection(self.capture_frame()):
+            if not self._wait_for_cartridge_home():
+                self.log_info("广场女神像：未确认主页，停止进入梦幻广场。")
+                return False
+            if not self._open_cartridge_list():
+                self.log_info("广场女神像：未能从主页打开卡带列表。")
+                return False
 
-        if not self.open_cartridge_quick_switcher(
-            ensure_home=self._wait_for_cartridge_home,
-            click_quick_switch=click_quick_switch,
-            confirm_quick_switch_page=self._wait_for_quick_switch_page,
-        ):
-            self.log_info("广场女神像：未能从主页打开卡带快速切换页面。")
+        self.info_set("当前阶段", "选择梦幻广场卡带")
+        if not self._open_square_cartridge():
+            self.log_info("广场女神像：卡带选择页中没有找到梦幻广场卡带。")
+            self._save_flow_diagnostic("square_cartridge_not_found")
             return False
-
-        self.info_set("当前阶段", "选择生活玩法游戏卡带")
-        self.sleep(0.5)
-        self.operate_click(*LIFE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
-        if not self._wait_for_life_gameplay_category():
-            self.log_info("广场女神像：点击后未确认生活玩法游戏卡带类别高亮。")
-            return False
-
-        self.info_set("当前阶段", "选择广场卡带2号位")
-        self.sleep(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)
-        self.operate_click(*SQUARE_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
 
         if self._wait_for_template(
             FANTASIA_SQUARE_TEMPLATE,
@@ -267,6 +238,19 @@ class SquareGoddessTask(BaseBD2Task):
     def _wait_for_cartridge_home(self, interval: float = 0.35) -> bool:
         return self.prepare_home("广场入口", interval=interval, recover=False)
 
+    def _open_cartridge_list(self) -> bool:
+        """主页右下角的卡带入口（P）直接打开卡带列表，不再经过卡带场景。"""
+        self.click_relocating_unsent(
+            lambda: self.operate_click(*CARTRIDGE_LIST_ENTRY_POINT, after_sleep=0.0)
+        )
+        return self._wait_for_quick_switch_page()
+
+    def _is_cartridge_collection(self, frame) -> bool:
+        title = self._ocr_text(
+            frame, name="游戏卡珍藏集标题", roi=CARTRIDGE_COLLECTION_TITLE_ROI
+        )
+        return "游戏卡珍藏集" in normalize_ocr_text(title)
+
     def _wait_for_quick_switch_page(self, interval: float = 0.5) -> bool:
         self.info_set("当前阶段", "确认卡带选择页")
         self.sleep(1.0)
@@ -276,6 +260,9 @@ class SquareGoddessTask(BaseBD2Task):
         last_text = ""
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
+            if self._is_cartridge_collection(frame):
+                self.info_set("卡带选择页 OCR", "游戏卡珍藏集")
+                return True
             text = self._ocr_text(frame, name="卡带选择页")
             last_text = text or last_text
             match_count = sum(
@@ -286,52 +273,165 @@ class SquareGoddessTask(BaseBD2Task):
                 "卡带选择页 OCR 命中",
                 f"{match_count}/{len(QUICK_SWITCH_PAGE_PATTERNS)}",
             )
-            if match_count == len(QUICK_SWITCH_PAGE_PATTERNS):
-                return True
-            self.sleep(interval)
-
-        self.log_info(
-            "广场女神像：点击快速切换后未确认卡带选择页，"
-            f"OCR={last_text or '-'}。"
-        )
-        return False
-
-    def _wait_for_life_gameplay_category(self, interval: float = 0.5) -> bool:
-        end_at = self._active_time(monotonic) + float(self.config.get("玩法类别高亮确认秒数", 3.0))
-        last_text = ""
-        last_highlight_ratio = 0.0
-        while self._active_time(monotonic) <= end_at:
-            frame = self.capture_frame()
-            text = self._ocr_text(
-                frame,
-                name="生活玩法游戏卡带",
-                roi=LIFE_GAMEPLAY_CATEGORY_OCR_ROI,
-            )
-            last_text = text or last_text
-            last_highlight_ratio = category_highlight_ratio(
-                frame,
-                LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-            )
-            self.info_set("生活玩法游戏卡带 OCR", text or "-")
-            self.info_set("生活玩法类别高亮", f"{last_highlight_ratio:.3f}")
-            if (
-                self._matches_any(text, [LIFE_GAMEPLAY_CATEGORY_LABEL])
-                and last_highlight_ratio
-                >= float(
-                    self.config.get(
-                        "玩法类别高亮像素比例",
-                        GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-                    )
-                )
+            # 标签行字号小，容忍少读一个；「最近」是新列表独有的类别。
+            if match_count >= 3 or (
+                self._matches_any(text, [RECENT_CATEGORY_LABEL])
+                and self._matches_any(text, [LIFE_GAMEPLAY_CATEGORY_LABEL])
             ):
                 return True
             self.sleep(interval)
 
         self.log_info(
-            "广场女神像：未确认生活玩法游戏卡带类别高亮，"
-            f"highlight={last_highlight_ratio:.3f}, OCR={last_text or '-'}。"
+            "广场女神像：未确认卡带选择页，"
+            f"OCR={last_text or '-'}。"
         )
         return False
+
+    def _open_square_cartridge(self) -> bool:
+        frame = self.capture_frame()
+        if self._is_cartridge_collection(frame):
+            return self._search_square_collection(frame)
+        if self._click_square_card(frame):
+            return True
+        point = self._text_point(LIFE_GAMEPLAY_CATEGORY_LABEL)
+        if point is None:
+            return False
+        self.info_set("当前阶段", "切换到生活玩法游戏卡带")
+        self.operate_click(*point, after_sleep=0.8)
+        for _ in range(6):
+            if self._click_square_card():
+                return True
+            self.sleep(0.4)
+        return False
+
+    def _search_square_collection(self, frame) -> bool:
+        # 生活玩法卡带靠近列表底部，先向下找，再向上回扫。
+        for amount in (0, -3, -3, -3, 3, 3, 3, 3):
+            if amount:
+                if not self.click_relocating_unsent(
+                    lambda: self._scroll_square_collection(amount)
+                ):
+                    return False
+                frame = self.capture_frame()
+                if not self._is_cartridge_collection(frame):
+                    return False
+            point = self._collection_square_card_point(frame)
+            if point is None:
+                continue
+            self.sleep(0.35)
+            if self.click_relocating_unsent(lambda: self._click_stable_collection_card(point)):
+                return True
+        return False
+
+    def _scroll_square_collection(self, amount: int) -> bool:
+        if not self._is_cartridge_collection(self.capture_frame()):
+            return False
+        self.info_set("当前阶段", "向下查找梦幻广场卡带" if amount < 0 else "向上查找梦幻广场卡带")
+        self.scroll_client(CARTRIDGE_COLLECTION_SCROLL_POINT, amount, after_sleep=0.7)
+        return True
+
+    def _click_stable_collection_card(self, previous_point: tuple[float, float]) -> bool:
+        def locate():
+            frame = self.capture_frame()
+            if not self._is_cartridge_collection(frame):
+                return None
+            point = self._collection_square_card_point(frame)
+            if point is not None and max(
+                abs(a - b) for a, b in zip(point, previous_point)
+            ) <= 0.008:
+                return point
+            return None
+
+        point = locate()
+        if point is None:
+            return False
+        self.operate_click(*point, require_fresh_target=True)
+        return True
+
+    def _collection_square_card_point(self, frame) -> tuple[float, float] | None:
+        point = self._square_card_point(frame)
+        if point is not None:
+            return point
+
+        # 「游戏中」的遮罩会挡住卡面模板。读取相邻的两行标题以区分梦幻广场和梦幻领地。
+        height, width = frame.shape[:2]
+        left, top, right, bottom = SQUARE_CARTRIDGE_TEMPLATE.relative_roi
+        points = []
+        try:
+            titles = self.ocr(
+                x=left, y=top, to_x=right, to_y=bottom, frame=frame,
+                threshold=0.75, name="广场卡带标题", log=False,
+            )
+            for title in titles:
+                text = normalize_ocr_text(title.name, alnum_only=True)
+                if text == "fantasiasquare" or (
+                    text == "fantasia" and self._has_square_card_subtitle(frame, title)
+                ):
+                    points.append((
+                        (title.x + title.width / 2) / width,
+                        (title.y + title.height / 2) / height,
+                    ))
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            self.info_set("广场卡带 OCR 错误", str(exc))
+            return None
+
+        if len(points) == 1:
+            self.info_set("广场卡带", "OCR 确认 FANTASIA SQUARE")
+            return points[0]
+        return None
+
+    def _has_square_card_subtitle(self, frame, title) -> bool:
+        height, width = frame.shape[:2]
+        left, top, right, bottom = SQUARE_CARTRIDGE_TEMPLATE.relative_roi
+        x1 = max(round(left * width), round(title.x - title.width * 0.25))
+        y1 = max(round(top * height), round(title.y - title.height * 0.35))
+        x2 = min(round(right * width), round(title.x + title.width * 1.25))
+        y2 = min(round(bottom * height), round(title.y + title.height * 3))
+        patch = frame[y1:y2, x1:x2]
+        if patch.size == 0:
+            return False
+        scale = max(1.0, min(2.5, 2160 / height))
+        if scale > 1:
+            patch = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        lines = self.ocr(frame=patch, threshold=0.75, name="广场卡带副标题", log=False)
+        return any(
+            line.y > (title.y - y1 + title.height * 0.4) * scale
+            and normalize_ocr_text(line.name, alnum_only=True)
+            in {"square", "souare", "stuare", "tuare"}
+            for line in lines
+        )
+
+    def _square_card_point(self, frame) -> tuple[float, float] | None:
+        result = self._match(frame, SQUARE_CARTRIDGE_TEMPLATE)
+        self.info_set("广场卡带", f"{result.score:.3f}")
+        if not self._passes(result, SQUARE_CARTRIDGE_TEMPLATE):
+            return None
+        height, width = frame.shape[:2]
+        return (
+            (result.position[0] + result.size[0] / 2) / max(1, width),
+            (result.position[1] + result.size[1] / 2) / max(1, height),
+        )
+
+    def _click_square_card(self, frame=None) -> bool:
+        point = self._square_card_point(self.capture_frame() if frame is None else frame)
+        if point is None:
+            return False
+        self.operate_click(*point, after_sleep=0.0)
+        return True
+
+    def _text_point(self, label: str) -> tuple[float, float] | None:
+        """OCR 定位一段文字在整帧中的中心点。"""
+        frame = self.capture_frame()
+        height, width = frame.shape[:2]
+        for box in self._bd2_ocr_boxes(frame, name="卡带选择页"):
+            if label in self._normalize_text(getattr(box, "name", "")):
+                return (
+                    (box.x + box.width / 2) / max(1, width),
+                    (box.y + box.height / 2) / max(1, height),
+                )
+        return None
 
     def _pray_at_goddess(self) -> bool:
         from src.tasks import run_history
@@ -874,6 +974,21 @@ FANTASIA_SQUARE_TEMPLATE = TemplateSpec(
     threshold_key="梦幻广场阈值",
     default_threshold=0.78,
     roi=SquareGoddessTask._mf_roi(656, 622, 77, 66),
+)
+
+# 卡带列表的卡面大小随客户端分辨率变化，模板没有实测基准，用较宽的缩放带覆盖。
+SQUARE_CARTRIDGE_TEMPLATE = TemplateSpec(
+    name="square_cartridge",
+    file_name="Q_square.png",
+    threshold_key="广场卡带阈值",
+    default_threshold=0.82,
+    relative_roi=(0.0, 0.12, 0.62, 0.98),
+    scale_ratios=(
+        0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10,
+        1.15, 1.20, 1.25, 1.30, 1.35, 1.40, 1.45, 1.50, 1.55, 1.60, 1.65,
+        1.70, 1.75,
+    ),
+    min_pixel_score=0.78,
 )
 
 SQUARE_NOTICE_TEMPLATE = TemplateSpec(

@@ -105,13 +105,17 @@ class SceneFixedHomePointTest(unittest.TestCase):
                 self.assertIsNone(scene_fixed_home_point(text))
 
     def test_home_scan_uses_the_fixed_point_for_a_known_scene(self):
-        boxes = [SimpleNamespace(name="格鲁菲餐厅 Lv.18")]
-        task = home_task(boxes=boxes)
-        task._read_home_confirmation_signals = lambda *_: (False, 0, 210.0, "")
-        task._match_house_button = lambda _: None
-        home, hint = task._home_scan(np.zeros((100, 100, 3), np.uint8))
-        self.assertEqual((False, True), (home, hint))
-        self.assertEqual((0.9365, 0.0555), task._scene_home_point)
+        for title, return_point in (
+            ("格鲁菲餐厅 Lv.18", (0.9365, 0.0555)),
+            ("游戏卡珍藏集？", (0.0895, 0.0463)),
+        ):
+            with self.subTest(title=title):
+                task = home_task(boxes=[SimpleNamespace(name=title)])
+                task._read_home_confirmation_signals = lambda *_: (False, 0, 210.0, "")
+                task._match_house_button = lambda _: None
+                home, hint = task._home_scan(np.zeros((100, 100, 3), np.uint8))
+                self.assertEqual((False, True), (home, hint))
+                self.assertEqual(return_point, task._scene_home_point)
 
     def test_home_scan_keeps_the_geometric_path_for_unknown_scenes(self):
         task = home_task(boxes=[SimpleNamespace(name="我的小屋")])
