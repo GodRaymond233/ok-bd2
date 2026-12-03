@@ -5,6 +5,7 @@ from time import monotonic
 import numpy as np
 
 from src.icons import TaskIcon
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.mission_rewards import reward_popup
 from src.tasks.task_vision_mixin import TaskVisionMixin
@@ -116,19 +117,18 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
         return False
 
     def _select_mail_tab(self, page, index):
+        shape = page[0].shape
         for target in (index, 1 - index, index):
-            previous = _mail_tabs(*page)
-            if previous is None:
+            before = self._click_mail_tab(target, shape)
+            if before is None:
                 return None
-            shape = page[0].shape
-            self.operate_click(*previous[0][target], after_sleep=1.2)
             page = self._wait_mailbox()
             current = _mail_tabs(*page) if page else None
             if current is None or page[0].shape != shape:
                 return None
             if target != index:
                 continue
-            before, after = previous[1], current[1]
+            after = current[1]
             contrast = after[index] - after[1 - index]
             direction = np.sign(contrast)
             evidence = np.minimum.reduce((
@@ -141,9 +141,38 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
                 return band, direction[band]
         return None
 
+    def _click_mail_tab(self, index, shape):
+        before = None
+
+        def locate():
+            nonlocal before
+            frame, labels = self._read_mailbox()
+            if frame.shape != shape or not self._on_mailbox(labels):
+                return None
+            if reward_popup(frame, [box for _, _, _, box in labels]) is not None:
+                return None
+            tabs = _mail_tabs(frame, labels)
+            if tabs is None:
+                return None
+            points, before = tabs
+            return points[index]
+
+        def click():
+            point = locate()
+            if point is None:
+                return False
+            self.operate_click(
+                *point, name=f"切换{MAIL_TABS[index][0]}邮箱", after_sleep=1.2,
+                require_fresh_target=True,
+            )
+            return True
+
+        return before if self.click_relocating_unsent(click) else None
+
     def _claim_mail_tab(self, index, selection):
         deadline = monotonic() + 12
         empty_frames = 0
+        retried_unsent = False
         clicked = dismissed = False
         while monotonic() < deadline:
             frame, labels = self._read_mailbox()
@@ -176,8 +205,17 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
                     else:
                         empty_frames = 0
                     if brightness is not None and brightness >= 180 and not clicked:
-                        self.operate_click(center_x, center_y, after_sleep=.8)
-                        clicked = True
+                        try:
+                            self.operate_click(center_x, center_y, after_sleep=.8)
+                        except InputTargetChanged as exc:
+                            if not exc.input_not_dispatched:
+                                raise
+                            if retried_unsent:
+                                return False
+                            retried_unsent = True
+                            self.info_set("邮件领取", "点击未发送，重新确认邮箱与领取按钮")
+                        else:
+                            clicked = True
                 elif not buttons and dismissed:
                     return True
                 else:

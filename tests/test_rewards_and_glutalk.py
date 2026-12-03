@@ -8,6 +8,7 @@ from unittest.mock import Mock, call, patch
 import cv2
 import numpy as np
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.glutalk_vision import (
     AVAILABLE_TASK_DEFAULT_KEYWORDS,
@@ -269,13 +270,14 @@ class MissionRewardFlowTest(unittest.TestCase):
         self.assertGreaterEqual(found.score, MAIL_ICON.threshold)
         self.assertEqual(found.center, (1071, 39))
         self.assertLess(match_template(house, MAIL_ICON, {}, templates).score, MAIL_ICON.threshold)
-        for start, products, ignore_switch, reaches_home, expected_claims in (
-            (0, True, False, True, [0, 1]),
-            (1, True, False, False, [0, 1]),
-            (1, False, False, True, [0]),
-            (1, False, True, True, []),
+        for start, products, ignore_switch, reaches_home, interrupt, expected_claims in (
+            (0, True, False, True, False, [0, 1]),
+            (0, True, False, True, True, [0, 1]),
+            (1, True, False, False, False, [0, 1]),
+            (1, False, False, True, False, [0]),
+            (1, False, True, True, False, []),
         ):
-            with self.subTest(start=start, products=products, ignored=ignore_switch):
+            with self.subTest(start=start, products=products, interrupt=interrupt):
                 task = self.make_task([], 领取每日奖励=False, 领取每周奖励=False)
                 if not products:
                     task = object.__new__(MailRewardTask)
@@ -287,6 +289,7 @@ class MissionRewardFlowTest(unittest.TestCase):
                 task.log_completion = Mock()
                 selected = start
                 claimed = []
+                interrupted = False
 
                 def capture():
                     frame = np.full((100, 200, 3), 100, np.uint8)
@@ -297,8 +300,11 @@ class MissionRewardFlowTest(unittest.TestCase):
                     return frame
 
                 def click(center_x, center_y, **_):
-                    nonlocal selected
+                    nonlocal selected, interrupted
                     if (center_x, center_y) == (0.8, 0.87):
+                        if interrupt and selected == 1 and not interrupted:
+                            interrupted = True
+                            raise InputTargetChanged("等待期间游戏画面已变化，本次操作尚未发送")
                         claimed.append(selected)
                     elif not ignore_switch:
                         selected = [(0.10, 0.16), (0.10, 0.26)].index((center_x, center_y))
@@ -322,10 +328,38 @@ class MissionRewardFlowTest(unittest.TestCase):
                 with patch("src.tasks.MailRewardTask.monotonic", self.clock):
                     self.assertIs(task.run(), reaches_home and not ignore_switch)
                 self.assertEqual(expected_claims, claimed)
+                self.assertEqual(interrupt, interrupted)
                 self.assertEqual(int(not ignore_switch), task.auto_return_main_home.call_count)
                 self.assertEqual(
                     int(reaches_home and not ignore_switch), task.log_completion.call_count
                 )
+
+    def test_mail_tab_retry_relocates_only_on_a_confirmed_mailbox(self):
+        frame = np.full((100, 200, 3), 100, np.uint8)
+
+        def mailbox(title, shifted_x):
+            rows = (
+                (title, 12, 3),
+                ("普通邮箱", 16, 13),
+                ("商品邮箱", shifted_x, 23),
+            )
+            labels = [(name, (x + 4) / 200, (y + 3) / 100, box(name, x, y, 8, 6))
+                      for name, x, y in rows]
+            return frame, labels
+
+        for title, clicked in (("普通邮箱", True), ("任务", False)):
+            with self.subTest(title=title):
+                task = self.make_task([])
+                task._read_mailbox = Mock(side_effect=[
+                    mailbox("普通邮箱", 16), mailbox(title, 30),
+                ])
+                task.operate_click.side_effect = [
+                    InputTargetChanged("第一次未发送"), None,
+                ]
+                result = task._click_mail_tab(1, frame.shape)
+                expected = [(0.10, 0.26)] + ([(0.17, 0.26)] if clicked else [])
+                self.assertEqual(expected, [c.args for c in task.operate_click.call_args_list])
+                self.assertEqual(clicked, result is not None)
 
     def test_claim_section_requires_consecutive_empty_frames_and_limits_clicks(self):
         section = SECTIONS[0]
