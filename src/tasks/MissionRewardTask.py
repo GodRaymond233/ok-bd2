@@ -11,6 +11,7 @@ from src.tasks.mission_rewards import (
     mission_reward_view,
     season_pass_view,
 )
+from src.tasks.settlement_sweep import sweep_reward_rows
 from src.utils.image_utils import read_template_image
 
 PASS_PAGE_STATES = ("list", "claim", "empty")
@@ -285,10 +286,14 @@ class MissionRewardTask(MailboxTaskBase):
             self.info_set("状态", "未开启奖励领取。")
             return True
         self.info_set("状态", "开始领取每日及每周奖励。")
-        if sections and not self._claim_missions(sections):
-            return False
-        if sections and not self._return_from_missions():
-            return self._fail("返回主页")
+        swept = sweep_reward_rows(self) if len(sections) == len(SECTIONS) else None
+        if swept is False:
+            return self._fail("每日结算奖励领取后未能复核")
+        if sections and swept is None:
+            if not self._claim_missions(sections):
+                return False
+            if not self._return_from_missions():
+                return self._fail("返回主页")
         if season_pass and not self._claim_season_passes():
             return False
         if season_pass and not self._return_from_pass():

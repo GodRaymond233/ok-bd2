@@ -237,6 +237,9 @@ def _run_application(arguments, config_loader, configure) -> None:
 
             restored = recover_matching_config(config, error)
             raise SystemExit(0 if restored else EXIT_STARTUP_FAILED) from None
+        from src.compat.daily_migration import migrate_daily_config
+
+        migrate_daily_config(config.get("config_folder", "configs"))
         schedule_startup_telemetry(config, telemetry_context)
         # The session lock replaces ok-script's mutex, which can kill an older instance.
         config["check_mutex"] = False

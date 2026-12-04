@@ -1,8 +1,10 @@
+import json
 import tempfile
 import threading
 import time
 import unittest
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -38,6 +40,71 @@ class _ChildTask:
 
 
 class DailyBatchTaskTest(unittest.TestCase):
+    def test_old_participation_and_resource_limits_migrate_once(self):
+        from src.compat.daily_migration import VERSION_KEY, migrate_daily_config
+        from src.tasks.quick_hunt_plan import PLAN_KEY, load_book
+
+        cases = ((False, False, False), (False, False, True), (False, True, False),
+                 (True, False, False), (True, True, True))
+        for hunt, gacha, previous in cases:
+            with (self.subTest(hunt=hunt, gacha=gacha, previous=previous),
+                  tempfile.TemporaryDirectory() as tmp):
+                folder = Path(tmp)
+                batch = folder / "DailyBatchTask.json"
+                batch.write_text(json.dumps({
+                    "快速狩猎": hunt, "免费抽抽乐": gacha, "每日结算": previous, "广场女神像": True,
+                }), encoding="utf8")
+                old = {"快速狩猎圣石洞穴": False, "快速狩猎火把分配": "只刷一次"}
+                (folder / "QuickHuntTask.json").write_text(json.dumps(old), encoding="utf8")
+                migrate_daily_config(folder)
+                updated = json.loads(batch.read_text(encoding="utf8"))
+                self.assertEqual((hunt or gacha or previous, False, 2),
+                                 (updated["每日结算"], updated["广场女神像"], updated[VERSION_KEY]))
+                if hunt or gacha:
+                    dest = folder / "DailySettlementTask.json"
+                    settings = json.loads(dest.read_text(encoding="utf8"))
+                    self.assertEqual("不打圣石洞穴", settings["每日结算圣石目标"])
+                    if hunt:
+                        self.assertEqual("只刷一次", settings["每日结算火把分配"])
+                        self.assertEqual(load_book(old), json.loads(settings[PLAN_KEY]))
+                    else:
+                        self.assertEqual("不动米饭", settings["每日结算米饭策略"])
+                    dest.write_text("{}", encoding="utf8")
+                    migrate_daily_config(folder)
+                    self.assertEqual("{}", dest.read_text(encoding="utf8"))
+
+    def test_pending_background_battle_waits_before_rewards_and_blocks_power_actions(self):
+        from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
+        from src.tasks.MissionRewardTask import MissionRewardTask
+
+        for finished in (True, False):
+            with self.subTest(finished=finished):
+                calls = []
+                pvp = mock.Mock()
+                pending = True
+
+                def wait():
+                    nonlocal pending
+                    calls.append("wait")
+                    pending = not finished
+                    return finished
+
+                pvp.background_pvp_pending.side_effect = lambda: pending
+                pvp.wait_background_pvp.side_effect = wait
+                rewards = _ChildTask("rewards", calls)
+                close = SimpleNamespace(config={AFTER_DAILY_KEY: True}, run=mock.Mock())
+                task, _ = self.make_task(
+                    {PVPTask: pvp, MissionRewardTask: rewards, CloseGameTask: close},
+                    (DailyBatchChild("领取每日及每周奖励", MissionRewardTask),), {},
+                )
+                self.assertTrue(task.run())
+                self.assertEqual(["wait", ("rewards", True)], calls)
+                self.assertEqual(finished, close.run.called)
+                task.config["完成日常后自动关机"] = True
+                with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
+                    task._maybe_shutdown_after_daily(["领取每日及每周奖励"])
+                self.assertEqual(finished, shutdown.called)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -398,6 +465,7 @@ class DailyBatchTaskTest(unittest.TestCase):
         calls = []
         child = _ChildTask("镜中之战", calls)
         child._skip_weekly_settlement = lambda: False
+        child.background_pvp_pending = lambda: False
         child.recover_daily_home = lambda: True
         child.info = {"PVP 跳过原因": "免费鲜血鸡尾酒已耗尽", "PVP 鸡尾酒耗尽": True}
         task, _ = self.make_task({PVPTask: child}, (DailyBatchChild(child.name, PVPTask),),

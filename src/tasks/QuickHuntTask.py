@@ -72,7 +72,7 @@ class QuickHuntTask(
         self.group_name = "日常/周常"
         self.group_icon = FluentIcon.CALENDAR
         self.name = "快速狩猎"
-        self.description = "从首页进入快速狩猎，调度米饭并补充数量最少的属性圣石。"
+        self.description = "快速狩猎旧入口，可单独运行。批量日常通过每日结算分配米饭和火把。"
         self.icon = FluentIcon.GAME
 
         self.default_config.pop("执行快速狩猎", None)

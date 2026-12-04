@@ -246,6 +246,37 @@ class MissionRewardVisionTest(unittest.TestCase):
 
 
 class MissionRewardFlowTest(unittest.TestCase):
+    def test_settlement_sweep_relocates_rewards_and_never_submits_hunt_rows(self):
+        from src.tasks.settlement_sweep import sweep_reward_rows
+
+        def screen(rows):
+            frame = np.full((720, 1280, 3), 48, np.uint8)
+            labels = []
+
+            def label(text, x, y):
+                labels.append(box(text, int(x * 1280) - 24, int(y * 720) - 6, 48, 12))
+
+            label("每日结算", .17, .046)
+            label("一键进行", .79, .95)
+            for name, action, y, enabled in rows:
+                label(name, .2, y)
+                label(action, .918, y + .035)
+                if enabled:
+                    frame[round(y*720):round((y+.065)*720), 1140:1202] = 220
+            return frame, labels
+
+        home, labels = screen([])
+        labels.append(box("每日结算", 110, 159, 62, 15))
+        first = screen([("玩法奖励", "结算", .6, True), ("任务奖励", "领取", .72, True)])
+        second = screen([("任务奖励", "领取", .30, True), ("玩法奖励", "完成", .70, False)])
+        done = screen([("任务奖励", "领取", .30, False), ("玩法奖励", "完成", .70, False)])
+        task = Mock()
+        task._read_reward_frame.side_effect = [(home, labels), first, second, second, done]
+        with patch("src.tasks.settlement_sweep.return_from_challenge", return_value=True):
+            self.assertTrue(sweep_reward_rows(task))
+        actions = [click.kwargs["name"] for click in task.operate_click.call_args_list]
+        self.assertEqual(["每日结算扫尾", "玩法奖励", "任务奖励"], actions)
+
     def make_task(self, views, **config):
         task = object.__new__(MissionRewardTask)
         task.config = {"领奖等待秒数": 4, "最多领取次数": 2, "领取赛季通行证奖励": False, **config}
@@ -278,7 +309,8 @@ class MissionRewardFlowTest(unittest.TestCase):
                                        (RewardView(), [], None)]
         task._frame_confirms_home = Mock(return_value=True)
 
-        with patch.object(MODULE, "monotonic", self.clock):
+        with (patch.object(MODULE, "monotonic", self.clock),
+              patch.object(MODULE, "sweep_reward_rows", return_value=None)):
             self.assertTrue(task.run())
 
         task.operate_click.assert_called_once()

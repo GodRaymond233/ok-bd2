@@ -52,6 +52,8 @@ def activity_ap_needs_review(config):
     if record.get("state") != "pending":
         return False
     old_day = _older_ap_day(record, run_history.day_start_ts())
+    if old_day and record.get("evidence", {}).get("advance"):
+        return False
     return not old_day or str(config.get(ACKNOWLEDGED_AP_DAY, "")).strip() != old_day
 
 
@@ -64,7 +66,9 @@ class ActivityDailyTask(BaseBD2Task):
         self.group_name = "日常/周常"
         self.group_icon = TaskIcon.CALENDAR
         self.visible = True
-        self.default_config.update({"启用": True, ACKNOWLEDGED_AP_DAY: ""})
+        self.default_config.update({
+            "启用": True, ACKNOWLEDGED_AP_DAY: "", "未通关时自动推关": False,
+        })
         self.config_description[ACKNOWLEDGED_AP_DAY] = (
             "跨日仍有待核对扣款时，在游戏中核对后填写提示的旧日期（YYYY-MM-DD）。"
             "下次运行会归档该日记录，再按当天免费 AP 执行。"
@@ -514,6 +518,82 @@ class ActivityDailyTask(BaseBD2Task):
         capture_failure_frame(self, "activity_daily_failed")
         return False
 
+    def _repeat_charge(self, view):
+        result = view.repeat_submission()
+        if not result or view.height > 720:
+            return result
+        boxes = self._quick_vision().ocr_boxes(
+            view.frame, "自动战斗费用", relative_roi=(.553, .742, .60, .785),
+            ocr_scale=3, target_height=0, minimum_threshold=.55,
+        )
+        numbers = [box.name.strip() for box in boxes if box.name.strip().isdecimal()]
+        return (int(numbers[0]), result[1]) if len(numbers) == 1 else None
+
+    def _advance(self, view, ap, cycle):
+        for number in range(1, 16):
+            if view.stage_page != ("普通战斗", number):
+                view = self._select_stage(view, "普通战斗", number)
+            if not view:
+                return self._stop("未能定位下一个可进入的普通关卡")
+            if view.advance_entry:
+                break
+        else:
+            return self._complete("普通战斗没有可自动推进的关卡")
+        self.operate_click(*view.advance_entry, name="活动自动战斗设置", after_sleep=.6)
+        dialog = self._wait_activity(lambda v: v.repeat_stage == number)
+        switch = dialog.repeat_free_switch() if dialog else None
+        if switch and not switch[0]:
+            self.operate_click(*switch[1], name="仅使用免费活动AP", after_sleep=.5)
+            dialog = self._wait_activity(lambda v: v.repeat_stage == number
+                                         and v.repeat_free_switch() and v.repeat_free_switch()[0])
+        first = self._repeat_charge(dialog) if dialog else None
+        if not first or first[0] != 1:
+            return self._stop("自动战斗单价或免费开关未确认")
+        _, maximum = dialog.find("max", (.55, .38, .66, .47))
+        if not maximum:
+            return self._stop("自动战斗次数设置未确认")
+        self.operate_click(*maximum, name="自动战斗 MAX", after_sleep=.5)
+        def verified(view):
+            charge = self._repeat_charge(view)
+            return (charge and charge[0] == ap[0] and view.repeat_stage == number
+                    and self._ap(view) == ap)
+
+        ready = self._wait_activity(verified)
+        if not ready or str(run_history.day_start_ts()) != cycle:
+            return self._stop("自动战斗费用与当前免费 AP 未能核对")
+        evidence = dict(mode="普通战斗", stage=number, before=ap[0], capacity=ap[1],
+                        amount=ap[0], advance=True)
+        run_history.save_stage(self, QUICK_BATTLE_STEP, "pending", scope=cycle, evidence=evidence)
+        self.operate_click(*ready.repeat_submission()[1], name="开始活动自动战斗",
+                           after_sleep=.8, require_fresh_target=True)
+        return self._wait_advance(evidence, cycle)
+
+    def _wait_advance(self, evidence, cycle):
+        before, capacity, amount = (evidence[key] for key in ("before", "capacity", "amount"))
+        deadline = monotonic() + 240 * amount + 30
+        consecutive = 0
+        while monotonic() < deadline and str(run_history.day_start_ts()) == cycle:
+            view = self._read_activity()
+            words = " ".join(text for text, _ in view.labels)
+            if any(word in words for word in ("购买", "钻石不足", "活动ap不足")):
+                _, cancel = view.find("取消", (.30, .45, .62, .85))
+                if cancel:
+                    self.operate_click(*cancel, name="取消资源购买", after_sleep=.5)
+                return self._stop("自动战斗提示资源不足")
+            if view.find(r"战败|战斗失败|未能通关", (.15, .10, .85, .90))[1]:
+                return self._stop("活动自动战斗战败，待复核免费 AP")
+            progress, _ = view.find(r".*第(\d+)次[/／]共(\d+)次.*", (0, .68, .52, .99))
+            if progress:
+                self.info_set("活动推关进度", f"{progress[1]} / {progress[2]}")
+            ap = self._ap(view) if view.stage_page and view.stage_page[0] == "普通战斗" else None
+            consecutive = consecutive + 1 if ap == (before - amount, capacity) else 0
+            if consecutive >= 2:
+                run_history.save_stage(self, QUICK_BATTLE_STEP, "done", scope=cycle,
+                                       evidence={**evidence, "after": ap[0]})
+                return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
+            self.sleep(1)
+        return self._stop("活动自动战斗结束或扣款未确认")
+
     def _complete(self, reason):
         self.info_set("状态", reason)
         self.log_completion(reason)
@@ -545,19 +625,22 @@ class ActivityDailyTask(BaseBD2Task):
             day = _older_ap_day(record, float(cycle))
             if not day:
                 return self._stop("待核对的活动AP日期异常，请检查运行记录")
-            if str(self.config.get(ACKNOWLEDGED_AP_DAY, "")).strip() != day:
+            if (not record.get("evidence", {}).get("advance")
+                    and str(self.config.get(ACKNOWLEDGED_AP_DAY, "")).strip() != day):
                 return self._stop(
                     f"请在游戏中核对 {day} 的活动AP扣款，再将「{ACKNOWLEDGED_AP_DAY}」填为 {day}"
                 )
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self), {QUICK_BATTLE_STEP: record},
-                f"已人工核对 {day} 活动AP扣款",
+                f"归档 {day} 活动AP扣款记录",
             )
             self.info_set("上期活动AP", f"{day} 的扣款记录已归档")
             record = {}
         view = self._read_activity()
         if record.get("state") == "pending":
             evidence = record["evidence"]
+            if evidence.get("advance"):
+                return self._wait_advance(evidence, cycle)
             mode = evidence.get("mode")
             if mode not in MODES:
                 return self._stop("上次活动AP扣除记录异常，仍待核对")
@@ -573,8 +656,11 @@ class ActivityDailyTask(BaseBD2Task):
         if menu is None:
             return self._stop("未确认每日活动入口")
         for mode in MODES:
+            advance = bool(self.config.get("未通关时自动推关", False))
             stage_page = self._open_mode(menu, mode)
             if stage_page is None:
+                if advance and mode == "挑战战斗" and (menu := self._read_activity()).menu:
+                    continue
                 return self._stop(f"未确认{mode}列表")
             ap = self._ap(stage_page)
             if ap is None:
@@ -583,9 +669,16 @@ class ActivityDailyTask(BaseBD2Task):
                 for stage in STAGES:
                     selected = self._select_stage(stage_page, mode, stage)
                     if selected is None:
+                        if advance:
+                            stage_page = self._read_activity()
+                            if stage_page.stage_page and stage_page.stage_page[0] == mode:
+                                continue
                         return self._stop(f"未确认{mode}{stage}关")
                     confirmed = self._quick_stage((mode, stage))
                     if confirmed is None:
+                        if advance and selected.advance_entry:
+                            stage_page = selected
+                            continue
                         return self._stop(f"{mode}{stage}关快速战斗状态不明")
                     stage_page, (enabled, point) = confirmed
                     self.info_set(
@@ -597,6 +690,8 @@ class ActivityDailyTask(BaseBD2Task):
                         if current_ap is None or current_ap != ap:
                             return self._stop("活动AP在选择关卡时发生变化或读数不明")
                         return self._fight(stage_page, point, ap, cycle)
+                if advance and mode == "普通战斗":
+                    return self._advance(stage_page, ap, cycle)
             menu = self._back_to_menu(stage_page)
             if menu is None:
                 return self._stop(f"退出{mode}后未确认活动主页")

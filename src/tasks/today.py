@@ -62,7 +62,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
         items.append(
             {
                 "key": child.config_key,
-                "name": name,
+                "name": getattr(task, "daily_display_name", name),
                 "enabled": bool(
                     config.get(child.config_key, getattr(child, "default_enabled", True))
                 ),

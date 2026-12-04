@@ -63,8 +63,8 @@ msgstr "Enter the home from the main screen, confirm arrival, and return to the 
 msgid "从快速切换页的生活玩法游戏卡带2号位进入梦幻广场并完成女神像许愿。"
 msgstr "Enter Glutti Square from slot 2 of the Life cartridge list and complete the goddess statue wish."
 
-msgid "从首页进入快速狩猎，调度米饭并补充数量最少的属性圣石。"
-msgstr "Open Quick Hunt, allocate rice, and replenish the elemental crystals with the lowest stock."
+msgid "快速狩猎旧入口，可单独运行。批量日常通过每日结算分配米饭和火把。"
+msgstr "Run the legacy Quick Hunt separately. The daily routine allocates rice and torches through Daily Settlement."
 
 msgid "任务状态确认"
 msgstr "Task status confirmation"
@@ -279,8 +279,8 @@ msgstr "Run Daily Settlement as part of Complete Dailies."
 msgid "执行公会签到"
 msgstr "Run guild check-in"
 
-msgid "执行公会签到和小屋签到。"
-msgstr "Run guild and home check-ins."
+msgid "执行公会签到，也可开启小屋签到。"
+msgstr "Check in at the guild. Home check-in is optional."
 
 msgid "执行地图采集"
 msgstr "Run map collection"
@@ -300,8 +300,89 @@ msgstr "Use the daily 08:00 inventory batch to enter Q_sp6, complete Bargain, an
 msgid "按每日23:00刷新后的有效日期出售最高价商品。"
 msgstr "Sell highest-price items using the effective date after the daily 23:00 refresh."
 
-msgid "按顺序执行已开启的公会、小屋、抽抽乐、快速狩猎、每日结算、广场、跑图、跑商、PVP和每日活动，最后领取每日及每周奖励。"
-msgstr "Run the enabled daily tasks in order, including Daily Settlement, then claim daily and weekly rewards."
+msgid "先执行每日结算，再执行已勾选的签到、战斗和地图任务，最后领取奖励。"
+msgstr "Run Daily Settlement, then the selected check-ins, battles and map tasks, and finally claim rewards."
+
+msgid "自定义刷取方案"
+msgstr "Custom farming plan"
+
+msgid "每日结算火把分配"
+msgstr "Daily Settlement torch allocation"
+
+msgid "每日结算狩猎场关卡"
+msgstr "Daily Settlement hunting stage"
+
+msgid "每日结算狩猎场难度"
+msgstr "Hunting Grounds difficulty"
+
+msgid "每日结算哥布林遗迹难度"
+msgstr "Goblin Ruins difficulty"
+
+msgid "每日结算史莱姆王国难度"
+msgstr "Slime Kingdom difficulty"
+
+msgid "每日结算圣石洞穴难度"
+msgstr "Crystal Cave difficulty"
+
+msgid "保持游戏当前"
+msgstr "Keep the current difficulty"
+
+msgid "保持当前选择"
+msgstr "Keep the current selection"
+
+msgid "最高已解锁"
+msgstr "Highest unlocked"
+
+msgid "公会签到"
+msgstr "Guild check-in"
+
+msgid "装备模式"
+msgstr "Equipment mode"
+
+msgid "一键分解"
+msgstr "Bulk dismantle"
+
+msgid "一键强化并自动分解"
+msgstr "Bulk upgrade and automatically dismantle"
+
+msgid "强化金币上限"
+msgstr "Gold limit per upgrade batch"
+
+msgid "强化件数上限"
+msgstr "Equipment limit per upgrade batch"
+
+msgid "一键强化并自动分解的金币上限。设为正整数才可执行。"
+msgstr "Set a positive gold limit to allow bulk upgrades and automatic dismantling."
+
+msgid "每次最多选择的未锁定、未装备 N/R 件数。"
+msgstr "Maximum number of unlocked, unequipped N/R items per batch."
+
+msgid "未通关时自动推关"
+msgstr "Automatically advance uncleared event stages"
+
+msgid "挑战玩法余量预检"
+msgstr "Check free cocktails on the Challenges tab"
+
+msgid "PVP 入口"
+msgstr "Mirror Wars entry"
+
+msgid "挑战玩法直达"
+msgstr "Enter from Challenges"
+
+msgid "快速切换卡带"
+msgstr "Quick cartridge switch"
+
+msgid "PVP 后台模式"
+msgstr "Run Mirror Wars in the background"
+
+msgid "等待后台完成再结束"
+msgstr "Wait for background battles when run individually"
+
+msgid "后台 PVP 最长等待分钟"
+msgstr "Background battle timeout (minutes)"
+
+msgid "救赎之塔挑战玩法直达"
+msgstr "Enter Tower of Salvation from Challenges"
 
 msgid "收藏重建周期"
 msgstr "Favorites rebuild cycle"

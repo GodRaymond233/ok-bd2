@@ -129,7 +129,7 @@ def install_task_actions(executor):
             task.config_type["使用指南"] = {
                 "type": "button", "callback": partial(open_dialog, GuideDialog, (guide,)),
             }
-        if name == "QuickHuntTask":
+        if name in {"QuickHuntTask", "DailySettlementTask"}:
             task.config_type[PLAN_KEY] = {"hidden": True}
             task.config_type["编辑刷取方案"] = {
                 "type": "button",

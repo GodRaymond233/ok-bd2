@@ -208,6 +208,47 @@ class ActivityScreen:
         return None
 
     @cached_property
+    def advance_entry(self):
+        if not self.stage_page:
+            return None
+        _, label = self.find("自动战斗", (.84, .92, .94, .98))
+        _, switch = self.find(r".{0,2}off", (.85, .87, .94, .94))
+        _, battle = self.find(r"战斗[^\d]{0,3}1", (.55, .87, .76, .96))
+        # Manual stages have one battle action and a victory objective.
+        _, victory = self.find(r".{0,2}在战斗中获胜", (.40, .24, .56, .36))
+        if label and switch and battle and victory and not self.quick_button():
+            if self.brightness(battle[0], battle[1] - .013) > 150:
+                return switch
+        return None
+
+    @cached_property
+    def repeat_stage(self):
+        _, title = self.find("自动战斗", (.41, .21, .59, .28))
+        stage, _ = self.find(r"普通战斗([1-9]|1[0-5])", (.42, .26, .58, .32))
+        _, next_stage = self.find(r"通关时将自动进行下一场战斗.*", (.35, .64, .65, .73))
+        return int(stage[1]) if title and stage and next_stage else None
+
+    def repeat_free_switch(self):
+        _, label = self.find("仅使用免费活动ap", (.33, .28, .53, .35))
+        if not self.repeat_stage or not label:
+            return None
+        y = label[1] + .018
+        left = self.brightness(.644, y, dx=.0025)
+        right = self.brightness(.656, y, dx=.0025)
+        if max(left, right) >= 160 and abs(left - right) >= 45:
+            return right > left, (.650, y)
+        return None
+
+    def repeat_submission(self):
+        switch = self.repeat_free_switch()
+        if not switch or not switch[0]:
+            return None
+        cost, button = self.find(r"战斗[^\d]{0,3}([1-9]\d*)", (.47, .71, .62, .81))
+        if cost and self.brightness(button[0], button[1] - .012) >= 160:
+            return int(cost[1]), button
+        return None
+
+    @cached_property
     def ap(self):
         # The adjacent +N may appear in the same OCR box as the free-AP counter.
         number, _ = self.find(r"(\d{1,3})/(\d{1,3})(?:\+\d{1,3})?", AP_COUNTER)

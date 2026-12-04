@@ -23,6 +23,8 @@ from src.utils.home_confirmation import (
     home_gacha_ocr_with_fallback,
     home_left_column_hits,
     home_left_column_p95_brightness,
+    home_popup_kind,
+    home_popup_target,
     home_temporary_announcement_detected,
     modal_backdrop_point,
     modal_close_glyph,
@@ -403,6 +405,82 @@ def _board_frame(with_glyph=True):
 
 
 class HomeModalTest(unittest.TestCase):
+    def test_sale_confirmation_owns_the_frame_and_excludes_payment_boxes(self):
+        frame = _dimmed_frame(39)
+        h, w = frame.shape[:2]
+
+        def box(label, x, y):
+            return SimpleNamespace(
+                name=label, x=(x - 0.02) * w, y=(y - 0.01) * h, width=0.04 * w, height=0.02 * h
+            )
+
+        sale = [box("首次倒数", 0.3, 0.4), box("限购", 0.6, 0.2), box("购买 $4.29", 0.6, 0.73)]
+        dialog = [
+            box("关闭弹窗", 0.5, 0.42),
+            box("可在礼包菜单购买该商品", 0.5, 0.48),
+            box("取消", 0.45, 0.58),
+            box("确认", 0.55, 0.58),
+        ]
+        task = home_task(boxes=sale + dialog)
+        vision = SimpleNamespace(
+            ocr_text=lambda *a, **kw: " ".join(b.name for b in sale + dialog),
+            ocr_boxes=lambda *a, **kw: sale + dialog,
+        )
+        task._quick_vision = lambda: vision
+        for labels, kind, expected in [
+            (sale, "限时礼包", (0.01, 0.5)),
+            (sale + dialog, "关闭弹窗", (0.55, 0.58)),
+            (sale + dialog + [box("支付", 0.56, 0.58)], "关闭弹窗", None),
+            (dialog[:-1] + [box("确认", 0.4, 0.58)], "关闭弹窗", None),
+        ]:
+            point, _, _ = home_popup_target(kind, frame, labels)
+            if expected is None:
+                self.assertIsNone(point)
+            else:
+                np.testing.assert_allclose(point, expected)
+        self.assertIsNone(home_popup_target("限时礼包", _dimmed_frame(180), sale)[0])
+        for text in ("登录活动 第1天 第2天 第3天 购买", "更新抢先看", "我的小屋抽抽乐"):
+            self.assertIsNone(home_popup_kind(text))
+        with (
+            patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 40, 2)),
+            patch("src.tasks.BaseBD2Task.modal_cancel_point", side_effect=AssertionError),
+        ):
+            for _ in range(2):
+                self.assertTrue(task.dismiss_home_announcement(frame, (False, 0, 40, ""), "测试"))
+            with self.assertRaisesRegex(RuntimeError, "2 次"):
+                task.dismiss_home_announcement(frame, (False, 0, 40, ""), "测试")
+        np.testing.assert_allclose(task.clicks, [(0.55, 0.58)] * 2)
+
+    def test_result_waits_for_glyph_and_fresh_confirmation_before_reporting_count(self):
+        task = home_task()
+        frame = _dimmed_frame()
+        boxes = [
+            SimpleNamespace(name=label, x=655, y=240, width=130, height=24)
+            for label in ("反复战斗结果", "已完成40次的战斗", "31胜9负", "+积分246")
+        ]
+        task._executor = Mock()
+        pvp = task._executor.get_task_by_class.return_value
+        with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
+            for _ in range(3):
+                task._dismiss_known_home_popup(frame, boxes, "测试", "反复战斗结果")
+            with self.assertRaisesRegex(RuntimeError, "3 次"):
+                task._dismiss_known_home_popup(frame, boxes, "测试", "反复战斗结果")
+            self.assertEqual(task.clicks, [])
+            task._reset_home_modal_attempts()
+            with patch(
+                "src.utils.home_confirmation._result_close_point", return_value=(0.62, 0.28)
+            ):
+                task._dismiss_known_home_popup(frame, boxes, "测试", "反复战斗结果")
+        pvp.note_background_result.assert_not_called()
+
+        def home_text(_frame, name, **kwargs):
+            return "我的小屋 格鲁TALK" if "左列" in name else "抽抽乐"
+
+        task._quick_vision = lambda: SimpleNamespace(ocr_text=home_text)
+        for _ in range(2):
+            self.assertTrue(task._frame_confirms_home(_dimmed_frame(250), "测试"))
+        pvp.note_background_result.assert_called_once_with(40)
+
     def test_calendar_edge_cannot_brighten_home_or_dispatch_a_second_click(self):
         task = home_task(AutoLoginTask)
         labels = ["登录活动 第3天 第4天 第5天 购买"]

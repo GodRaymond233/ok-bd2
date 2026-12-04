@@ -8,26 +8,29 @@
 
 from __future__ import annotations
 
+import re
 from time import monotonic
 
-import numpy as np
-
 from src.icons import TaskIcon
+from src.tasks import quick_hunt_plan as plans
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.daily_settlement_vision import (
     BACK_POINT,
     DOUBLE_ROWS,
+    HIGHEST,
+    HUNT_ROWS,
+    KEEP_DIFFICULTY,
+    KEEP_STAGE,
     MAX_X,
     MIN_X,
-    MODAL_CANCEL_POINT,
-    MODAL_CONFIRM_FILL_ROI,
-    MODAL_CONFIRM_POINT,
-    MODAL_RADIO_X,
-    REWARD_DISMISS_POINT,
+    PLUS_TEN_X,
+    PLUS_X,
     RICE_ROWS,
+    ROW_GOBLIN,
+    ROW_HUNT,
+    ROW_SLIME,
     ROW_STONE,
-    SETTINGS_X,
     SETTLEMENT_ENTRY_REFERENCE_POINT,
     STONE_CAVES,
     STONE_DIFFICULTIES,
@@ -41,6 +44,8 @@ from src.tasks.daily_settlement_vision import (
     pick_rice_row,
     stone_target,
 )
+from src.tasks.settlement_costs import footer_costs
+from src.tasks.settlement_rewards import capture_reward_pages
 from src.tasks.task_vision_mixin import TaskVisionMixin
 
 SETTLEMENT_NAME = "每日结算"
@@ -51,6 +56,7 @@ RICE_STRATEGIES = (
     "哥布林遗迹 MAX",
     "史莱姆王国 MAX",
     "不动米饭",
+    "自定义刷取方案",
 )
 STONE_STRATEGIES = (STONE_LEAST, *STONE_ORDER, STONE_OFF)
 SETTLEMENT_SUBMISSION = "每日结算资源提交"
@@ -112,8 +118,16 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 "每日结算米饭策略": RICE_STRATEGY_DOUBLE,
                 "每日结算双倍优先": "哥布林遗迹",
                 "每日结算圣石目标": STONE_LEAST,
+                "每日结算火把分配": "用完可用火把",
+                plans.PLAN_KEY: "",
+                "编辑刷取方案": "",
+                "每日结算狩猎场关卡": KEEP_STAGE,
+                **{
+                    f"每日结算{row}难度": KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
+                    for row in HUNT_ROWS
+                },
                 "每日结算界面等待秒数": 12.0,
-                "每日结算执行等待秒数": 25.0,
+                "每日结算执行等待秒数": 60.0,
                 "每日结算 OCR 阈值": 0.5,
                 ACKNOWLEDGED_SETTLEMENT: "",
             }
@@ -124,8 +138,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 "每日结算米饭策略": "双倍图优先会先看哥布林遗迹/史莱姆王国的 UP 角标，"
                 "没有角标时刷狩猎场；也可以固定某一行或不动米饭。",
                 "每日结算双倍优先": "两张图同时有 UP 角标时优先刷哪一张。",
-                "每日结算圣石目标": "火把给数量最少的属性，或指定属性；"
-                "不打圣石洞穴会保留火把。",
+                "每日结算圣石目标": "火把给数量最少的属性，或指定属性；不打圣石洞穴会保留火把。",
                 "每日结算界面等待秒数": "点击入口后等待每日结算页面出现的最长时间。",
                 "每日结算执行等待秒数": "点击一键进行后等待奖励弹窗和结算完成的最长时间。",
                 "每日结算 OCR 阈值": "每日结算界面文字识别的最低置信度。",
@@ -148,6 +161,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     "type": "drop_down",
                     "options": list(STONE_STRATEGIES),
                 },
+                plans.PLAN_KEY: {"hidden": True},
+                "每日结算火把分配": {"type": "drop_down", "options": ["只刷一次", "用完可用火把"]},
+                **{
+                    f"每日结算{row}难度": {
+                        "type": "drop_down",
+                        "options": [KEEP_DIFFICULTY, *reversed(STONE_DIFFICULTIES), HIGHEST],
+                    }
+                    for row in HUNT_ROWS
+                },
                 "每日结算界面等待秒数": {"min": 4.0, "max": 40.0, "step": 1.0},
                 "每日结算执行等待秒数": {"min": 8.0, "max": 90.0, "step": 1.0},
                 "每日结算 OCR 阈值": {"min": 0.1, "max": 0.95, "step": 0.01},
@@ -156,7 +178,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         visible_keys = [
             "每日结算米饭策略",
             "每日结算双倍优先",
+            "编辑刷取方案",
+            *(f"每日结算{row}难度" for row in HUNT_ROWS),
+            "每日结算狩猎场关卡",
             "每日结算圣石目标",
+            "每日结算火把分配",
             "每日结算界面等待秒数",
             "每日结算执行等待秒数",
             "每日结算 OCR 阈值",
@@ -165,16 +191,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self.config_type["启用"] = {"sub_configs": {True: visible_keys}}
         ordered_keys = ("启用", *visible_keys)
         self.default_config = {
-            **{
-                key: self.default_config[key]
-                for key in ordered_keys
-                if key in self.default_config
-            },
-            **{
-                key: value
-                for key, value in self.default_config.items()
-                if key not in ordered_keys
-            },
+            **{key: self.default_config[key] for key in ordered_keys if key in self.default_config},
+            **{key: value for key, value in self.default_config.items() if key not in ordered_keys},
         }
 
     # ------------------------------------------------------------------ run
@@ -194,26 +212,59 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         view = self._enter_settlement()
         if view is None:
             return self._stop("点击每日结算入口后未确认页面")
-        pending = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
-        if pending.get("state") == "pending":
-            if not self._reconcile_settlement(pending, view):
-                return False
+        record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
+        self._reserves = {}
+        self._rice_labels = {}
+        self._scope = str(run_history.day_start_ts())
+        phase = record.get("evidence", {}).get("phase", record.get("state"))
+        if record and phase not in ("verified", "done", "not_executed"):
+            outcome = self._reconcile_settlement(record, view, recovering=True)
+            if outcome != "retry":
+                return bool(outcome) and self._return_home()
+            view = self._read()
+        if record.get("scope") == self._scope and phase in ("verified", "done"):
             return self._return_home()
-        balances = view.balances()
-        if balances is None:
-            return self._stop("顶部米饭/火把余量读不到，未执行任何消耗")
-        rice_before, torch_before = balances
-        self.info_set("每日结算米饭", f"{rice_before}/180")
-        self.info_set("每日结算火把", f"{torch_before}/60")
-
-        torch_plan = self._spend_torches(torch_before)
-        if torch_plan is None:
+        view = self._top(view)
+        if not view.settlement_page:
+            return self._stop("未确认每日结算列表")
+        if view.button_enabled is False and all(view.row_state(row) == "done" for row in HUNT_ROWS):
+            return self._return_home()
+        ready = self._stable_balances(view)
+        if ready is None:
+            return self._stop("未确认免费米饭和火把，稍后可重试")
+        view, balances = ready
+        initial = {} if view.button_enabled is False else self._costs(view)
+        if initial is None or initial.get("base", 30) != 30:
+            return self._stop("未确认入页成本栏")
+        baseline = {k: v for k, v in initial.items() if k == "base"}
+        for row in HUNT_ROWS:
+            if not self._set_count(row, 0):
+                return self._stop(f"{row} 未确认归零")
+        cleared = self._read()
+        clear_cost = (
+            {} if cleared.button_enabled is False and not baseline else self._costs(cleared)
+        )
+        if clear_cost != baseline:
+            return self._stop("归零后仍有未确认的结算成本")
+        self.info_set("每日结算米饭", str(balances[0]))
+        self.info_set("每日结算火把", str(balances[1]))
+        rice = self._spend_rice(balances[0])
+        if rice is None:
             return False
-        rice_plan = self._spend_rice(rice_before)
-        if rice_plan is None:
+        if any(rice.values()) and "rice" not in self._reserves:
+            view, resource = self._probe_resource(self._read(), RICE_ROWS)
+            if not view.settlement_page:
+                return self._stop("读取储备米饭后未回到结算页")
+            if resource:
+                self._reserves["rice"] = resource[1]
+        torch = self._spend_torches(balances[1])
+        if torch is None:
             return False
-
-        if not self._one_click((rice_before, torch_before), rice_plan, torch_plan):
+        if not any(rice.values()) and not torch[1] and not baseline:
+            view = self._read()
+            if view.settlement_page and view.button_enabled is False:
+                return self._return_home()
+        if not self._one_click(balances, rice, torch, baseline):
             return False
         return self._return_home()
 
@@ -231,7 +282,27 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             log=False,
             name="每日结算",
         )
-        return SettlementScreen(frame, boxes)
+        view = SettlementScreen(frame, boxes)
+        if (
+            view.contains(SETTLEMENT_NAME, (0.07, 0.005, 0.26, 0.065))
+            and not view.button
+            and not any(
+                text in ("一键进行", "键进行")
+                for text, _, _ in view.labels_in((0.70, 0.90, 0.96, 0.99))
+            )
+            and not view.modal_page
+        ):
+            footer = self.ocr(
+                frame=frame,
+                x=0.72,
+                y=0.90,
+                to_x=0.96,
+                to_y=0.99,
+                threshold=self._ocr_threshold(),
+                name="结算页脚",
+            )
+            view = SettlementScreen(frame, [*boxes, *footer])
+        return view
 
     def _wait_page(self, predicate, timeout: float):
         deadline = monotonic() + max(0.0, timeout)
@@ -244,18 +315,21 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return None
 
     def _click(self, point, after_sleep: float = 0.6, name=None) -> None:
-        self.operate_click(point[0], point[1], after_sleep=after_sleep, name=name)
+        return self.operate_click(point[0], point[1], after_sleep=after_sleep, name=name)
 
     def _enter_settlement(self):
         if not self.prepare_home("每日结算入口前主页确认"):
             self.info_set("每日结算页面", "未确认主页")
             return None
-        self.click_relocating_unsent(
-            lambda: self._click_reference(
-                *SETTLEMENT_ENTRY_REFERENCE_POINT,
-                after_sleep=0.0,
-            )
-        )
+
+        def enter():
+            view = self._read()
+            _, point = view.find(".{0,2}每日结算", (0.04, 0.12, 0.30, 0.37))
+            if point:
+                return self.operate_click(*point, name="每日结算入口")
+            return self._click_reference(*SETTLEMENT_ENTRY_REFERENCE_POINT, after_sleep=0.0)
+
+        self.click_relocating_unsent(enter)
         view = self._wait_page(
             lambda page: page.settlement_page,
             float(self.config.get("每日结算界面等待秒数", 12.0)),
@@ -265,145 +339,188 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     # ----------------------------------------------------------------- rice
 
-    def _spend_rice(self, rice_before: int):
-        strategy = str(self.config.get("每日结算米饭策略", RICE_STRATEGY_DOUBLE))
-        if strategy == "不动米饭" or rice_before <= 0:
-            self.info_set("每日结算米饭策略", strategy)
-            self.info_set("每日结算米饭次数", "未调整")
-            return None, 0
+    def _top(self, view):
+        if view.settlement_page and not (view.row(ROW_HUNT) and view.row(ROW_HUNT)[1] < 0.19):
+            self.scroll_client((0.60, 0.52), 12, count=1, after_sleep=0.5)
+            return self._read()
+        return view
 
+    def _stable_balances(self, view, timeout=45):
+        deadline = monotonic() + timeout
+        previous = None
+        while True:
+            current = view.balances() if view.settlement_page and not view.paid else None
+            if current is not None and current == previous:
+                return view, current
+            if monotonic() >= deadline or view.paid:
+                return None
+            previous = current
+            self.sleep(0.5)
+            view = self._read()
+
+    def _costs(self, view):
+        return footer_costs(
+            view, lambda crops: self.executor.ocr_lib().ocr(crops, det=False, cls=False)[0]
+        )
+
+    def _set_count(self, row, wanted, *, use_max=False):
         view = self._read()
-        counts = self._rice_counts(view)
-        if counts is None:
-            self._stop("米饭次数读不到，未执行一键进行")
-            return None
+        if not view.settlement_page or view.paid:
+            return False
+        if view.row_state(row) != "active":
+            return wanted == 0
+        count = view.row_count(row)
+        if count is None:
+            return False
+        while count != wanted:
+            if use_max:
+                x, expected = MAX_X, wanted
+            elif count > wanted:
+                x, expected = MIN_X, 0
+            elif wanted - count >= 10:
+                x, expected = PLUS_TEN_X, count + 10
+            else:
+                x, expected = PLUS_X, count + 1
+            point = view.row_action_point(row, x)
+            if not point:
+                return False
+            self._click(point, name=f"每日结算 {row} 次数")
+            view = self._read()
+            if (
+                not view.settlement_page
+                or view.paid
+                or view.row_state(row) != "active"
+                or view.row_count(row) != expected
+            ):
+                return False
+            count = expected
+        return True
 
-        double_rows = {
+    def _spend_rice(self, rice_before):
+        view = self._read()
+        strategy = self.config.get("每日结算米饭策略", RICE_STRATEGY_DOUBLE)
+        counts = dict.fromkeys(RICE_ROWS, 0)
+        if strategy == "不动米饭" or rice_before < plans.RICE_PER_HUNT:
+            return counts
+        badges = {}
+        for attempt in range(3):
+            if not view.settlement_page:
+                return self._plan_error("未确认米饭行")
+            states = {}
+            for row in DOUBLE_ROWS:
+                states[row] = (
+                    double_badge_present(view.frame, view.row(row)[1])
+                    if view.row_state(row) == "active"
+                    else False
+                )
+            if attempt and states == badges and None not in states.values():
+                break
+            badges = states
+            if None in states.values():
+                self.scroll_client((0.60, 0.52), 8, count=1, after_sleep=0.5)
+            self.sleep(0.35)
+            view = self._read()
+        else:
+            return self._plan_error("无法连续确认双倍角标")
+        double = [row for row, enabled in badges.items() if enabled]
+        capsules = [
             row
             for row in DOUBLE_ROWS
-            if (point := view.row(row)) is not None
-            and double_badge_present(view.frame, point[1])
-        }
-        self.info_set("每日结算双倍角标", "、".join(sorted(double_rows)) or "无")
-        target = pick_rice_row(
-            strategy,
-            double_rows,
-            str(self.config.get("每日结算双倍优先", "哥布林遗迹")),
+            if (p := view.row(row)) and view.contains("100%", (0.89, p[1] - 0.035, 0.95, p[1]))
+        ]
+        self.info_set(
+            "每日结算双倍角标",
+            f"UP：{'、'.join(double) or '无'}；加成：{'、'.join(capsules) or '无'}",
         )
-        self.info_set("每日结算米饭策略", f"{strategy} → {target}")
-        if target is None:
-            return None, 0
-
-        final = self._normalize_rice_counts(target)
-        if final is None:
-            return None
-        view, counts = final
+        if not double:
+            self.log_warning("每日结算：两个资源行均无 UP 角标，按当前方案分配")
+            self.screenshot("每日结算_无双倍角标", frame=view.frame)
+        targets = {"hunt": ROW_HUNT, "gold": ROW_GOBLIN, "exp": ROW_SLIME}
+        reserve = 0
+        if strategy == "自定义刷取方案":
+            try:
+                book = plans.load_book(self.config)
+                plan = book["plans"][book["active"]]
+                rule, steps = plans.select_steps(
+                    plan, {"金币": badges[ROW_GOBLIN], "经验": badges[ROW_SLIME]}
+                )
+                reserve = plan.get("reserve", 0)
+            except ValueError as error:
+                return self._plan_error(str(error))
+        elif strategy in RICE_STRATEGIES:
+            row = pick_rice_row(strategy, double, self.config.get("每日结算双倍优先", ROW_GOBLIN))
+            steps = [plans.step(next(key for key, value in targets.items() if value == row))]
+            rule = strategy
+        else:
+            return self._plan_error("未识别米饭策略")
+        self.info_set("每日结算米饭策略", rule)
+        remaining = rice_before
+        max_row = None
+        for item in steps:
+            row = targets[item["target"]]
+            if view.row_state(row) != "active":
+                row = ROW_HUNT
+            if view.row_state(row) != "active":
+                continue
+            n = plans.step_count(item, remaining, reserve)
+            remaining -= n * plans.RICE_PER_HUNT
+            counts[row] += n
+            if item["mode"] == "all" and reserve == 0:
+                max_row = row
+        for row in sorted(RICE_ROWS, key=lambda name: name == max_row):
+            if counts[row]:
+                if not self._configure_rice_row(row):
+                    return None
+                if not self._set_count(row, counts[row], use_max=(row == max_row)):
+                    return self._plan_error(f"{row} 次数与方案不一致")
         self.info_set("每日结算米饭次数", str(counts))
-        if counts.get(target, 0) <= 0:
-            self._stop(f"{target} 点 MAX 后次数仍为 0")
-            return None
-        if any(count > 0 for row, count in counts.items() if row != target):
-            self._stop(f"米饭次数未能归零：{counts}")
-            return None
-        return target, counts[target]
-
-    def _rice_counts(self, view):
-        counts = {row: view.row_count(row) for row in RICE_ROWS}
-        if any(count is None for count in counts.values()):
-            return None
         return counts
 
-    def _normalize_rice_counts(self, target: str):
-        """MAX the target row and MIN every other rice row, re-reading each time."""
-        first_pass = True
-        for _ in range(3):
-            view = self._read()
-            counts = self._rice_counts(view)
-            if counts is None:
-                self._stop("米饭次数读不到，停止调整")
-                return None
-            changed = False
-            for row in RICE_ROWS:
-                if row == target:
-                    # 首次总是点 MAX：把上次留下的次数也顶到上限，而不是沿用旧值。
-                    if first_pass or counts[row] <= 0:
-                        point = view.row_action_point(row, MAX_X)
-                        if point is not None:
-                            self._click(point, name=f"每日结算 {row} MAX")
-                            changed = True
-                elif counts[row] > 0:
-                    point = view.row_action_point(row, MIN_X)
-                    if point is not None:
-                        self._click(point, name=f"每日结算 {row} MIN")
-                        changed = True
-            first_pass = False
-            if not changed:
-                return view, counts
-            self.sleep(0.6)
+    def _plan_error(self, message):
+        self._stop(message)
+        return None
+
+    def _spend_torches(self, torch_before):
+        strategy = self.config.get("每日结算圣石目标", STONE_LEAST)
         view = self._read()
-        counts = self._rice_counts(view)
-        return None if counts is None else (view, counts)
-
-    # -------------------------------------------------------------- torches
-
-    def _spend_torches(self, torch_before: int):
-        strategy = str(self.config.get("每日结算圣石目标", STONE_LEAST))
-        if strategy == STONE_OFF or torch_before <= 0:
-            self.info_set("每日结算目标圣石", strategy)
-            return None, 0
-
-        modal = self._open_stone_settings()
-        if modal is None:
-            return None
+        if strategy == STONE_OFF or torch_before <= 0 or view.row_state(ROW_STONE) != "active":
+            return None, 0, 0
+        modal = self._open_settings(ROW_STONE)
+        if not modal:
+            return self._plan_error("未确认圣石设置")
         stock = None
         if strategy == STONE_LEAST:
             stock, modal = self._read_stone_stock(modal)
             if stock is None:
-                self.info_set("每日结算圣石库存", "读不到")
-                self._stop("未能确认五种圣石库存，未提交每日结算")
-                return None
-            self.info_set(
-                "每日结算圣石库存",
-                " ".join(f"{element}{stock[element]}" for element in STONE_ORDER),
-            )
-        element = stone_target(strategy, stock)
-        if element is None:
-            self._stop("无法确定目标圣石，未提交每日结算")
+                return self._plan_error("未确认五种圣石库存")
+            self.info_set("每日结算圣石库存", str(stock))
+        cave = STONE_CAVES.get(stone_target(strategy, stock))
+        if not cave:
+            return self._plan_error("无法确定目标圣石")
+        first = modal.modal_resource()
+        modal = self._read()
+        if first and modal.modal_name == ROW_STONE and modal.modal_resource() == first:
+            self._reserves["torch"] = first[1]
+        identity = self._configure_modal(ROW_STONE, modal, cave)
+        if not identity:
             return None
-        cave = STONE_CAVES[element]
-        self.info_set("每日结算目标圣石", f"{element} · {cave}")
-
-        selected = self._select_cave(cave, modal)
-        if selected not in STONE_DIFFICULTIES:
-            if selected == "skipped":
-                self._stop(f"未能选中 {cave}，未提交每日结算")
-            return None
-
-        def select_max():
-            view = self._read()
-            point = view.row_action_point(ROW_STONE, MAX_X)
-            if not view.settlement_page or view.modal_page or point is None:
-                return False
-            if cave_identity(view.row_sublabel(ROW_STONE)) != (cave, selected):
-                return False
-            self._click(point, name="每日结算 圣石洞穴 MAX")
-            return True
-
-        if not self.click_relocating_unsent(select_max):
-            self._stop("未确认圣石洞穴行与目标一致")
-            return None
-        self.sleep(0.8)
+        _, level = identity
+        self.info_set("每日结算目标圣石", cave)
+        self.info_set("每日结算圣石难度", level)
+        # Read the price for one first; the MAX frame must retain that unit price.
+        if not self._set_count(ROW_STONE, 1):
+            return self._plan_error("未确认一次圣石狩猎")
         view = self._read()
-        count = view.row_count(ROW_STONE)
+        costs = self._costs(view)
+        unit = costs.get("torch") if costs else None
+        if not unit or unit > torch_before:
+            return self._plan_error("未能从成本栏确认免费火把单价")
+        once = self.config.get("每日结算火把分配", "用完可用火把") == "只刷一次"
+        count = 1 if once else torch_before // unit
+        if not self._set_count(ROW_STONE, count, use_max=not once):
+            return self._plan_error("圣石次数超过免费火把预算或读回不一致")
         self.info_set("每日结算火把次数", str(count))
-        if count is None or count <= 0:
-            self._stop("圣石洞穴点 MAX 后次数仍为 0")
-            return None
-        sublabel = view.row_sublabel(ROW_STONE)
-        if cave_identity(sublabel) != (cave, selected):
-            self._stop(f"圣石洞穴行显示「{sublabel}」，与所选 {cave} 不一致")
-            return None
-        return (cave, selected), count
+        return (cave, level), count, unit * count
 
     def _read_stone_stock(self, view):
         left, top, right, bottom = STONE_STOCK_ROI
@@ -412,8 +529,13 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if not view.modal_page:
                 return None, view
             boxes = self.ocr(
-                frame=view.frame, x=left, y=top, to_x=right, to_y=bottom,
-                threshold=self._ocr_threshold(), target_height=(1440 if attempt < 2 else 1800),
+                frame=view.frame,
+                x=left,
+                y=top,
+                to_x=right,
+                to_y=bottom,
+                threshold=self._ocr_threshold(),
+                target_height=(1440 if attempt < 2 else 1800),
                 name="圣石洞穴库存",
             )
             stock = parse_stone_stock(boxes, view.width, view.height)
@@ -425,134 +547,205 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 view = self._read()
         return None, view
 
-    def _open_stone_settings(self):
-        def locate_and_click():
-            view = self._read()
-            if view.modal_page:
-                return True
-            point = view.row_action_point(ROW_STONE, SETTINGS_X)
-            if not view.settlement_page or point is None:
-                return False
-            self._click(point, after_sleep=0.8, name="每日结算 圣石洞穴设置")
-            return True
-
-        if self.click_relocating_unsent(locate_and_click):
-            view = self._wait_page(lambda page: page.modal_page, 6.0)
-            if view is not None:
-                return view
-        self._stop("未确认圣石洞穴设置弹窗，未提交每日结算")
-        return None
-
-    def _select_cave(self, cave: str, view) -> str | None:
-        """Return the chosen difficulty, "skipped" (all locked), or None."""
-        for difficulty in STONE_DIFFICULTIES:
-            _, tab = view.modal_tab(difficulty)
-            if tab is None:
-                self.log_info(f"每日结算：找不到「{difficulty}」难度页签。")
-                continue
-            self._click(tab, after_sleep=0.7, name=f"每日结算 难度 {difficulty}")
-            view = self._read()
-            found = self._find_cave(view, cave)
-            if found is None:
-                self.log_info(f"每日结算：{difficulty} 列表里找不到 {cave}。")
-                continue
-            view, row = found
-            if view.lock_at(row[1]):
-                self.info_set("每日结算圣石难度", f"{difficulty} · 未解锁")
-                continue
-            self._click(
-                (MODAL_RADIO_X, row[1]),
-                after_sleep=0.5,
-                name=f"每日结算 {cave} 单选框",
-            )
-            view = self._read()
-            if not self._confirm_enabled(view.frame):
-                self.info_set("每日结算圣石难度", f"{difficulty} · 确认不可点")
-                continue
-            self._click(MODAL_CONFIRM_POINT, after_sleep=1.0, name="每日结算 确认")
-            closed = self._wait_page(lambda page: not page.modal_page, 5.0)
-            if closed is None:
-                self._stop("点确认后圣石洞穴弹窗没有关闭")
-                return None
-            self.info_set("每日结算圣石难度", difficulty)
-            return difficulty
-
-        self._click(MODAL_CANCEL_POINT, after_sleep=0.8, name="每日结算 取消")
-        closed = self._wait_page(lambda page: not page.modal_page, 4.0)
-        if closed is None:
-            self._stop("全部难度不可用时，取消没有关闭圣石洞穴弹窗")
+    def _open_settings(self, row):
+        view = self._read()
+        point = view.menu(row) if view.settlement_page and not view.paid else None
+        if not point:
             return None
-        self.info_set("每日结算圣石难度", "三档均未解锁，已取消")
-        return "skipped"
+        self._click(point, name=f"每日结算 {row}设置")
+        modal = self._wait_page(lambda v: v.modal_name == row and v.modal_buttons(), 5)
+        return modal
 
-    def _find_cave(self, view, cave: str):
-        """Return ``(view, point)`` from the frame the row was found in."""
-        for attempt in range(4):
-            found = view.cave_row(cave)
-            if found is not None and found[1] is not None:
-                return view, found[1]
-            if attempt == 0:
-                self.scroll_client((0.5, 0.55), 3, count=1, after_sleep=0.5)
-            elif attempt == 1:
-                self.scroll_client((0.5, 0.55), -6, count=1, after_sleep=0.5)
-            elif attempt == 2:
-                self.scroll_client((0.5, 0.55), -3, count=1, after_sleep=0.5)
+    def _close_settings(self, view, confirm):
+        buttons = view.modal_buttons()
+        if view.paid or not buttons or (confirm and not view.confirm_enabled()):
+            return None
+        self._click(buttons[int(confirm)], name="每日结算 确认" if confirm else "每日结算 取消")
+        return self._wait_page(lambda v: v.settlement_page, 5)
+
+    def _configure_rice_row(self, row):
+        level = self.config.get(
+            f"每日结算{row}难度", KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
+        )
+        stage = self.config.get("每日结算狩猎场关卡", KEEP_STAGE) if row == ROW_HUNT else None
+        if level == KEEP_DIFFICULTY and stage in (None, KEEP_STAGE):
+            return True
+        modal = self._open_settings(row)
+        if not modal:
+            self.log_warning(f"每日结算：未定位 {row} 设置，保留游戏当前选择")
+            return self._read().settlement_page
+        identity = self._configure_modal(row, modal, stage)
+        if identity:
+            self._rice_labels[row] = identity
+        return bool(identity)
+
+    def _choice(self, row, view, target, level):
+        # Scan both ends. A selected stage may be off-screen; prefer it over
+        # the highest numbered unlocked stage when keeping the current choice.
+        best = None
+        last_page = None
+        self.scroll_client((0.46, 0.56), 12, count=1, after_sleep=0.35)
+        for _ in range(12):
             view = self._read()
+            if view.modal_name != row or view.paid or view.selected_tab() != level:
+                return None
+            choices = view.choices()
+            signature = tuple(name for name, _ in choices)
+            if not signature or signature == last_page:
+                break
+            last_page = signature
+            for name, point in choices:
+                if view.lock_at(point[1]):
+                    continue
+                if target == name or (
+                    row == ROW_HUNT and target == re.sub(r"^\d+[.、．]", "", name)
+                ):
+                    return view, name, point
+                if target == KEEP_STAGE:
+                    if view.radio_selected(point[1]):
+                        return view, name, point
+                    number = int(re.match(r"\d+", name)[0])
+                    if best is None or number > best[0]:
+                        best = number, name
+            self.scroll_client((0.46, 0.56), -3, count=1, after_sleep=0.35)
+        if best:
+            return self._choice(row, view, best[1], level)
         return None
 
-    @staticmethod
-    def _confirm_enabled(frame) -> bool:
-        """The enabled 确认 button is a light pill; the locked one stays dark."""
-        height, width = frame.shape[:2]
-        left, top, right, bottom = MODAL_CONFIRM_FILL_ROI
-        fill = frame[
-            round(top * height) : round(bottom * height),
-            round(left * width) : round(right * width),
-        ]
-        if fill.size == 0:
-            return False
-        return float(np.median(fill)) > 140
+    def _configure_modal(self, row, view, target):
+        configured = self.config.get(
+            f"每日结算{row}难度", KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
+        )
+        levels = (
+            STONE_DIFFICULTIES
+            if configured == HIGHEST
+            else (view.selected_tab() if configured == KEEP_DIFFICULTY else configured,)
+        )
+        for level in levels:
+            view = self._read()
+            if level not in STONE_DIFFICULTIES or view.modal_name != row or view.paid:
+                break
+            if view.selected_tab() != level:
+                _, point = view.modal_tab(level)
+                if not point:
+                    continue
+                self._click(point, name=f"每日结算 {row} {level}")
+                view = self._read()
+                if view.modal_name != row or view.selected_tab() != level:
+                    continue
+            selected = None
+            if target:
+                choice = self._choice(row, view, target, level)
+                if not choice:
+                    continue
+                view, selected, point = choice
+                if not view.radio_selected(point[1]):
+                    self._click(point, name=f"每日结算 {selected}")
+                    view = self._read()
+                    point = dict(view.choices()).get(selected)
+                    if (
+                        view.modal_name != row
+                        or view.selected_tab() != level
+                        or not point
+                        or view.lock_at(point[1])
+                        or not view.radio_selected(point[1])
+                    ):
+                        continue
+            if not view.confirm_enabled():
+                continue
+            closed = self._close_settings(view, True)
+            if closed:
+                text = closed.row_sublabel(row)
+                if level in text and (not selected or selected in text):
+                    return selected, level
+            return self._plan_error(f"未能回读 {row} 的关卡与难度")
+        self._close_settings(self._read(), False)
+        return self._plan_error(f"未能确认 {row} 已解锁的目标与难度")
 
     # ------------------------------------------------------------- one click
 
-    def _one_click(self, balances, rice_plan, torch_plan) -> bool:
-        rice_target, rice_count = rice_plan
-        cave, torch_count = torch_plan
-        scope = str(run_history.day_start_ts())
-        expected_rice = {row: rice_count if row == rice_target else 0 for row in RICE_ROWS}
-        pending = None
+    def _counts(self, view):
+        return {
+            row: view.row_count(row) if view.row_state(row) == "active" else 0 for row in HUNT_ROWS
+        }
+
+    def _finished(self, view):
+        return (
+            view.settlement_page
+            and view.button_enabled is False
+            and all(
+                view.row_state(row) in ("done", "locked")
+                or (view.row_state(row) == "active" and view.row_count(row) == 0)
+                for row in HUNT_ROWS
+            )
+        )
+
+    def _record(self, phase, evidence):
+        data = dict(evidence, phase=phase)
+        status = "done" if phase in ("verified", "verified_soft", "not_executed") else "pending"
+        run_history.save_stage(
+            self, SETTLEMENT_SUBMISSION, status, scope=self._scope, evidence=data
+        )
+        record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
+        if record.get("evidence") != data or record.get("scope") != self._scope:
+            raise RuntimeError("每日结算记录写入未核实")
+        self.info_set("每日结算消耗核对", phase)
+        return record
+
+    def _one_click(self, balances, rice, torch, baseline):
+        cave, torch_count, torch_cost = torch
+        counts = {**rice, ROW_STONE: torch_count}
+        rice_cost = sum(rice.values()) * plans.RICE_PER_HUNT
+        expected = dict(baseline)
+        if rice_cost:
+            expected["rice"] = rice_cost
+        if torch_cost:
+            expected["torch"] = torch_cost
+        evidence = dict(
+            before=list(balances),
+            rows=counts,
+            costs=[rice_cost, torch_cost],
+            footer=expected,
+            cave=list(cave) if cave else None,
+            reserves=dict(self._reserves),
+        )
+        armed = None
 
         def submit():
-            nonlocal pending
-            ready = self._read()
-            stone_label = ready.row_sublabel(ROW_STONE)
-            _, button = ready.find("一?键进行", (0.70, 0.86, 0.99, 1.0))
-            if (not ready.settlement_page or ready.modal_page
-                    or button is None
-                    or ready.balances() != balances or self._rice_counts(ready) != expected_rice
-                    or ready.row_count(ROW_STONE) != torch_count
-                    or (torch_count and cave_identity(stone_label) != cave)
-                    or str(run_history.day_start_ts()) != scope):
+            nonlocal armed
+            read = self._stable_balances(self._read())
+            if not read:
                 return False
-            if rice_count or torch_count:
-                evidence = {
-                    "before": list(balances),
-                    "counts": [rice_count, torch_count],
-                    "rice_target": rice_target,
-                    "cave": stone_label if torch_count else "",
-                }
-                record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
-                if pending is None and record.get("state") != "pending":
-                    run_history.save_stage(
-                        self, SETTLEMENT_SUBMISSION, "pending", scope=scope, evidence=evidence,
-                    )
-                    record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
-                    pending = record
-                if (pending is None or pending != record or record.get("state") != "pending"
-                        or record.get("scope") != scope or record.get("evidence") != evidence):
+            view, before = read
+            if (
+                before != balances
+                or rice_cost > before[0]
+                or torch_cost > before[1]
+                or self._counts(view) != counts
+                or any(
+                    part and part not in view.row_sublabel(row)
+                    for row, parts in self._rice_labels.items()
+                    for part in parts
+                )
+                or self._costs(view) != expected
+                or (cave and cave_identity(view.row_sublabel(ROW_STONE)) != cave)
+                or view.paid
+                or str(run_history.day_start_ts()) != self._scope
+            ):
+                return False
+            if armed is None:
+                current = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
+                if current.get("state") == "pending":
                     return False
-            self.operate_click(*button, require_fresh_target=True, name="每日结算 一键进行")
-            return True
+                armed = self._record("armed", evidence)
+            elif run_history.read_stage(self, SETTLEMENT_SUBMISSION) != armed:
+                return False
+            return (
+                self.operate_click(
+                    *view.button, require_fresh_target=True, name="每日结算 一键进行"
+                )
+                is not False
+            )
 
         try:
             sent = self.click_relocating_unsent(submit)
@@ -561,103 +754,165 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 raise
             sent = False
         if not sent:
-            if pending is not None and pending.get("state") == "pending":
+            if armed:
                 run_history.default_store().retire_stages(
-                    run_history.stage_owner(self), {SETTLEMENT_SUBMISSION: pending},
-                    "提交前未能确认目标或输入，结算点击未发送",
+                    run_history.stage_owner(self), {SETTLEMENT_SUBMISSION: armed}, "结算点击未发送"
                 )
-            return self._stop("提交前的目标或资源复核未通过，结算点击未发送")
+            return self._stop("提交前成本、免费余额或行身份未通过复核")
+        record = self._record("submitted", evidence)
         self.info_set("每日结算一键进行", "已点击")
-
+        wait = float(self.config.get("每日结算执行等待秒数", 60))
+        deadline = monotonic() + wait
+        hard_deadline = deadline + wait
         popups = 0
-        seen_popup = False
-        clicked_at = monotonic()
-        deadline = clicked_at + float(
-            self.config.get("每日结算执行等待秒数", 25.0)
-        )
         while monotonic() < deadline:
             view = self._read()
-            if view.contains("REWARD") or view.contains("点击画面即可返回"):
-                seen_popup = True
+            if view.paid:
+                _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
+                if cancel:
+                    self._click(cancel, name="取消付费结算")
+                return self._stop("出现付费提示，已停止结算")
+            if view.reward_dismiss:
+                if popups >= 8:
+                    return self._stop("奖励页面持续出现，稍后复核")
+                view = capture_reward_pages(self, view, self._read)
+                if view.paid:
+                    _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
+                    if cancel:
+                        self._click(cancel, name="取消付费结算")
+                    return self._stop("奖励期间出现付费提示")
+                if view.reward_dismiss:
+                    if self._click(view.reward_dismiss, name="每日结算 关闭奖励") is False:
+                        return self._stop("奖励关闭点击未发送")
+                elif not view.settlement_page:
+                    continue
                 popups += 1
-                if popups > 8:
-                    self._stop("奖励弹窗连续出现超过 8 次，未关闭")
-                    return False
-                self._click(
-                    REWARD_DISMISS_POINT,
-                    after_sleep=1.2,
-                    name=f"每日结算 关闭奖励弹窗 {popups}",
-                )
+                record = self._record("rewarded", evidence)
                 continue
-            if seen_popup and view.settlement_page:
-                break
-            if not seen_popup and not view.settlement_page:
-                self.sleep(0.4)
-                continue
-            if (
-                not seen_popup
-                and rice_count == 0
-                and torch_count == 0
-                and monotonic() - clicked_at >= 6.0
-            ):
-                # 没设次数也没有奖励弹窗：按钮多半是置灰的，不用等满超时。
+            if view.contains("正在进行每日结算") or view.contains("进行中"):
+                deadline = min(hard_deadline, monotonic() + wait)
+            elif view.settlement_page and (popups or self._finished(view)):
                 break
             self.sleep(0.5)
+        return self._reconcile_settlement(record, self._read())
 
-        if popups:
-            self.info_set("每日结算一键进行", f"完成（{popups} 个弹窗）")
-        else:
-            self.info_set("每日结算一键进行", "无弹窗")
+    def _probe_resource(self, view, rows):
+        # Completed rows have no active menu. Only open an observed icon and
+        # leave the modal via Cancel; never change its selection during audit.
+        row = next((row for row in rows if view.menu(row)), None)
+        if not row:
+            return view, None
+        modal = self._open_settings(row)
+        if not modal:
+            return self._read(), None
+        first = modal.modal_resource()
+        self.sleep(0.35)
+        modal = self._read()
+        value = first if modal.modal_name == row and first == modal.modal_resource() else None
+        if modal.modal_name != row:
+            return modal, None
+        closed = self._close_settings(modal, False)
+        return (closed, value) if closed else (self._read(), None)
 
-        if rice_count or torch_count:
-            return self._reconcile_settlement(pending, self._read())
-        self.info_set("每日结算消耗核对", "无资源消耗")
-        return True
+    def _reconcile_settlement(self, record, view, recovering=False):
+        data = record.get("evidence", {})
+        phase = data.get("phase", record.get("state"))
+        if phase == "over_consumed":
+            if str(self.config.get(ACKNOWLEDGED_SETTLEMENT, "")).strip() != str(record["time"]):
+                return self._stop(f"资源超额消耗，核对后填写记录号 {record['time']}")
+        if phase == "over_consumed" or record.get("scope") != self._scope:
+            if record.get("state") == "pending":
+                run_history.default_store().retire_stages(
+                    run_history.stage_owner(self),
+                    {SETTLEMENT_SUBMISSION: record},
+                    "人工核对超额消耗" if phase == "over_consumed" else "跨日退役",
+                )
+            self.log_warning("每日结算：旧记录已归档")
+            return "retry"
 
-    def _reconcile_settlement(self, record, view):
-        record_id = str(record.get("time") or "")
-        if record_id and str(self.config.get(ACKNOWLEDGED_SETTLEMENT, "")).strip() == record_id:
-            run_history.default_store().retire_stages(
-                run_history.stage_owner(self), {SETTLEMENT_SUBMISSION: record},
-                "用户已核对结算消耗",
-            )
-            self.info_set("每日结算消耗核对", "已人工核对并归档")
+        ready = self._stable_balances(view)
+        view = self._top(ready[0] if ready else self._read())
+        after = ready[1] if ready else None
+        reserves = data.get("reserves", {})
+        observed = {}
+        for key, rows in (("rice", RICE_ROWS), ("torch", (ROW_STONE,))):
+            if key in reserves or (key == "rice" and after is None):
+                torch_free = view.torch_balance() if view.settlement_page else None
+                view, value = self._probe_resource(view, rows)
+                if value:
+                    observed[key] = value[1]
+                    if (
+                        key == "rice"
+                        and after is None
+                        and torch_free is not None
+                        and view.settlement_page
+                        and view.torch_balance() == torch_free
+                    ):
+                        after = value[0], torch_free
+        if not view.settlement_page:
+            return self._stop("等待回到每日结算页面核对，稍后可重试")
+        before = data.get("before", [])
+        costs = data.get("costs", [])
+        if not costs and len(data.get("counts", [])) == 2:
+            # Older pending records did not store a torch unit price.
+            rice, torches = data["counts"]
+            costs = [rice * plans.RICE_PER_HUNT, None if torches else 0]
+        if len(before) != 2 or len(costs) != 2:
+            return self._stop("待核对记录缺少资源明细，跨日自动归档")
+        expected = [b - c if isinstance(c, int) else None for b, c in zip(before, costs)]
+        if any(observed[key] < reserves[key] for key in observed if key in reserves) or (
+            after and any(e is not None and a < e for a, e in zip(after, expected))
+        ):
+            hard = self._record("over_consumed", dict(data, after=after, reserves_after=observed))
+            return self._stop(f"资源超额消耗，请核对后填写记录号 {hard['time']}")
+        if (
+            recovering
+            and phase in ("armed", "submitted")
+            and after == tuple(before)
+            and any(costs)
+            and view.button_enabled is True
+            and self._counts(view) == data.get("rows")
+            and self._costs(view) == data.get("footer")
+        ):
+            self._record("not_executed", data)
+            return "retry"
+        if after and all(e is not None and e <= a <= e + 1 for a, e in zip(after, expected)):
+            if (
+                any(costs)
+                and after != tuple(before)
+                or phase in ("rewarded", "verified_soft")
+                or self._finished(view)
+            ):
+                self._record("verified", dict(data, after=list(after)))
+                return True
+        if after is None and phase in ("rewarded", "verified_soft") and self._finished(view):
+            self._record("verified_soft", data)
+            self.log_warning("奖励已关闭、行已完成，待下次读取余额")
             return True
-
-        def unresolved(reason):
-            return self._stop(
-                f"{reason}。请核对游戏内消耗，将「{ACKNOWLEDGED_SETTLEMENT}」填为 {record_id}"
-            )
-
-        evidence = record.get("evidence") or {}
-        before = evidence.get("before")
-        counts = evidence.get("counts")
-        after = view.balances() if view.settlement_page and not view.modal_page else None
-        if (record.get("scope") != str(run_history.day_start_ts()) or after is None
-                or not isinstance(before, list) or not isinstance(counts, list)
-                or len(before) != 2 or len(counts) != 2):
-            return unresolved("存在待核对的结算记录，无法确认本次消耗")
-        for previous, count, current in zip(before, counts, after):
-            if (type(previous) is not int or type(count) is not int or count < 0
-                    or (count > 0 and not 0 <= current <= previous - count)
-                    or (count == 0 and current != previous)):
-                return unresolved("结算后的资源余量与预选次数不符")
-        if counts[1]:
-            expected = cave_identity(evidence.get("cave"))
-            if expected is None or cave_identity(view.row_sublabel(ROW_STONE)) != expected:
-                return unresolved("结算后的圣石洞穴与待核对记录不符")
-        self.info_set("每日结算米饭", f"{before[0]}→{after[0]}")
-        self.info_set("每日结算火把", f"{before[1]}→{after[1]}")
-        run_history.save_stage(
-            self, SETTLEMENT_SUBMISSION, "done", scope=record["scope"], evidence=evidence,
-        )
-        self.info_set("每日结算消耗核对", "已核对")
-        return True
+        if phase == "verified_soft":
+            self.log_warning("每日结算：本日已完成，余额仍待读取")
+            return True
+        return self._stop("资源消耗尚未确认，稍后复核，跨日自动归档")
 
     # ----------------------------------------------------------------- exit
 
     def _return_home(self) -> bool:
-        self._click(BACK_POINT, after_sleep=1.0, name="每日结算 返回主页")
+        def leave():
+            view = self._read()
+            if not view.settlement_page or view.paid:
+                return False
+            return (
+                self.operate_click(
+                    *BACK_POINT,
+                    require_fresh_target=True,
+                    after_sleep=1.0,
+                    name="每日结算 返回主页",
+                )
+                is not False
+            )
+
+        if not self.click_relocating_unsent(leave):
+            return self._stop("返回前未确认每日结算页面")
         ok = self.prepare_home("每日结算返回主页")
         self.info_set("每日结算返回主页", "是" if ok else "否")
         if not ok:

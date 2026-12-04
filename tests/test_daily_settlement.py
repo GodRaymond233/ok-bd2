@@ -1,11 +1,12 @@
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
 
+from src.tasks import quick_hunt_plan as plans
 from src.tasks.daily_settlement_vision import (
-    MODAL_CONFIRM_FILL_ROI,
     ROW_GOBLIN,
     ROW_HUNT,
     ROW_SLIME,
@@ -25,8 +26,11 @@ from src.tasks.daily_settlement_vision import (
     row_name_matches,
     stone_target,
 )
-from src.tasks.DailySettlementTask import SETTLEMENT_SUBMISSION, DailySettlementTask
+from src.tasks.DailySettlementTask import DailySettlementTask
+from src.tasks.settlement_costs import footer_costs
+from src.tasks.settlement_rewards import capture_reward_pages
 from src.tasks.task_vision_mixin import TaskVisionMixin
+from src.utils.top_banner import top_banner_present
 
 FRAME_W = 1920
 FRAME_H = 1080
@@ -51,10 +55,7 @@ def screen(*boxes):
 
 
 def stock_boxes(values, x=0.921, start_y=STONE_STOCK_FIRST_Y, gap=STONE_STOCK_ROW_GAP):
-    return [
-        box(f"{value:,}", x=x, y=start_y + index * gap)
-        for index, value in enumerate(values)
-    ]
+    return [box(f"{value:,}", x=x, y=start_y + index * gap) for index, value in enumerate(values)]
 
 
 class NumberParsingTest(unittest.TestCase):
@@ -88,12 +89,8 @@ class NumberParsingTest(unittest.TestCase):
 
 class StrategyTest(unittest.TestCase):
     def test_double_badge_wins_and_preference_breaks_the_tie(self):
-        self.assertEqual(
-            pick_rice_row("双倍图优先", {ROW_GOBLIN}, ROW_GOBLIN), ROW_GOBLIN
-        )
-        self.assertEqual(
-            pick_rice_row("双倍图优先", {ROW_SLIME}, ROW_GOBLIN), ROW_SLIME
-        )
+        self.assertEqual(pick_rice_row("双倍图优先", {ROW_GOBLIN}, ROW_GOBLIN), ROW_GOBLIN)
+        self.assertEqual(pick_rice_row("双倍图优先", {ROW_SLIME}, ROW_GOBLIN), ROW_SLIME)
         self.assertEqual(
             pick_rice_row("双倍图优先", {ROW_GOBLIN, ROW_SLIME}, ROW_SLIME),
             ROW_SLIME,
@@ -125,7 +122,7 @@ class StrategyTest(unittest.TestCase):
 class StoneStockTest(unittest.TestCase):
     def test_reads_modal_inventory_by_row_with_zero_and_thousands(self):
         boxes = stock_boxes([3797, 2426, 2312, 863, 0])
-        boxes += [box("60/60", x=.914, y=.045), box("12", x=.80, y=.171)]
+        boxes += [box("60/60", x=0.914, y=0.045), box("12", x=0.80, y=0.171)]
         self.assertEqual(
             {"火": 3797, "水": 2426, "风": 2312, "光": 863, "暗": 0},
             parse_stone_stock(reversed(boxes), FRAME_W, FRAME_H),
@@ -135,10 +132,10 @@ class StoneStockTest(unittest.TestCase):
         good = stock_boxes([1, 2, 3, 4, 5])
         for boxes in (
             good[:2] + good[3:],
-            good + [box("55", x=.931, y=.171)],
-            good[:4] + stock_boxes([2_000_001], start_y=.249),
-            good[:4] + [box("K", x=.92, y=.249)],
-            stock_boxes([1, 2, 3, 4, 5], start_y=.12, gap=.062),
+            good + [box("55", x=0.931, y=0.171)],
+            good[:4] + stock_boxes([2_000_001], start_y=0.249),
+            good[:4] + [box("K", x=0.92, y=0.249)],
+            stock_boxes([1, 2, 3, 4, 5], start_y=0.12, gap=0.062),
         ):
             with self.subTest(boxes=boxes):
                 self.assertIsNone(parse_stone_stock(boxes, FRAME_W, FRAME_H))
@@ -147,8 +144,10 @@ class StoneStockTest(unittest.TestCase):
         page = SimpleNamespace(modal_page=True, frame=object(), width=FRAME_W, height=FRAME_H)
         boxes = stock_boxes([10, 9, 8, 7, 0])
         task = SimpleNamespace(
-            _ocr_threshold=lambda: .5, ocr=Mock(side_effect=[[], boxes, boxes]),
-            _read=Mock(return_value=page), sleep=Mock(),
+            _ocr_threshold=lambda: 0.5,
+            ocr=Mock(side_effect=[[], boxes, boxes]),
+            _read=Mock(return_value=page),
+            sleep=Mock(),
         )
         stock, final = DailySettlementTask._read_stone_stock(task, page)
         self.assertEqual({"火": 10, "水": 9, "风": 8, "光": 7, "暗": 0}, stock)
@@ -162,136 +161,176 @@ class StoneStockTest(unittest.TestCase):
         task.ocr.assert_not_called()
 
 
-class SettlementTorchFlowTest(unittest.TestCase):
-    def test_torches_are_planned_even_when_rice_is_empty(self):
-        page = SimpleNamespace(balances=Mock(return_value=(0, 60)))
-        for torch_plan in (("黑暗洞穴", 10), None):
-            with self.subTest(torch_plan=torch_plan), patch(
-                "src.tasks.DailySettlementTask.run_history.read_stage", return_value={},
-            ):
-                task = SimpleNamespace(
-                    _enter_settlement=Mock(return_value=page), info_set=Mock(),
-                    _spend_torches=Mock(return_value=torch_plan),
-                    _spend_rice=Mock(return_value=(None, 0)),
-                    _one_click=Mock(return_value=True), _return_home=Mock(return_value=True),
-                )
-                self.assertEqual(torch_plan is not None, DailySettlementTask._run_settlement(task))
-                task._spend_torches.assert_called_once_with(60)
-                if torch_plan is None:
-                    task._spend_rice.assert_not_called()
-                    task._one_click.assert_not_called()
-                else:
-                    task._one_click.assert_called_once_with((0, 60), (None, 0), torch_plan)
+class SettlementFlowTest(unittest.TestCase):
+    def setUp(self):
+        class Task(DailySettlementTask):
+            config = {}
 
-    def test_least_stock_selects_the_matching_cave_and_sets_max(self):
-        modal = object()
-        view = SimpleNamespace(
-            settlement_page=True, modal_page=False, row_action_point=Mock(return_value=(.83, .50)),
-            row_count=Mock(return_value=10), row_sublabel=Mock(return_value="黑暗洞穴·极难"),
+        self.task = object.__new__(Task)
+        self.task._scope = "1"
+        self.task._reserves = {}
+        self.task._rice_labels = {}
+        self.task.info_set = Mock()
+        self.task.log_warning = Mock()
+        self.task.screenshot = Mock()
+        self.task.save_frame = Mock()
+        self.task.sleep = Mock()
+        self.task._read = Mock()
+        self.task._stop = Mock(return_value=False)
+        self.task._top = lambda v: v
+        self.task.click_relocating_unsent = lambda fn: fn()
+        self.task.operate_click = Mock()
+        self.history = self.enterContext(patch("src.tasks.DailySettlementTask.run_history"))
+        self.history.day_start_ts.return_value = 1
+        self.record = {}
+        self.history.read_stage.side_effect = lambda *_: self.record.copy()
+
+        def save(_task, _name, state, *, scope, evidence):
+            self.record.update(state=state, scope=scope, time=4, evidence=evidence)
+
+        self.history.save_stage.side_effect = save
+
+    def test_plan_reserve_and_locked_target_fallback(self):
+        plan = {
+            "name": "留米饭",
+            "reserve": 12,
+            "rules": [],
+            "fallback": [plans.step("hunt", "budget", 18), plans.step("exp")],
+        }
+        self.task.config.update(
+            {
+                "每日结算米饭策略": "自定义刷取方案",
+                plans.PLAN_KEY: json.dumps({"version": 1, "active": 0, "plans": [plan]}),
+            }
         )
-        task = SimpleNamespace(
-            config={}, info_set=Mock(), _open_stone_settings=Mock(return_value=modal),
-            _read_stone_stock=Mock(
-                return_value=({"火": 1, "水": 5, "风": 2, "光": 6, "暗": 0}, modal),
-            ),
-            _select_cave=Mock(return_value="极难"), _read=Mock(return_value=view),
-            _click=Mock(), _stop=Mock(), sleep=Mock(),
-            click_relocating_unsent=lambda callback: callback(),
+        view = screen(
+            box("每日结算", 0.18, 0.04),
+            box("一键进行", 0.82, 0.95),
+            box(ROW_HUNT, 0.18, 0.12),
+            box(ROW_SLIME, 0.18, 0.34),
+            box("完成前置后可解锁", 0.40, 0.37),
         )
-        self.assertEqual((("黑暗洞穴", "极难"), 10), DailySettlementTask._spend_torches(task, 60))
-        task._select_cave.assert_called_once_with("黑暗洞穴", modal)
-        task._click.assert_called_once_with((.83, .50), name="每日结算 圣石洞穴 MAX")
-        view.row_action_point.assert_called_once_with(ROW_STONE, .835)
-        view.row_sublabel.return_value = "光明洞穴·极难"
-        task._click.reset_mock()
-        self.assertIsNone(DailySettlementTask._spend_torches(task, 60))
-        task._click.assert_not_called()
+        self.task._read.return_value = view
+        self.task._configure_rice_row = Mock(return_value=True)
+        self.task._set_count = Mock(return_value=True)
+        self.assertEqual(self.task._spend_rice(60), {ROW_HUNT: 8, ROW_GOBLIN: 0, ROW_SLIME: 0})
+        self.task._set_count.assert_called_once_with(ROW_HUNT, 8, use_max=False)
 
-    def test_submit_saves_checked_plan_and_never_uses_a_changed_cave(self):
-        for cave in ("黑暗洞穴·极难", "光明洞穴·极难"):
-            with self.subTest(cave=cave), patch(
-                "src.tasks.DailySettlementTask.run_history",
-            ) as history:
-                valid = cave.startswith("黑暗")
-                page = SimpleNamespace(
-                    settlement_page=True, modal_page=False,
-                    balances=lambda: (0, 60), row_sublabel=lambda _row: cave,
-                    row_count=lambda _row: 10, contains=lambda _label: False,
-                    find=lambda *_: (True, (0.84, 0.95)),
-                )
-                record = {}
+    def test_submit_checks_cost_and_cave_and_persists_before_uncertain_input(self):
+        view = Mock(paid=False, button=(0.8, 0.95))
+        self.task._stable_balances = lambda _: (view, (60, 60))
+        plan = dict.fromkeys((ROW_HUNT, ROW_GOBLIN, ROW_SLIME), 0)
+        self.task._counts = lambda _: {**plan, ROW_STONE: 10}
+        view.row_sublabel.return_value = "黑暗洞穴·极难"
+        torch = (("黑暗洞穴", "极难"), 10, 60)
+        for cost, cave in ((59, "黑暗洞穴·极难"), (60, "光明洞穴·极难")):
+            self.task._costs = lambda _: {"torch": cost}
+            view.row_sublabel.return_value = cave
+            self.assertFalse(self.task._one_click((60, 60), plan, torch, {}))
+        self.task.operate_click.assert_not_called()
+        view.row_sublabel.return_value = "黑暗洞穴·极难"
 
-                def save(_task, _step, state, *, scope, evidence):
-                    record.update(state=state, scope=scope, evidence=evidence)
+        def disconnect(*_, **__):
+            self.assertEqual(self.record["evidence"]["phase"], "armed")
+            self.assertEqual(self.record["evidence"]["costs"], [0, 60])
+            raise RuntimeError("连接断开")
 
-                def click(*_args, **_kwargs):
-                    self.assertEqual({"before": [0, 60], "counts": [0, 10],
-                                      "rice_target": None, "cave": cave}, record["evidence"])
-                    self.assertEqual("pending", record["state"])
-                    raise RuntimeError("模拟点击后连接断开，结果待核对")
+        self.task.operate_click.side_effect = disconnect
+        with self.assertRaisesRegex(RuntimeError, "连接断开"):
+            self.task._one_click((60, 60), plan, torch, {})
+        self.task.operate_click.assert_called_once()
 
-                history.day_start_ts.return_value = 1
-                history.read_stage.side_effect = lambda *_: dict(record)
-                history.save_stage.side_effect = save
-                task = SimpleNamespace(
-                    _read=Mock(return_value=page), operate_click=Mock(side_effect=click),
-                    _rice_counts=lambda _page: {ROW_HUNT: 0, ROW_GOBLIN: 0, ROW_SLIME: 0},
-                    _stop=Mock(return_value=False), click_relocating_unsent=lambda fn: fn(),
-                )
-                plan = (("黑暗洞穴", "极难"), 10)
-                if valid:
-                    with self.assertRaisesRegex(RuntimeError, "结果待核对"):
-                        DailySettlementTask._one_click(task, (0, 60), (None, 0), plan)
-                    self.assertEqual("pending", record["state"])
-                    task.operate_click.assert_called_once()
-                    unsent = TimeoutError("等待输入超时")
-                    unsent.input_not_dispatched = True
-                    task.operate_click.side_effect = unsent
-                    record.clear()
-                    self.assertFalse(DailySettlementTask._one_click(task, (0, 60), (None, 0), plan))
-                    history.default_store.return_value.retire_stages.assert_called_once()
-                else:
-                    self.assertFalse(
-                        DailySettlementTask._one_click(task, (0, 60), (None, 0), plan),
-                    )
-                    task.operate_click.assert_not_called()
-                    history.save_stage.assert_not_called()
+    def test_reconcile_terminal_states_and_resubmission(self):
+        self.task._probe_resource = lambda v, _: (v, None)
+        view = Mock(settlement_page=True, button_enabled=True)
+        self.task._read.return_value = view
+        self.task._finished = Mock(return_value=False)
+        data = {
+            "phase": "submitted",
+            "before": [60, 60],
+            "costs": [6, 60],
+            "rows": {ROW_HUNT: 1, ROW_STONE: 10},
+            "footer": {"rice": 6, "torch": 60},
+        }
+        self.task._counts = lambda _: data["rows"]
+        self.task._costs = lambda _: data["footer"]
+        record = {"time": 4, "state": "pending", "scope": "1", "evidence": data}
+        for balances, phase, outcome in (
+            ((60, 60), "not_executed", "retry"),
+            ((55, 0), "verified", True),
+            ((50, 0), "over_consumed", False),
+        ):
+            self.task._stable_balances = lambda _: (view, balances)
+            self.assertEqual(self.task._reconcile_settlement(record, view, True), outcome)
+            self.assertEqual(self.record["evidence"]["phase"], phase)
+        self.assertFalse(self.task._reconcile_settlement(self.record, view))
+        self.task.config["已人工核对的结算记录号"] = "4"
+        self.assertEqual(self.task._reconcile_settlement(self.record, view), "retry")
+        self.assertEqual(self.task._reconcile_settlement(dict(record, scope="0"), view), "retry")
+        self.assertEqual(self.history.default_store.return_value.retire_stages.call_count, 2)
 
-    def test_reconcile_recognizes_ocr_variation_and_archives_only_acknowledged_record(self):
-        task = SimpleNamespace(config={}, info_set=Mock(), _stop=Mock(return_value=False))
-        record = {"time": 12.34, "scope": "1", "state": "pending", "evidence": {
-            "before": [0, 60], "counts": [0, 10], "cave": "黑暗洞穴·极难",
-        }}
-        view = SimpleNamespace(settlement_page=True, modal_page=False, balances=lambda: (0, 0),
-                               row_sublabel=lambda _: "黑暗 洞穴 · 极 难")
-        with patch("src.tasks.DailySettlementTask.run_history") as history:
-            history.day_start_ts.return_value = 1
-            self.assertTrue(DailySettlementTask._reconcile_settlement(task, record, view))
-            history.save_stage.assert_called_once()
-            history.day_start_ts.return_value = 2
-            task.config["已人工核对的结算记录号"] = "12.35"
-            self.assertFalse(DailySettlementTask._reconcile_settlement(task, record, view))
-            history.default_store.return_value.retire_stages.assert_not_called()
-            task.config["已人工核对的结算记录号"] = "12.34"
-            self.assertTrue(DailySettlementTask._reconcile_settlement(task, record, view))
-            history.default_store.return_value.retire_stages.assert_called_once()
+        self.task._stable_balances = lambda _: None
+        self.task._finished.return_value = True
+        self.assertFalse(self.task._reconcile_settlement(record, view))
+        data["phase"] = "rewarded"
+        self.assertTrue(self.task._reconcile_settlement(record, view))
+        self.assertEqual(self.record["evidence"]["phase"], "verified_soft")
 
-    def test_existing_pending_is_reconciled_before_any_new_submission(self):
-        page = object()
-        pending = {"state": "pending"}
-        task = SimpleNamespace(
-            _enter_settlement=Mock(return_value=page),
-            _reconcile_settlement=Mock(return_value=False),
-            _spend_torches=Mock(), _one_click=Mock(),
+    def test_reserve_drop_is_a_hard_stop_even_when_free_balances_match(self):
+        view = Mock(settlement_page=True)
+        self.task._stable_balances = lambda _: (view, (0, 0))
+        self.task._probe_resource = lambda *_: (view, (0, 5480))
+        data = {"phase": "rewarded", "before": [6, 0], "costs": [6, 0], "reserves": {"rice": 5490}}
+        self.assertFalse(self.task._reconcile_settlement({"scope": "1", "evidence": data}, view))
+        self.assertEqual(self.record["evidence"]["phase"], "over_consumed")
+
+    def test_return_home_requires_current_page_and_recorded_arrow(self):
+        self.task.prepare_home = Mock(return_value=True)
+        self.task._read.return_value = screen(box("每日结算", 0.18, 0.04))
+        self.assertFalse(self.task._return_home())
+        self.task.operate_click.assert_not_called()
+        self.task._read.return_value = screen(
+            box("每日结算", 0.18, 0.04), box("一键进行", 0.82, 0.95)
         )
-        with patch(
-            "src.tasks.DailySettlementTask.run_history.read_stage", return_value=pending,
-        ) as read:
-            self.assertFalse(DailySettlementTask._run_settlement(task))
-        read.assert_called_once_with(task, SETTLEMENT_SUBMISSION)
-        task._reconcile_settlement.assert_called_once_with(pending, page)
-        task._spend_torches.assert_not_called()
-        task._one_click.assert_not_called()
+        self.assertTrue(self.task._return_home())
+        self.assertEqual(self.task.operate_click.call_args.args, (0.09, 0.046))
+        self.assertTrue(self.task.operate_click.call_args.kwargs["require_fresh_target"])
+
+    def test_footer_uses_the_normalized_button_inside_its_region(self):
+        button = box("一 键 进 行", 0.81, 0.95)
+        view = screen(box("每日结算", 0.18, 0.04), box("一键进行", 0.3, 0.4), button)
+        view.frame[:] = 215
+        self.assertIs(view.button_box, button)
+        self.assertEqual(view.button, (0.81, 0.95))
+        self.assertEqual(footer_costs(view, Mock()), {})
+
+    def test_torch_option_uses_observed_unit_even_when_rice_is_empty(self):
+        modal = Mock(modal_name=ROW_STONE)
+        modal.modal_resource.return_value = (60, 570)
+        page = Mock()
+        page.row_state.return_value = "active"
+        self.task._open_settings = Mock(return_value=modal)
+        self.task._configure_modal = Mock(return_value=("黑暗洞穴", "极难"))
+        self.task._set_count = Mock(return_value=True)
+        self.task._costs = lambda _: {"torch": 6}
+        for option, wanted in (("只刷一次", 1), ("用完可用火把", 10)):
+            self.task.config.update({"每日结算圣石目标": "暗", "每日结算火把分配": option})
+            self.task._read.side_effect = [page, modal, page]
+            self.assertEqual(
+                self.task._spend_torches(60), (("黑暗洞穴", "极难"), wanted, wanted * 6)
+            )
+            self.task._set_count.assert_called_with(ROW_STONE, wanted, use_max=wanted > 1)
+
+    def test_reward_capture_stops_on_identical_items(self):
+        view = screen(
+            box("REWARD", 0.5, 0.31),
+            box("获得45种", 0.50, 0.35),
+            box("点击画面即可返回。", 0.5, 0.91),
+        )
+        self.task.drag_client = Mock()
+        self.assertIs(capture_reward_pages(self.task, view, lambda: view), view)
+        self.task.save_frame.assert_called_once()
+        self.task.drag_client.assert_called_once()
 
 
 class SettlementScreenTest(unittest.TestCase):
@@ -318,11 +357,15 @@ class SettlementScreenTest(unittest.TestCase):
         self.assertEqual(view.row_sublabel(ROW_HUNT), "1.野猪洞穴·中游")
 
     def test_settlement_page_accepts_the_truncated_one_click_label(self):
-        self.assertTrue(screen(box("键进行", 0.843, 0.949)).settlement_page)
+        self.assertTrue(
+            screen(box("每日结算", 0.18, 0.04), box("键进行", 0.843, 0.949)).settlement_page
+        )
         self.assertFalse(screen(box("每日结算", 0.145, 0.031)).settlement_page)
 
     def test_modal_reads_tabs_caves_and_lock_phrases(self):
         view = screen(
+            box("圣石洞穴设置", 0.5, 0.25),
+            box("确认", 0.56, 0.761),
             box("取消", 0.428, 0.761),
             box("难度", 0.310, 0.302),
             box("极难", 0.635, 0.302),
@@ -332,10 +375,9 @@ class SettlementScreenTest(unittest.TestCase):
         )
         self.assertTrue(view.modal_page)
         self.assertIsNotNone(view.modal_tab("极难")[1])
-        dark = view.cave_row("黑暗洞穴")[1]
-        self.assertTrue(view.lock_at(dark[1]))
-        water = view.cave_row("水之洞穴")[1]
-        self.assertFalse(view.lock_at(water[1]))
+        rows = dict(view.choices())
+        self.assertTrue(view.lock_at(rows["黑暗洞穴"][1]))
+        self.assertFalse(view.lock_at(rows["水之洞穴"][1]))
 
 
 class DoubleBadgeTest(unittest.TestCase):
@@ -345,7 +387,7 @@ class DoubleBadgeTest(unittest.TestCase):
         if patch is not None:
             top = int((0.22 - 0.05) * FRAME_H)
             bottom = int(0.22 * FRAME_H)
-            frame[top:bottom, 10:70] = patch
+            frame[top:bottom, round(0.122 * FRAME_W) : round(0.142 * FRAME_W)] = patch
         return frame
 
     def test_orange_ribbon_is_detected(self):
@@ -363,17 +405,16 @@ class TaskWiringTest(unittest.TestCase):
         self.assertTrue(hasattr(DailySettlementTask, "_click_reference"))
 
 
-class ConfirmButtonTest(unittest.TestCase):
-    def test_light_pill_is_enabled_and_dark_one_is_locked(self):
-        frame = np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
-        left, top, right, bottom = MODAL_CONFIRM_FILL_ROI
-        frame[
-            round(top * FRAME_H) : round(bottom * FRAME_H),
-            round(left * FRAME_W) : round(right * FRAME_W),
-        ] = 220
-        self.assertTrue(DailySettlementTask._confirm_enabled(frame))
-        frame[:] = 80
-        self.assertFalse(DailySettlementTask._confirm_enabled(frame))
+class BannerTest(unittest.TestCase):
+    def test_occluded_balance_is_rejected_even_with_both_ocr_pairs(self):
+        view = screen(box("180/180", 0.75, 0.045), box("60/60", 0.83, 0.045))
+        view.frame[25:70, 400:1520] = (120, 20, 185)
+        self.assertTrue(top_banner_present(view.frame))
+        self.assertIsNone(view.balances())
+        self.assertEqual(view.torch_balance(), 60)
+        self.assertIsNone(screen(box("180/180", 0.75, 0.045), box("20/50", 0.83, 0.045)).balances())
+        for label, value in (("10회", 10), ("O회", 0), ("9回", 9)):
+            self.assertEqual(parse_count(label), value)
 
 
 if __name__ == "__main__":

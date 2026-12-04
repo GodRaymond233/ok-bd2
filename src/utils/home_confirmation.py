@@ -33,6 +33,7 @@ RETURN_HOME_ANNOUNCEMENT_OCR_REGION = (
     900 / FHD_1080.height,
 )
 RETURN_HOME_AD_RIGHT_OCR_REGION = (0.58, 0.18, 0.81, 0.80)
+HOME_MODAL_BACKDROP_POINT = (.01, .50)
 
 # 左上图标列整列大 ROI（我的小屋/格鲁TALK/街机游戏）。检测模型需要上下文，
 # 禁止单独拆出单标签小 ROI（实测丢字/返回空）。来源：BUG-20260829-01 实测标定。
@@ -627,10 +628,131 @@ def login_reward_calendar(text):
     return any(day + 1 in days and day + 2 in days for day in days)
 
 
-def read_home_announcement(frame, vision, gacha):
-    notice = normalize_ocr_text(vision.ocr_text(
-        frame, "返回主页公告", relative_roi=RETURN_HOME_ANNOUNCEMENT_OCR_REGION,
-    ))
+def home_popup_kind(text):
+    if "关闭弹窗" in text and (
+        "礼包菜单" in text or "剩余时间结束" in text or ("确认" in text and "取消" in text)
+    ):
+        return "关闭弹窗"
+    if "反复战斗结果" in text:
+        return "反复战斗结果"
+    if (
+        ("首次倒数" in text or ("mega" in text and "sale" in text))
+        and "购买" in text
+        and ("剩余时间" in text or "限购" in text)
+    ):
+        return "限时礼包"
+    return None
+
+
+def _result_close_point(frame, title):
+    """Project the dark panel's four edges around the OCR title before looking for its X."""
+    x, y, w, h = title
+    cx, cy = x + w / 2, y + h / 2
+    gray = to_gray(frame)
+    step = max(1, round(gray.shape[0] * 0.003))
+
+    def edge(image, start, end, band_start, band_end):
+        top, bottom = max(0, round(band_start)), min(image.shape[0], round(band_end))
+        left, right = max(step, round(start)), min(image.shape[1] - step, round(end))
+        if top >= bottom or left >= right:
+            return None
+        strip = image[top:bottom]
+        contrast = cv2.absdiff(
+            strip[:, left - step : right - step], strip[:, left + step : right + step]
+        )
+        scores = np.median(contrast, axis=0)
+        peak = int(scores.argmax())
+        return left + peak if scores[peak] >= 6 else None
+
+    left = edge(gray, cx - 2.25 * w, cx - 0.6 * w, cy + h, cy + 6 * h)
+    right = edge(gray, cx + 0.6 * w, cx + 2.25 * w, cy + h, cy + 6 * h)
+    if left is None or right is None:
+        return None
+    band = (left + 0.2 * w, right - 0.2 * w)
+    top = edge(gray.T, cy - 3.2 * h, cy - 0.6 * h, *band)
+    bottom = edge(gray.T, cy + 6 * h, cy + 17 * h, *band)
+    if top is None or bottom is None:
+        return None
+    return modal_close_glyph(frame, (left, top, right - left, bottom - top))
+
+
+def home_popup_target(kind, frame, boxes):
+    """Return a same-frame dismiss point and any result evidence. An unsafe point stays empty."""
+    height, width = frame.shape[:2]
+    labels = [(normalize_ocr_text(box.name), _box_geometry(box)) for box in boxes]
+    text = "".join(label for label, _ in labels)
+    if home_popup_kind(text) != kind:
+        return None, None, ""
+    point = None
+    count = None
+    summary = ""
+    if kind == "关闭弹窗":
+        centers = {}
+        for label, rect in labels:
+            if label in ("取消", "确认") and rect:
+                x, y, w, h = rect
+                if w > 0 and h > 0:
+                    centers[label] = ((x + w / 2) / width, (y + h / 2) / height)
+        cancel, confirm = centers.get("取消"), centers.get("确认")
+        if (
+            any(label == kind for label, _ in labels)
+            and ("礼包菜单" in text or "剩余时间结束" in text)
+            and cancel
+            and confirm
+            and cancel[0] < confirm[0]
+            and abs(cancel[1] - confirm[1]) < 0.02
+        ):
+            point = confirm
+    elif kind == "限时礼包":
+        _, _, margin = relative_roi_frame(frame, (0, .475, .025, .525))
+        buy_button = any(
+            re.fullmatch(r"购买(?:[\W_]*(?:us)?[$¥￥＄]?[\d.,]+)?", label) for label, _ in labels
+        )
+        if (
+            buy_button
+            and not any(label in ("取消", "确认", "关闭弹窗") for label, _ in labels)
+            and all(rect and rect[0] > 0.15 * width for _, rect in labels)
+            and margin.size and np.max(to_gray(margin)) <= 64 and np.std(to_gray(margin)) <= 12
+        ):
+            point = HOME_MODAL_BACKDROP_POINT
+    else:
+        title = next((rect for label, rect in labels if label == kind), None)
+        completed = re.search(r"已完成(\d+)次的战斗", text)
+        if title and (completed or "攻击战绩" in text):
+            point = _result_close_point(frame, title)
+            count = int(completed[1]) if completed else None
+            summary = "，".join(
+                match[0]
+                for pattern in (r"已完成\d+次", r"\d+胜\d+负", r"[+-]积分\d+|积分[+-]\d+")
+                if (match := re.search(pattern, text))
+            )
+    if point is not None:
+        for label, rect in labels:
+            if not re.search(r"购买|支付|[$¥￥＄]", label):
+                continue
+            if not rect:
+                return None, count, summary
+            x, y, w, h = rect
+            if (
+                x / width - 0.02 <= point[0] <= (x + w) / width + 0.02
+                and y / height - 0.02 <= point[1] <= (y + h) / height + 0.02
+            ):
+                return None, count, summary
+    return point, count, summary
+
+
+def read_home_center(frame, vision):
+    region = RETURN_HOME_ANNOUNCEMENT_OCR_REGION
+    reader = getattr(vision, "ocr_boxes", None)
+    if reader is None:
+        return normalize_ocr_text(vision.ocr_text(frame, "返回主页公告", relative_roi=region)), ()
+    boxes = reader(frame, "返回主页公告", relative_roi=region)
+    return normalize_ocr_text(" ".join(box.name for box in boxes)), boxes
+
+
+def read_home_announcement(frame, vision, gacha, notice=None):
+    if notice is None:
+        notice, _ = read_home_center(frame, vision)
     update_notice = "更新" in notice and "抢先看" in notice
     ad_labels = ("7天内不再显示", "前往查看")
     advertisement = all(label in notice for label in ad_labels)
@@ -644,7 +766,8 @@ def read_home_announcement(frame, vision, gacha):
     return notice, update_notice, advertisement
 
 
-def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str, report):
+def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str, report,
+                      *, check_center=False, center_sample=None):
     """Read all home anchors from one supplied frame. Input is owned by the caller."""
     left_text = vision.ocr_text(
         frame,
@@ -676,9 +799,24 @@ def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str,
     if confirmed and close is not None:
         report(f"{ocr_name} 遮挡", "已识别居中弹窗及关闭叉")
         confirmed = False
+    if confirmed and (check_center or panel is not None or _saturated_home_center(frame)):
+        notice, boxes = read_home_center(frame, vision)
+        if center_sample is not None:
+            center_sample.append((notice, boxes))
+        if kind := home_popup_kind(notice):
+            report(f"{ocr_name} 遮挡", kind)
+            confirmed = False
     report(f"{ocr_name} 左列关键词", f"{left_hits}/{HOME_LEFT_COLUMN_REQUIRED_HITS}")
     report(f"{ocr_name} 亮度p95", f"{p95_brightness:.0f}")
     return confirmed, left_hits, p95_brightness, gacha_text
+
+
+def _saturated_home_center(frame):
+    _, _, crop = relative_roi_frame(frame, (.20, .22, .80, .78))
+    if not crop.size or crop.ndim != 3:
+        return False
+    hsv = cv2.cvtColor(crop[::4, ::4, :3], cv2.COLOR_BGR2HSV)
+    return np.mean((hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 80)) > .45
 
 
 def _home_overlay(frame, brightness_threshold):
@@ -1177,5 +1315,5 @@ def modal_backdrop_point(
     gray = to_gray(margin)
     # Dim background artwork can be textured; bright controls still veto this point.
     if np.max(gray) <= 64 and np.std(gray) <= 12:
-        return .01, .50
+        return HOME_MODAL_BACKDROP_POINT
     return None

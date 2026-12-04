@@ -144,6 +144,69 @@ def activity_dialog(mode, stage, runs, cost, free, ap):
 
 
 class EquipmentFlowTest(unittest.TestCase):
+    def test_enhancement_records_only_matching_result_count_and_stable_quoted_spend(self):
+        from src.tasks.equipment_daily import ENHANCE_BUDGET, ENHANCE_MODE
+
+        task = self.task()
+        task._select_enhancement = Mock(return_value=["R"])
+        bag = SimpleNamespace(inventory=(9, 50))
+        self.assertFalse(task._enhance_once(bag, CYCLE, "first"))
+        task._select_enhancement.assert_not_called()
+
+        labels = [
+            ("强化结果", 0.5, 0.27),
+            ("尝试强化所选1个装备中的1个", 0.5, 0.32),
+            ("已分解共1个装备中，已达到目标强化值的1个装备。", 0.5, 0.4),
+            ("确认", 0.5, 0.74),
+        ]
+
+        def result(gold):
+            return equipment_screen([*labels, (str(gold), 0.895, 0.052)])
+
+        task.config[ENHANCE_BUDGET] = 1500
+        dialog = Mock()
+        dialog.enhance_quote.return_value = (9000, 1200, (0.54, 0.76))
+        task._set_enhancement_limits = Mock(return_value=dialog)
+        task._read_equipment = Mock(return_value=dialog)
+        task._submit_equipment_click = Mock()
+        observations = [result(8800), result(7800), result(7800)]
+        task._wait_equipment = lambda check, **_: next((v for v in observations if check(v)), None)
+        with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value=CYCLE):
+            self.assertTrue(task._enhance_once(bag, CYCLE, "first"))
+        evidence = run_history.default_store().stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)[
+            "evidence"
+        ]
+        self.assertEqual(
+            (ENHANCE_MODE, 9000, 7800, 1200),
+            tuple(evidence[k] for k in ("mode", "gold_before", "gold_after", "spent")),
+        )
+        task._submit_equipment_click.assert_called_once()
+        for changed in ({"count": 2}, {"cap": 1100}, {"gold_before": 9100}):
+            self.assertFalse(task._reconcile_submission(DISMANTLE_STEP, {**evidence, **changed}))
+
+    def test_enhancement_requires_fixed_quote_within_cap_after_switch_relayout(self):
+        labels = [
+            ("强化设置", 0.35, 0.24),
+            ("总计1件装备，将按照选择顺序进行强化。", 0.42, 0.275),
+            ("已选择装备", 0.34, 0.53),
+            ("1", 0.316, 0.56),
+            ("1,200", 0.34, 0.60),
+            ("系统会按该固定次数将装备强化至目标值", 0.5, 0.44),
+            ("单个目标强化值", 0.35, 0.313),
+            ("1", 0.316, 0.341),
+            ("自动分解", 0.34, 0.65),
+            ("9,000", 0.895, 0.052),
+            ("取消", 0.455, 0.765),
+            ("强化", 0.544, 0.765),
+        ]
+        screen = equipment_screen(labels)
+        screen.enhance_switch = Mock(return_value=(True, (0.68, 0.65)))
+        self.assertEqual((9000, 1200, (0.544, 0.765)), screen.enhance_quote(1, 1200))
+        for count, cap in ((2, 1500), (1, 1199), (1, 0)):
+            self.assertIsNone(screen.enhance_quote(count, cap))
+        screen.enhance_switch.return_value = False, (0.67, 0.65)
+        self.assertIsNone(screen.enhance_quote(1,1500))
+
     def test_equipment_retry_requires_same_confirmation_and_retires_only_unsent_submission(self):
         task = self.task()
         frame = np.full((16, 16, 3), 90, dtype=np.uint8)
@@ -874,6 +937,21 @@ class EquipmentFlowTest(unittest.TestCase):
 
 
 class ActivityFlowTest(unittest.TestCase):
+    def test_pending_auto_advance_waits_for_full_batch_without_resubmitting(self):
+        task = self.task()
+        task.sleep = Mock()
+        screen = SimpleNamespace(stage_page=("普通战斗", 2), find=lambda *_: (None, None),
+                                 labels=[])
+        task._read_activity = Mock(return_value=screen)
+        task._ap = Mock(side_effect=[(4, 5), (4, 5), (0, 5), (0, 5)])
+        evidence = dict(mode="普通战斗", stage=1, before=5, capacity=5, amount=5, advance=True)
+        run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope="1.0", evidence=evidence)
+        self.assertTrue(task._run_activity())
+        record = run_history.read_stage(task, QUICK_BATTLE_STEP)
+        self.assertEqual(("done", 0), (record["state"], record["evidence"]["after"]))
+        self.assertEqual(4, task._ap.call_count)
+        task.operate_click.assert_not_called()
+
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         for text, x, expected in (

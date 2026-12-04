@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from ok import BaseTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.compat.daily_migration import VERSION_KEY
 from src.diagnostics.runtime import observe_run, task_error
 from src.icons import TaskIcon as FluentIcon
 from src.tasks.ActivityDailyTask import ACTIVITY_DAILY_NAME, ActivityDailyTask
@@ -18,12 +19,10 @@ from src.tasks.DailySettlementTask import DailySettlementTask
 from src.tasks.DailyTask import DailyTask
 from src.tasks.equipment_daily import EQUIPMENT_DAILY_NAME
 from src.tasks.EquipmentDailyTask import EquipmentDailyTask
-from src.tasks.FreeGachaTask import FreeGachaTask
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.MissionRewardTask import MissionRewardTask
 from src.tasks.PVPTask import PVPTask
-from src.tasks.QuickHuntTask import QuickHuntTask
 from src.tasks.SquareGoddessTask import SquareGoddessTask
 from src.tasks.task_notifications import (
     log_task_completion,
@@ -75,16 +74,14 @@ class DailyBatchChild:
 
 
 DAILY_BATCH_CHILDREN = (
+    DailyBatchChild("每日结算", DailySettlementTask),
     DailyBatchChild("公会、小屋、酒馆", DailyTask),
-    DailyBatchChild("免费抽抽乐", FreeGachaTask),
-    DailyBatchChild("快速狩猎", QuickHuntTask),
-    DailyBatchChild("每日结算", DailySettlementTask, default_enabled=False),
-    DailyBatchChild("广场女神像", SquareGoddessTask),
-    DailyBatchChild("跑图", MapCollectionTask),
-    DailyBatchChild("跑商", MapTradeTask),
+    DailyBatchChild("广场女神像", SquareGoddessTask, default_enabled=False),
     DailyBatchChild("自动PVP", PVPTask),
-    DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask, default_enabled=False),
     DailyBatchChild(ACTIVITY_DAILY_NAME, ActivityDailyTask, default_enabled=False),
+    DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask, default_enabled=False),
+    DailyBatchChild("跑商", MapTradeTask),
+    DailyBatchChild("跑图", MapCollectionTask),
     DailyBatchChild("领取每日及每周奖励", MissionRewardTask),
 )
 
@@ -111,8 +108,7 @@ class DailyBatchTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.name = "一键完成日常"
         self.description = (
-            "按顺序执行已开启的公会、小屋、抽抽乐、快速狩猎、每日结算、"
-            "广场、跑图、跑商、PVP和每日活动，最后领取每日及每周奖励。"
+            "先执行每日结算，再执行已勾选的签到、战斗和地图任务，最后领取奖励。"
         )
         self.icon = FluentIcon.COMPLETED
         self.group_name = "日常/周常"
@@ -128,6 +124,7 @@ class DailyBatchTask(BaseTask):
                 "启用": True,
                 "启动自动执行日常": False,
                 "完成日常后自动关机": False,
+                VERSION_KEY: 2,
                 **{child.config_key: child.default_enabled for child in self.child_tasks},
             }
         )
@@ -270,6 +267,11 @@ class DailyBatchTask(BaseTask):
         )
 
         for child in self.child_tasks:
+            if child.task_class is MissionRewardTask and not stop_remaining:
+                pvp = self.executor.get_task_by_class(PVPTask)
+                if pvp is not None and pvp.background_pvp_pending():
+                    if not pvp.wait_background_pvp():
+                        self.log_warning("后台 PVP 尚未确认完成，继续领取当前奖励。", notify=True)
             taking_part = bool(self.config.get(child.config_key, child.default_enabled))
             if not taking_part or stop_remaining:
                 skipped.append(child.config_key)
@@ -335,6 +337,8 @@ class DailyBatchTask(BaseTask):
                 task.config = ChainMap({"启用": True, "_仅执行未完成步骤": only_incomplete},
                                        original_config or {})
                 task.info_clear()
+                if child.task_class is PVPTask:
+                    task._daily_batch_active = True
                 with suppress_task_completion_notifications(task):
                     child_result = bool(task.run())
                     child_finished = time.time()
@@ -378,6 +382,8 @@ class DailyBatchTask(BaseTask):
                     exc,
                 )
             finally:
+                if child.task_class is PVPTask:
+                    task._daily_batch_active = False
                 task.config = original_config
                 if child_result is not None or skip_reason:
                     try:
@@ -429,6 +435,9 @@ class DailyBatchTask(BaseTask):
         pre_completed: list[str] | tuple[str, ...] = (),
     ) -> str | None:
         """Keep completed work from the same run if it crossed the daily reset."""
+        pvp = self.executor.get_task_by_class(PVPTask)
+        if pvp is not None and pvp.background_pvp_pending():
+            return "后台 PVP 尚未确认完成"
         enabled_children = [
             child
             for child in self.child_tasks

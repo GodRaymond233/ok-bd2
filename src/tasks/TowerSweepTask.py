@@ -7,6 +7,7 @@ from time import monotonic
 from src.icons import TaskIcon
 from src.tasks import run_history
 from src.tasks.CartridgeChallengeTask import CartridgeChallengeTask, red_silhouette
+from src.tasks.challenge_page import open_challenge_row, return_from_challenge
 from src.tasks.HomeRewardTasks import _button_brightness
 from src.utils.vision_models import TemplateSpec
 
@@ -45,6 +46,7 @@ class TowerSweepTask(CartridgeChallengeTask):
         self.default_config["预留救赎钥匙"] = 0
         self.config_type["预留救赎钥匙"] = {"min": 0, "max": 10, "step": 1}
         self.default_config["单次速刷上限"] = 1
+        self.default_config["救赎之塔挑战玩法直达"] = False
         self.config_type["单次速刷上限"] = {"min": 1, "max": 10, "step": 1}
 
     def _on_page(self, labels):
@@ -205,6 +207,20 @@ class TowerSweepTask(CartridgeChallengeTask):
             return self._fail("今日已有一次快速战斗提交待核对")
 
         frame, labels = self._read()
+        if self.config.get("救赎之塔挑战玩法直达") and not self._castle_arrived(frame, labels):
+            row = open_challenge_row(self, "救赎之塔")
+            if row and row.balance == 0:
+                self.info_set("状态", "挑战玩法确认救赎钥匙已耗尽，本次跳过。")
+                return return_from_challenge(self)
+            page = None
+            if row and self.operate_click(*row.go_point, after_sleep=.8) is not False:
+                page = self._wait_page()
+            if page:
+                frame, labels = page
+            else:
+                if not return_from_challenge(self):
+                    return self._fail("挑战玩法直达后未确认主页")
+                frame, labels = self._read()
         if not self._on_page(labels):
             entered = self._enter_tower(frame, labels)
             if entered is None:

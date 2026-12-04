@@ -6,6 +6,7 @@ from enum import Enum
 from pathlib import Path
 from time import monotonic
 from typing import Any, Callable
+from weakref import ref
 
 import cv2
 import numpy as np
@@ -45,6 +46,8 @@ from src.utils.home_confirmation import (
     home_gacha_ocr_matches,
     home_left_column_hits,
     home_left_column_p95_brightness,
+    home_popup_kind,
+    home_popup_target,
     home_temporary_announcement_detected,
     login_reward_calendar,
     modal_backdrop_point,
@@ -57,6 +60,7 @@ from src.utils.home_confirmation import (
     news_back_point,
     news_page_detected,
     read_home_announcement,
+    read_home_center,
     read_home_signals,
     scene_fixed_home_point,
     scene_home_button_point,
@@ -1101,6 +1105,10 @@ class BaseBD2Task(BaseTask):
             self.log_info(f"{context}：弹窗按钮 OCR 失败：{exc}")
             return False
 
+        kind = home_popup_kind(normalize_ocr_text(" ".join(box.name for box in boxes)))
+        if kind:
+            _, center_boxes = read_home_center(frame, self._quick_vision())
+            return self._dismiss_known_home_popup(frame, center_boxes, context, kind)
         point = modal_cancel_point(boxes, frame_w, frame_h)
         if point is None:
             return False
@@ -1275,15 +1283,30 @@ class BaseBD2Task(BaseTask):
         return vision
 
     def _read_home_confirmation_signals(self, frame, ocr_name: str):
+        center = []
+        pending = getattr(self, "_pending_home_pvp_result", None)
+        verifying = bool(getattr(self, "_known_popup_attempts", None)) or pending is not None
         signals = read_home_signals(
             frame, self._quick_vision(), self._home_p95_threshold(), ocr_name, self.info_set,
+            check_center=getattr(self, "_check_home_center", False) or verifying,
+            center_sample=center,
         )
+        self._check_home_center = False
+        self._home_center_sample = (ref(frame), center[0]) if center else None
         if signals[0]:
+            if verifying and (not center or not center[0][0]):
+                return (False, *signals[1:])
+            if pending:
+                self._note_dismissed_pvp_result()
             self._reset_home_modal_attempts()
             self._update_notice_clicks = 0
         return signals
 
     def _reset_home_modal_attempts(self):
+        self._home_center_sample = None
+        self._known_popup_attempts = {}
+        self._known_popup_next_try = {}
+        self._pending_home_pvp_result = None
         self._login_calendar_clicked_at = None
         self._home_modal_retry = None
         self._home_modal_input_retry = None
@@ -1657,6 +1680,16 @@ class BaseBD2Task(BaseTask):
         if confirmed or frame is None:
             self._update_notice_clicks = 0
             return False
+        vision = self._quick_vision()
+        sample = getattr(self, "_home_center_sample", None)
+        if sample and sample[0]() is frame:
+            notice, boxes = sample[1]
+        else:
+            notice, boxes = read_home_center(frame, vision)
+        if kind := home_popup_kind(notice):
+            return self._dismiss_known_home_popup(frame, boxes, context, kind)
+        if not notice and getattr(self, "_known_popup_attempts", None):
+            return True
         if brightness >= threshold:
             self._update_notice_clicks = 0
             # With bright HUD text, only a verified modal can veto same-frame home confirmation.
@@ -1665,8 +1698,7 @@ class BaseBD2Task(BaseTask):
                 return True
             return False
 
-        vision = self._quick_vision()
-        notice, update_notice, advertisement = read_home_announcement(frame, vision, gacha)
+        notice, update_notice, advertisement = read_home_announcement(frame, vision, gacha, notice)
         if advertisement and not update_notice:
             self.dismiss_home_modal_popup(frame, context=context, backdrop_only=True)
             return True
@@ -1713,6 +1745,47 @@ class BaseBD2Task(BaseTask):
             return True
         return False
 
+    def _dismiss_known_home_popup(self, frame, boxes, context, kind):
+        attempts = getattr(self, "_known_popup_attempts", None)
+        if attempts is None:
+            attempts = self._known_popup_attempts = {}
+            self._known_popup_next_try = {}
+        if monotonic() < self._known_popup_next_try.get(kind, 0):
+            return True
+        used = attempts.get(kind, 0)
+        if used >= (3 if kind == "反复战斗结果" else 2):
+            self._save_flow_diagnostic("home_modal_stuck")
+            raise HomeModalStuck(f"{context}：{kind}经 {used} 次尝试仍未关闭，请手动检查。")
+        point, count, summary = home_popup_target(kind, frame, boxes)
+        if kind != "反复战斗结果" and point and getattr(self, "_pending_home_pvp_result", None):
+            self._note_dismissed_pvp_result()
+        attempts[kind] = used + 1
+        self._known_popup_next_try[kind] = monotonic() + 1.0
+        if point is None:
+            self.info_set("主页弹窗", f"{context}：等待可确认的{kind}关闭控件。")
+            return True
+        dispatched = self.operate_click(
+            *point, name=f"关闭{kind}", after_sleep=.2, require_fresh_target=True,
+        )
+        if dispatched is not False:
+            self._last_home_overlay_click_ns = time.monotonic_ns()
+            if kind == "反复战斗结果" and count:
+                self._pending_home_pvp_result = count, summary
+        return True
+
+    def _note_dismissed_pvp_result(self):
+        from src.tasks.PVPTask import PVPTask
+
+        count, summary = self._pending_home_pvp_result
+        pvp = self if isinstance(self, PVPTask) else None
+        if pvp is None and getattr(self, "_executor", None) is not None:
+            pvp = self.executor.get_task_by_class(PVPTask)
+        if pvp is not None:
+            pvp.info_set("PVP 后台战报", summary)
+            pvp.note_background_result(count)
+        self._pending_home_pvp_result = None
+        self.log_info(f"已关闭反复战斗结果：{summary}")
+
     def _dismiss_login_calendar(self, frame, context):
         clicked_at = getattr(self, "_login_calendar_clicked_at", None)
         if clicked_at is not None:
@@ -1747,6 +1820,7 @@ class BaseBD2Task(BaseTask):
         deadline = self._active_time(monotonic) + max(0.0, timeout)
         next_click = 0.0
         clicks = 0
+        self._check_home_center = True
         while True:
             frame = self.capture_frame()
             signals = self._read_home_confirmation_signals(frame, name)

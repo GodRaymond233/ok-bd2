@@ -15,6 +15,12 @@ EQUIPMENT_DAILY_OWNER = "EquipmentDailyTask"
 DISMANTLE_STEP = "分解装备一次"
 REFINE_STEP = "精炼装备一次"
 EQUIPMENT_STEPS = (DISMANTLE_STEP, REFINE_STEP)
+EQUIPMENT_MODE_KEY = "装备模式"
+DISMANTLE_MODE = "一键分解"
+ENHANCE_MODE = "一键强化并自动分解"
+ENHANCE_BUDGET = "强化金币上限"
+ENHANCE_ITEM_LIMIT = "强化件数上限"
+_INTEGER = r"(?:\d{1,3}(?:[,，]\d{3})+|\d+)"
 REFINE_MODE_KEY = "精炼筛选模式"
 REFINE_MODE_RANDOM = "随机精炼（24分以下）"
 REFINE_MODE_UNDER_17 = "仅精炼17分以下"
@@ -229,6 +235,144 @@ class EquipmentScreen:
             return None
         prompt, _ = self.find(r"请选择需要分解的装备[。.]?", (0.34, 0.89, 0.55, 0.945))
         return self.selected_items if prompt else None
+
+    @property
+    def enhance_entry(self):
+        if self.dismantle_entry:
+            _, point = self.find(r"[一\-―]?键强化", (0.70, 0.89, 0.84, 0.98))
+            if point and self._light_button(point):
+                return point
+        return None
+
+    @property
+    def enhance_selection_count(self):
+        prompt, _ = self.find(r"请选择需要强化的装备[。.]?", (0.34, 0.89, 0.55, 0.945))
+        return self.selected_items if prompt else None
+
+    def enhance_mark(self, point):
+        h, w = self.frame.shape[:2]
+        x, y = point
+        dx, dy = GRID_CELL_SIZE
+        tile = self.frame[
+            round((y - 0.14 * dy) * h) : round((y + 0.14 * dy) * h),
+            round((x - 0.14 * dx) * w) : round((x + 0.14 * dx) * w),
+        ]
+        return bool(tile.size and np.mean(np.all(tile > (155, 215, 225), axis=2)) > 0.30)
+
+    def enhance_row(self, label):
+        return self.find(label, (0.28, 0.18, 0.44, 0.83))[1]
+
+    def row_control(self, label, pattern, left, right, top, bottom):
+        row = self.enhance_row(label)
+        return (
+            self.find(pattern, (left, row[1] + top, right, row[1] + bottom))
+            if row
+            else (None, None)
+        )
+
+    def row_amount(self, label, top=0.011, bottom=0.047):
+        match, _ = self.row_control(label, _INTEGER, 0.29, 0.413, top, bottom)
+        return int(re.sub("[,，]", "", match[0])) if match else None
+
+    @property
+    def enhance_total(self):
+        if self.enhance_row("强化设置"):
+            match, _ = self.find(r"总计(\d+)件装备[，,].*强化[。.]*", (0.31, 0.18, 0.62, 0.45))
+            return int(match[1]) if match else None
+        return None
+
+    @property
+    def enhance_gold(self):
+        match, _ = self.find(_INTEGER, (0.85, 0.040, 0.946, 0.072))
+        return int(re.sub("[,，]", "", match[0])) if match else None
+
+    def enhance_switch(self):
+        row = self.enhance_row("自动分解")
+        if not row:
+            return None, None
+        h, w = self.frame.shape[:2]
+        y = row[1]
+        strip = self.frame[
+            round((y - 0.016) * h) : round((y + 0.016) * h), round(0.657 * w) : round(0.693 * w)
+        ]
+        if not strip.size:
+            return None, None
+        gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+        count, _, stats, centers = cv2.connectedComponentsWithStats((gray >= 162).astype(np.uint8))
+        knobs = [
+            centers[i]
+            for i in range(1, count)
+            if 0.013 * h <= stats[i, 2] <= 0.028 * h
+            and 0.013 * h <= stats[i, 3] <= 0.028 * h
+            and stats[i, 4] >= 0.52 * stats[i, 2] * stats[i, 3]
+        ]
+        if len(knobs) != 1:
+            return None, None
+        x = (knobs[0][0] + round(0.657 * w)) / w
+        if 0.665 < x < 0.673:
+            return False, (x, y)
+        if 0.677 < x < 0.686:
+            return True, (x, y)
+        return None, None
+
+    def cap_slider(self):
+        minus, preset = self.row_control("金额上限", r"[-−]100[,，]?000", 0.41, 0.49, 0.025, 0.079)
+        row = self.enhance_row("金额上限")
+        if not minus:
+            return None
+        h, w = self.frame.shape[:2]
+        y = round(row[1] * h)
+        left = round((preset[0] - 0.025) * w)
+        line = self.frame[y, left : round(0.665 * w), :3]
+        bright = np.flatnonzero(np.min(line, axis=1) > 155)
+        if len(bright) < 0.012 * w:
+            return None
+        # Drag the filled track's handle to its left stop. Read the amount again after release.
+        return (
+            (left + int(bright[-1]) - round(0.007 * w), y),
+            (left + int(bright[0]) - round(0.008 * w), y),
+        )
+
+    def enhance_quote(self, count, cap):
+        if (
+            self.enhance_total != count
+            or self.enhance_switch()[0] is not True
+            or self.row_amount("单个目标强化值") != 1
+            or self.row_amount("已选择装备", 0.016, 0.05) != count
+            or not any("固定次数" in text for text, _, _ in self.labels)
+        ):
+            return None
+        quote = self.row_amount("已选择装备", 0.050, 0.092)
+        gold = self.enhance_gold
+        _, submit = self.find("强化", (0.49, 0.60, 0.62, 0.90))
+        _, cancel = self.find("取消", (0.38, 0.60, 0.49, 0.90))
+        if (
+            quote
+            and gold
+            and 0 < quote <= min(cap, gold)
+            and submit
+            and cancel
+            and abs(submit[1] - cancel[1]) < 0.016
+            and self._light_button(submit)
+        ):
+            return gold, quote, submit
+        return None
+
+    def enhance_result(self, count):
+        if not self.find("强化结果", (0.40, 0.15, 0.60, 0.40))[0]:
+            return None
+        attempted, _ = self.find(r"尝试强化所选(\d+)个装备中的(\d+)个", (0.32, 0.21, 0.68, 0.47))
+        dismantled, _ = self.find(
+            r"已分解共(\d+)个装备中[，,]已达到目标强化值的(\d+)个装备[。.]?",
+            (0.27, 0.29, 0.73, 0.56),
+        )
+        if (
+            attempted
+            and dismantled
+            and all(int(v) == count for v in (*attempted.groups(), *dismantled.groups()))
+        ):
+            return self.find("确认", (0.40, 0.60, 0.60, 0.88))[1]
+        return None
 
     @property
     def dismantle_reward(self):
@@ -509,6 +653,49 @@ def grid_blank_rows(frame):
                 break
         rows.append(blank)
     return rows
+
+
+def unprotected_gear(frame, point):
+    """Require an equipment-type icon in the portrait slot and a clear lock slot."""
+    height, width = frame.shape[:2]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    cell_w, cell_h = GRID_CELL_SIZE
+    x, y = point
+
+    def crop(cx, cy, rx, ry):
+        return gray[
+            round((cy - ry) * height) : round((cy + ry) * height) + 1,
+            round((cx - rx) * width) : round((cx + rx) * width) + 1,
+        ]
+
+    def icon(tile):
+        if not tile.size:
+            return None
+        mask = (tile > np.median(tile) + 35).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        if n < 2:
+            return None
+        i = 1 + int(np.argmax(stats[1:, 4]))
+        left, top, w, h, _ = stats[i]
+        if not (0.26 < w / tile.shape[1] < 0.93 and 0.26 < h / tile.shape[0] < 0.93):
+            return None
+        return cv2.resize(
+            (labels[top : top + h, left : left + w] == i).astype(np.float32), (20, 20)
+        )
+
+    lock = crop(x - 0.35 * cell_w, y - 0.08 * cell_h, 0.072 * cell_w, 0.095 * cell_h)
+    if not lock.size or np.percentile(lock, 90) >= 100:
+        return False
+    badge = icon(crop(x - 0.34 * cell_w, y - 0.345 * cell_h, 0.117 * cell_w, 0.112 * cell_h))
+    if badge is None:
+        return False
+    for cx, cy in CATEGORY_TAB_POINTS:
+        reference = icon(crop(cx, cy, 0.21 * cell_w, 0.185 * cell_h))
+        if reference is not None:
+            overlap = np.minimum(reference, badge).sum() / np.maximum(reference, badge).sum()
+            if overlap >= 0.70:
+                return True
+    return False
 
 
 def _grade_mask(frame, grade):

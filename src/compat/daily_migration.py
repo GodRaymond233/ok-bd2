@@ -1,0 +1,60 @@
+"""Migrate the old batch before ok-script fills defaults and drops retired keys."""
+
+import json
+import logging
+from pathlib import Path
+
+from src.tasks.quick_hunt_plan import PLAN_KEY, load_book
+from src.ui.config_store import write_config
+
+VERSION_KEY = "_日常编排版本"
+
+
+def _read(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"任务配置格式无效：{path.name}")
+    return data
+
+
+def migrate_daily_config(folder):
+    folder = Path(folder)
+    batch_file = folder / "DailyBatchTask.json"
+    batch = _read(batch_file)
+    if not batch or batch.get(VERSION_KEY, 1) >= 2:
+        return
+    hunt = batch.pop("快速狩猎", False) is True
+    gacha = batch.pop("免费抽抽乐", False) is True
+    settlement_file = folder / "DailySettlementTask.json"
+    if hunt or gacha:
+        settings = _read(settlement_file)
+        if hunt:
+            old = _read(folder / "QuickHuntTask.json")
+            try:
+                book = load_book(old)
+            except ValueError:
+                settings["每日结算米饭策略"] = "不动米饭"
+                logging.warning("旧快速狩猎方案无法读取，已保留米饭，请检查每日结算设置。")
+            else:
+                settings[PLAN_KEY] = json.dumps(book, ensure_ascii=False)
+                settings["每日结算米饭策略"] = "自定义刷取方案"
+            settings["每日结算圣石目标"] = (
+                old.get("快速狩猎圣石目标", "数量最少的属性")
+                if old.get("快速狩猎圣石洞穴", True) else "不打圣石洞穴"
+            )
+            settings["每日结算火把分配"] = old.get("快速狩猎火把分配", "用完可用火把")
+        else:
+            settings.update({"每日结算米饭策略": "不动米饭", "每日结算圣石目标": "不打圣石洞穴"})
+        write_config(settlement_file, settings)
+    if batch.get("广场女神像"):
+        logging.info("广场女神像已移至每日结算的玩法奖励，可在任务卡单独执行。")
+    batch.update({
+        "每日结算": hunt or gacha or batch.get("每日结算", False),
+        "广场女神像": False,
+        VERSION_KEY: 2,
+    })
+    # Mark the batch last so an interrupted two-file migration can be repeated.
+    write_config(batch_file, batch)

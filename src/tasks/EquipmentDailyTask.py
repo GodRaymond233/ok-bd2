@@ -14,11 +14,16 @@ from src.tasks.BaseBD2Task import TEMPLATE_DIR, BaseBD2Task
 from src.tasks.equipment_daily import (
     BACKPACK_BACK_POINT,
     DISMANTLE_GRADE_FILES,
+    DISMANTLE_MODE,
     DISMANTLE_SKIPPED,
     DISMANTLE_STEP,
     DISMANTLE_TARGET_GRADES,
+    ENHANCE_BUDGET,
+    ENHANCE_ITEM_LIMIT,
+    ENHANCE_MODE,
     EQUIPMENT_DAILY_NAME,
     EQUIPMENT_DAILY_OWNER,
+    EQUIPMENT_MODE_KEY,
     FILTER_BUTTON_POINT,
     GRID_CELL_SIZE,
     GRID_COLUMNS,
@@ -40,9 +45,11 @@ from src.tasks.equipment_daily import (
     equipment_daily_cycle,
     grid_blank_rows,
     refinement_value,
+    unprotected_gear,
 )
 from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.utils import task_vision
+from src.utils.calibration import FHD_1080
 from src.utils.image_utils import read_template_image
 from src.utils.vision_models import TemplateSpec
 
@@ -60,7 +67,23 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         self.group_name = "日常/周常"
         self.group_icon = TaskIcon.CALENDAR
         self.visible = True
-        self.default_config.update({"启用": True, REFINE_MODE_KEY: REFINE_MODE_RANDOM})
+        self.default_config.update(
+            {
+                "启用": True,
+                REFINE_MODE_KEY: REFINE_MODE_RANDOM,
+                EQUIPMENT_MODE_KEY: DISMANTLE_MODE,
+                ENHANCE_BUDGET: 0,
+                ENHANCE_ITEM_LIMIT: 1,
+            }
+        )
+        self.config_type[EQUIPMENT_MODE_KEY] = {
+            "type": "drop_down",
+            "options": [DISMANTLE_MODE, ENHANCE_MODE],
+        }
+        self.config_description[ENHANCE_BUDGET] = (
+            "一键强化并自动分解的金币上限。设为正整数才可执行。"
+        )
+        self.config_description[ENHANCE_ITEM_LIMIT] = "每次最多选择的未锁定、未装备 N/R 件数。"
         self.config_description.update(
             {
                 REFINE_MODE_KEY: (
@@ -130,6 +153,25 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _open_inventory(self):
         screen = self._read_equipment()
+        if (
+            isinstance(screen, EquipmentScreen)
+            and screen.find("强化结果", (0.40, 0.15, 0.60, 0.40))[0]
+        ):
+            record = run_history.default_store().stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)
+            evidence = record.get("evidence", {})
+            point = screen.enhance_result(evidence.get("count"))
+            if record.get("state") != "done" or "spent" not in evidence or not point:
+                return None
+            self.operate_click(
+                *point, name="关闭已核账强化结果", after_sleep=0.6, require_fresh_target=True
+            )
+            screen = self._wait_equipment(
+                lambda view: (
+                    view.dismantle_entry is not None and not view.enhance_result(evidence["count"])
+                )
+            )
+            if screen is None:
+                return None
         if screen.filter_overlay:
             screen = self._close_equipment_filter(screen)
             if screen is None:
@@ -352,6 +394,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
     def _reconcile_submission(self, step, evidence):
         if step == REFINE_STEP:
             return self._confirm_refinement(evidence.get("remaining"))
+        if evidence.get("mode") == ENHANCE_MODE:
+            return self._confirm_enhancement(evidence)
         before = evidence.get("inventory")
         if (
             not isinstance(before, list)
@@ -443,6 +487,201 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         self._submit_equipment_click(DISMANTLE_STEP, cycle, dialog, confirm, "分解一件装备")
         expected = (before[0] - 1, before[1])
         return self._close_dismantle_result(expected_inventory=expected) is not None
+
+    def _select_enhancement(self, inventory, limit):
+        if not inventory.enhance_entry:
+            return None
+        self.operate_click(
+            *inventory.enhance_entry,
+            name="进入一键强化",
+            after_sleep=0.5,
+            require_fresh_target=True,
+        )
+        screen = self._wait_equipment(lambda s: s.enhance_selection_count == 0)
+        selected = []
+        previous_grid = None
+        scrolls = 0
+        max_scrolls = (inventory.inventory[1] + GRID_COLUMNS - 1) // GRID_COLUMNS
+        while screen is not None:
+            grid = self._grid_sample(screen.frame)
+            points = self._eligible_enhancement_items(screen)
+            if not points:
+                if selected:
+                    break
+                if previous_grid is not None and np.abs(grid - previous_grid).mean() < 0.7:
+                    return DISMANTLE_SKIPPED
+                if scrolls >= max_scrolls:
+                    return None
+                scrolls += 1
+                previous_grid = grid
+                self.scroll_client((0.70, 0.62), -1, after_sleep=0.7)
+                screen = self._wait_equipment(lambda s: s.enhance_selection_count == 0)
+                continue
+            grade, point = points[0]
+            fresh = self._read_equipment()
+            if (
+                fresh.enhance_selection_count != len(selected)
+                or fresh.inventory not in (None, inventory.inventory)
+                or np.abs(self._grid_sample(fresh.frame) - grid).mean() >= 0.7
+                or (grade, point) not in self._eligible_enhancement_items(fresh)
+            ):
+                return None
+            self.operate_click(
+                *point,
+                name=f"选择未锁定未装备的 {grade} 级装备",
+                after_sleep=0.5,
+                require_fresh_target=True,
+            )
+            selected.append((grade, point))
+            screen = self._wait_equipment(
+                lambda s: (
+                    s.enhance_selection_count == len(selected)
+                    and all(s.enhance_mark(p) for _, p in selected)
+                )
+            )
+            if len(selected) == limit:
+                break
+        if screen is None or not selected:
+            return None
+        check = dismantle_check_point(screen.frame)
+        if check is None:
+            return None
+        self.operate_click(*check, name="核对强化选择", after_sleep=0.5, require_fresh_target=True)
+        return [grade for grade, _ in selected]
+
+    def _eligible_enhancement_items(self, screen):
+        frame = screen.frame
+        if frame.shape[0] <= FHD_1080.height:
+            frame = cv2.resize(
+                frame, (FHD_1080.width, FHD_1080.height), interpolation=cv2.INTER_CUBIC
+            )
+            frame = cv2.addWeighted(frame, 1.6, cv2.GaussianBlur(frame, (0, 0), 1), -0.6, 0)
+        return [
+            (grade, point)
+            for grade in DISMANTLE_TARGET_GRADES
+            for point in self._grade_points(frame, (grade,))
+            if unprotected_gear(screen.frame, point) and not screen.enhance_mark(point)
+        ]
+
+    def _set_enhancement_limits(self, count, cap):
+        def off(view):
+            return view.enhance_total == count and view.enhance_switch()[0] is False
+
+        screen = self._wait_equipment(off)
+        for label in ("单个目标强化值", "强化尝试次数"):
+            if screen is None:
+                return None
+            if screen.row_amount(label) == 1:
+                continue
+            _, point = screen.row_control(label, "min", 0.41, 0.49, 0.025, 0.079)
+            if not point:
+                return None
+            self.operate_click(
+                *point, name=f"{label} MIN", after_sleep=0.35, require_fresh_target=True
+            )
+            screen = self._wait_equipment(lambda s: off(s) and s.row_amount(label) == 1)
+        if screen is None or screen.row_amount("金额上限") is None:
+            return None
+        if screen.row_amount("金额上限") > cap:
+            slider = screen.cap_slider()
+            if not slider:
+                return None
+            self.drag_client(*slider, after_sleep=0.5)
+            screen = self._wait_equipment(
+                lambda s: (
+                    off(s)
+                    and s.row_amount("金额上限") is not None
+                    and s.row_amount("金额上限") <= cap
+                )
+            )
+        if screen and screen.row_amount("金额上限") == 0 and cap >= 10000:
+            _, plus = screen.row_control("金额上限", r"\+10[,，]?000", 0.55, 0.62, 0.025, 0.079)
+            if not plus:
+                return None
+            self.operate_click(
+                *plus, name="设置强化金币上限", after_sleep=0.35, require_fresh_target=True
+            )
+            screen = self._wait_equipment(lambda s: off(s) and s.row_amount("金额上限") == 10000)
+        if (
+            screen is None
+            or screen.row_amount("单个目标强化值") != 1
+            or screen.row_amount("强化尝试次数") != 1
+            or screen.row_amount("金额上限") > cap
+        ):
+            return None
+        _, switch = screen.enhance_switch()
+        self.operate_click(
+            *switch, name="启用强化后自动分解", after_sleep=0.5, require_fresh_target=True
+        )
+        return self._wait_equipment(lambda s: s.enhance_quote(count, cap) is not None)
+
+    def _enhance_once(self, inventory, cycle, attempt):
+        cap, limit = self.config.get(ENHANCE_BUDGET), self.config.get(ENHANCE_ITEM_LIMIT, 1)
+        if type(cap) is not int or cap <= 0 or type(limit) is not int or limit <= 0:
+            self.info_set(DISMANTLE_STEP, "请先设置正整数强化金币上限和件数上限")
+            return False
+        if any(self._grade_templates.get(grade) is None for grade in DISMANTLE_TARGET_GRADES):
+            return False
+        if inventory.inventory[0] == 0:
+            return DISMANTLE_SKIPPED
+        grades = self._select_enhancement(inventory, limit)
+        if grades is DISMANTLE_SKIPPED:
+            return grades
+        if not grades or len(grades) > limit:
+            return False
+        count = len(grades)
+        dialog = self._set_enhancement_limits(count, cap)
+        if dialog is None:
+            return False
+        screen = self._read_equipment()
+        quote = screen.enhance_quote(count, cap)
+        if (
+            not quote
+            or quote != dialog.enhance_quote(count, cap)
+            or equipment_daily_cycle() != cycle
+        ):
+            return False
+        gold, cost, point = quote
+        evidence = {
+            "mode": ENHANCE_MODE,
+            "inventory": list(inventory.inventory),
+            "grades": grades,
+            "count": count,
+            "cap": cap,
+            "quote": cost,
+            "gold_before": gold,
+            "attempt": attempt,
+        }
+        self._record_step(DISMANTLE_STEP, cycle, "pending", evidence)
+        self._submit_equipment_click(DISMANTLE_STEP, cycle, screen, point, "强化并自动分解")
+        if not self._confirm_enhancement(evidence):
+            return False
+        self._record_step(DISMANTLE_STEP, cycle, "pending", evidence)
+        return True
+
+    def _confirm_enhancement(self, evidence):
+        count, cap, quote, before = (
+            evidence.get(key) for key in ("count", "cap", "quote", "gold_before")
+        )
+        if not all(type(v) is int and v > 0 for v in (count, cap, quote, before)) or quote > min(
+            before, cap
+        ):
+            return False
+        stable = 0
+
+        def matches(view):
+            nonlocal stable
+            after = view.enhance_gold
+            valid = view.enhance_result(count) and after == before - quote
+            stable = stable + 1 if valid else 0
+            return stable >= 2
+
+        result = self._wait_equipment(matches, timeout=20.0)
+        if result is None:
+            return False
+        evidence.update(gold_after=result.enhance_gold, spent=before - result.enhance_gold)
+        self.info_set("强化金币核对", f"实际消耗 {evidence['spent']}，上限 {cap}")
+        return True
 
     def _open_dismantle_dialog(self, selected, before):
         screen = selected
@@ -849,8 +1088,11 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _needs_reconciliation(self) -> bool:
         try:
-            record = run_history.default_store().stage(EQUIPMENT_DAILY_OWNER, REFINE_STEP)
-            return record.get("state") == "pending"
+            store = run_history.default_store()
+            record = store.stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)
+            return (
+                record.get("state") == "pending" and record["evidence"].get("mode") == ENHANCE_MODE
+            ) or store.stage(EQUIPMENT_DAILY_OWNER, REFINE_STEP).get("state") == "pending"
         except RuntimeError:
             return True
 
@@ -876,7 +1118,9 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return self._fail("任务未启用")
         cycle = equipment_daily_cycle()
         self.info_set("日常周期", float(cycle))
-        steps = ((DISMANTLE_STEP, self._dismantle_once), (REFINE_STEP, self._refine_once))
+        enhance = self.config.get(EQUIPMENT_MODE_KEY) == ENHANCE_MODE
+        steps = ((DISMANTLE_STEP, self._enhance_once if enhance else self._dismantle_once),
+                 (REFINE_STEP, self._refine_once))
         store = run_history.default_store()
         records = {step: store.stage(EQUIPMENT_DAILY_OWNER, step) for step, _ in steps}
         pending = [step for step, record in records.items() if record.get("state") == "pending"]
@@ -908,7 +1152,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         both_done = (
             len(completed) == len(steps) and completed[DISMANTLE_STEP] == completed[REFINE_STEP]
         )
-        only_incomplete = bool(self.config.get("_仅执行未完成步骤", False))
+        only_incomplete = enhance or bool(self.config.get("_仅执行未完成步骤", False))
         # Keep a partially completed attempt together. A full run requested again
         # after completion must start a distinct attempt, even in the same cycle.
         dismantle = records[DISMANTLE_STEP]
@@ -930,7 +1174,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             inventory = self._open_inventory()
             outcome = perform(inventory, cycle, attempt) if inventory is not None else False
             if not outcome:
-                if (step == DISMANTLE_STEP and inventory is not None
+                if (step == DISMANTLE_STEP and not enhance and inventory is not None
                         and store.stage(EQUIPMENT_DAILY_OWNER, step).get("state") != "pending"):
                     fresh = self._read_equipment()
                     if fresh.selection_count == 0 and fresh.inventory == inventory.inventory:

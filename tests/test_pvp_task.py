@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -19,20 +20,21 @@ from src.tasks.BaseBD2Task import (
     CartridgeSpecialPageResult,
 )
 from src.tasks.BD2MapCollectionProbeTask import BD2MapCollectionProbeTask
+from src.tasks.challenge_page import ChallengeRow
 from src.tasks.map_trade.models import MatchResult, ScreenState
 from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.navigator_constants import CHAPTER_HOME_POINT
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
+from src.tasks.pvp_battle_menu import BACKGROUND, FREE, SKIP, BattleMenu
 from src.tasks.PVPTask import (
+    BACKGROUND_STAGE,
     PVP_AUTO_BATTLE_CANCEL_SCREEN_ROI,
     PVP_AUTO_BATTLE_CLICK_REFERENCE,
     PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS,
     PVP_AUTO_BATTLE_SCREEN_ROI,
     PVP_BACK_HOME_REFERENCE_POINT,
-    PVP_BATTLE_START_SCREEN_POINT,
     PVP_CLICK_VERIFY_ATTEMPTS,
-    PVP_FREE_AP_SWITCH_SCREEN_POINT,
     PVP_MEDALS_TEMPLATE,
     PVP_MULTIPLIER_1_OPTION_SCREEN_POINT,
     PVP_MULTIPLIER_40_OPTION_SCREEN_POINT,
@@ -56,7 +58,7 @@ from tests.helpers import FakeClock
 
 def pvp_task(**config):
     task = object.__new__(PVPTask)
-    task.config = config
+    task.config = {"挑战玩法余量预检": False, **config}
     task.info = {}
     task.info_set = task.info.__setitem__
     task.log_info = Mock()
@@ -76,8 +78,13 @@ def auto_battle_harness(**config):
     task.capture_frame = Mock()
     task._ocr_text = Mock(return_value="自动战斗 鲜血鸡尾酒 40/40")
     task._bd2_ocr_boxes = Mock(return_value=boxes("40/40"))
-    task._ensure_free_ap_enabled = Mock(return_value=True)
-    task._ensure_free_ap_disabled = Mock(return_value=True)
+    task._ensure_menu_switch = Mock(return_value=True)
+    menu = Mock(count=1)
+    menu.controls_match.return_value = True
+    menu.free_balance.return_value = 40
+    menu.start_point.return_value = (.54, .75)
+    task._read_battle_menu = Mock(return_value=menu)
+    task.operate_click = Mock(return_value=True)
     task._ensure_multiplier = Mock(return_value=True)
     task._select_max_battle_count = Mock()
     task._wait_battle_start_or_ap_shortage = Mock(return_value="started")
@@ -369,6 +376,12 @@ class PVPHubMedalsFixtureTest(unittest.TestCase):
 class PVPTaskTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("src.tasks.PVPTask.pvp_settlement_end_ts", return_value=None))
+        directory = self.enterContext(TemporaryDirectory())
+        self.history_path = Path(directory) / "history.json"
+        self.enterContext(patch.object(
+            run_history, "default_store",
+            side_effect=lambda: run_history.RunHistoryStore(self.history_path),
+        ))
 
     def test_slot_one_requires_battle_category_and_confirmed_hub(self):
         slot = call("战斗玩法游戏卡带", 1)
@@ -516,7 +529,7 @@ class PVPTaskTest(unittest.TestCase):
         for entry_failed, ap_retry, recovered in cases:
             with self.subTest(entry_failed=entry_failed, ap_retry=ap_retry, recovered=recovered):
                 task = object.__new__(PVPTask)
-                task.config = {"竞技场战斗倍数": 40}
+                task.config = {"竞技场战斗倍数": 40, "挑战玩法余量预检": False}
                 task.info = {}
                 task.info_set = task.info.__setitem__
                 task.log_info = Mock()
@@ -539,7 +552,6 @@ class PVPTaskTest(unittest.TestCase):
                 task.auto_return_main_home.assert_called_once_with(notify_failure=False)
 
     def test_auto_battle_uses_verified_menu_before_start(self):
-        start = call(*PVP_BATTLE_START_SCREEN_POINT, after_sleep=2.0)
         icon = call(*PVP_AUTO_BATTLE_CLICK_REFERENCE, after_sleep=1.0)
         for menu_attempt in (1, 2):
             with self.subTest(menu_attempt=menu_attempt):
@@ -555,7 +567,10 @@ class PVPTaskTest(unittest.TestCase):
                     PVP_STAGE_CLICK_REFERENCE_OFFSET,
                     task._click_template_until.call_args.kwargs["target_reference_offset"],
                 )
-                self.assertEqual([icon, start], task._click_screen_reference.call_args_list)
+                self.assertEqual([icon], task._click_screen_reference.call_args_list)
+                task.operate_click.assert_called_once_with(
+                    .54, .75, after_sleep=.8, require_fresh_target=True,
+                )
                 fallback = call(
                     ["自动战斗", "自动"],
                     name="PVP 自动战斗",
@@ -564,9 +579,8 @@ class PVPTaskTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     [fallback] * (menu_attempt - 1),
-                    task._click_ocr_pattern_center.call_args_list[:-1],
+                    task._click_ocr_pattern_center.call_args_list,
                 )
-                self.assertEqual(task._click_ocr_pattern_center.call_args.args[1], "PVP 战斗开始")
                 waits = task._wait_for_ocr_patterns.call_args_list[1:]
                 self.assertEqual(
                     [PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS] * menu_attempt,
@@ -640,7 +654,7 @@ class PVPTaskTest(unittest.TestCase):
                 0,
                 "免费鲜血鸡尾酒已耗尽",
             ),
-            (False, ["0/40", "7/40", "无法识别"], True, "started", 40, 1, ""),
+            (False, ["0/40", "7/40", "无法识别"], True, "free_ap_unavailable", 40, 0, "余额未确认"),
             (False, ["7/40", "7/40"], True, "started", 7, 1, ""),
             (False, ["10/40", "10/40"], True, "started", 10, 1, ""),
             (False, ["13/40", "13/40"], True, "started", 13, 1, ""),
@@ -653,20 +667,24 @@ class PVPTaskTest(unittest.TestCase):
                 "free_ap_unavailable",
                 40,
                 1,
-                "未能开启仅用免费鸡尾酒",
+                "免费鸡尾酒开关未确认",
             ),
             (True, [], True, "started", 40, 0, ""),
         ):
             with self.subTest(paid=paid, readings=readings, switch_ok=switch_ok):
                 task = auto_battle_harness(**({"允许使用非免费鸡尾酒": True} if paid else {}))
                 task._bd2_ocr_boxes.side_effect = [boxes(text) for text in readings]
-                task._ensure_free_ap_enabled.return_value = switch_ok
+                task._ensure_menu_switch.side_effect = (
+                    lambda label, value: label == BACKGROUND or switch_ok
+                )
+                task._read_battle_menu.return_value.free_balance.return_value = multiplier
                 self.assertEqual((state, multiplier), task._start_auto_battle(40))
                 self.assertEqual(
-                    len(readings) + int(state == "started"), task.capture_frame.call_count,
+                    len(readings), task.capture_frame.call_count,
                 )
-                self.assertEqual(enable, task._ensure_free_ap_enabled.call_count)
-                self.assertEqual(int(paid), task._ensure_free_ap_disabled.call_count)
+                calls = task._ensure_menu_switch.call_args_list
+                free_calls = [c for c in calls if c.args[0] == FREE]
+                self.assertEqual([call(FREE, not paid)] * (int(paid) or enable), free_calls)
                 starts = [call(multiplier)] if state == "started" else []
                 self.assertEqual(starts, task._ensure_multiplier.call_args_list)
                 self.assertEqual(starts, task._wait_battle_start_or_ap_shortage.call_args_list)
@@ -675,8 +693,7 @@ class PVPTaskTest(unittest.TestCase):
                     skip or "战斗开始", task.info["状态"] if skip else task.info["当前阶段"]
                 )
                 clicks = [call(*PVP_AUTO_BATTLE_CLICK_REFERENCE, after_sleep=1.0)]
-                if starts:
-                    clicks.append(call(*PVP_BATTLE_START_SCREEN_POINT, after_sleep=2.0))
+                self.assertEqual(bool(starts), task.operate_click.called)
                 self.assertEqual(clicks, task._click_screen_reference.call_args_list)
 
     def test_free_balance_requires_one_complete_ocr_box_and_scales_its_roi(self):
@@ -717,38 +734,144 @@ class PVPTaskTest(unittest.TestCase):
                 task._bd2_ocr_boxes = Mock(return_value=readings)
                 self.assertEqual(expected, task._confirm_free_ap_balance())
 
-    def test_free_switch_requires_readback_and_has_a_bounded_click_budget(self):
-        on = np.full((1440, 2560, 3), (60, 140, 200), dtype=np.uint8)
-        off = np.full_like(on, (200, 140, 60))
-        for frame, expected, ratio in ((on, True, "1.000"), (off, False, "0.000")):
-            with self.subTest(yellow_ratio=ratio):
-                task = pvp_task()
-                task.capture_frame = Mock(return_value=frame)
-                self.assertIs(task._free_ap_switch_on(), expected)
-                self.assertEqual(f"开关黄色占比 {ratio}", task.info["PVP 免费AP"])
+    def test_switches_follow_their_labels_in_both_layouts(self):
+        path = Path(__file__).parent / "fixtures" / "pvp" / "auto_switch_states.png"
+        on, off, disabled, animation = np.vsplit(cv2.imread(str(path)), 4)
+        for w, h in ((1280, 720), (1920, 1080)):
+            for legacy in (True, False):
+                frame = np.full((h, w, 3), (47, 40, 37), np.uint8)
+                labels = []
 
-        for enabled in (True, False):
-            target, initial = (on, off) if enabled else (off, on)
-            for clicks, flips in (
-                (0, True),
-                (1, True),
-                (PVP_CLICK_VERIFY_ATTEMPTS, True),
-                (PVP_CLICK_VERIFY_ATTEMPTS, False),
-            ):
-                with self.subTest(enabled=enabled, clicks=clicks, flips=flips):
-                    task = pvp_task()
-                    task._click_screen_reference = Mock()
-                    task.capture_frame = Mock(
-                        side_effect=[initial] * clicks + [target if flips else initial]
-                    )
-                    set_switch = (
-                        task._ensure_free_ap_enabled if enabled else task._ensure_free_ap_disabled
-                    )
-                    self.assertIs(set_switch(), flips)
-                    self.assertEqual(
-                        [call(*PVP_FREE_AP_SWITCH_SCREEN_POINT, after_sleep=1.0)] * clicks,
-                        task._click_screen_reference.call_args_list,
-                    )
+                def label(name, x, y):
+                    labels.append(SimpleNamespace(name=name, x=int(x*w), y=int((y-.012)*h),
+                                                  width=int(.07*w), height=int(.024*h)))
+
+                def switch(y, pixels):
+                    crop = cv2.resize(pixels, (round(.05*w), round(32*h/812)))
+                    top = round(y*h) - crop.shape[0]//2
+                    left = round(940*w/1440)
+                    frame[top:top+crop.shape[0], left:left+crop.shape[1]] = crop
+
+                label("自动战斗", .465 if legacy else .31, .25)
+                label(FREE, .31 if legacy else .545, .385 if legacy else .25)
+                switch(.385 if legacy else .25, off)
+                label(SKIP, .31, .475 if legacy else .38)
+                switch(.475 if legacy else .389, on)
+                if not legacy:
+                    label(BACKGROUND, .31, .462)
+                    switch(.471, on)
+                menu = BattleMenu(frame, labels)
+                self.assertFalse(menu.switch(FREE)[0])
+                self.assertTrue(menu.switch(SKIP)[0])
+                self.assertEqual(not legacy, menu.background()[0])
+                self.assertTrue(menu.controls_match(False, not legacy))
+                self.assertFalse(menu.controls_match(True, not legacy))
+                if not legacy:
+                    switch(.389, disabled)
+                    self.assertTrue(menu.controls_match(False, True))
+                    switch(.471, animation)
+                    self.assertIsNone(menu.background())
+
+    def test_background_switch_is_read_back_before_foreground_submission(self):
+        task = pvp_task()
+        menu = Mock()
+        menu.background.side_effect = [(True, (.67, .47))] * 3 + [(False, (.67, .47))]
+        task._read_battle_menu = Mock(return_value=menu)
+        task.operate_click = Mock()
+        self.assertTrue(task._ensure_menu_switch(BACKGROUND, False))
+        self.assertEqual(3, task.operate_click.call_count)
+        menu.background.side_effect = [None] * 4
+        self.assertFalse(task._ensure_menu_switch(BACKGROUND, False))
+        self.assertEqual(3, task.operate_click.call_count)
+
+    def test_budget_and_start_need_one_confirmed_submission_frame(self):
+        for reason in ("overspend", "changed balance", "missing OCR button", "wrong switches"):
+            with self.subTest(reason=reason):
+                task = auto_battle_harness()
+                menu = task._read_battle_menu.return_value
+                menu.count = 2 if reason == "overspend" else 1
+                menu.free_balance.return_value = 39 if reason == "changed balance" else 40
+                if reason == "missing OCR button":
+                    menu.start_point.return_value = None
+                menu.controls_match.return_value = reason != "wrong switches"
+                self.assertEqual(("free_ap_unavailable", 40), task._submit_auto_battle(40))
+                task.operate_click.assert_not_called()
+
+    def test_restart_after_start_click_never_resubmits_pending_work(self):
+        task = auto_battle_harness(**{"PVP 后台模式": True, "允许使用非免费鸡尾酒": True})
+        def interrupt(*args, **kwargs):
+            record = run_history.read_stage(task, BACKGROUND_STAGE)
+            self.assertEqual("armed", record["evidence"]["phase"])
+            raise FinishedException()
+        task.operate_click.side_effect = interrupt
+        with self.assertRaises(FinishedException):
+            task._submit_auto_battle(40)
+        restarted = pvp_task()
+        restarted._daily_batch_active = True
+        restarted._observe_background_balance = Mock(return_value=True)
+        restarted._ensure_pvp_hub = Mock()
+        self.assertTrue(restarted.run())
+        restarted._ensure_pvp_hub.assert_not_called()
+        restarted.note_background_result(2)
+        self.assertTrue(restarted.background_pvp_pending())
+        restarted.note_background_result(1)
+        self.assertTrue(restarted.wait_background_pvp(max_wait=0))
+        self.assertTrue(restarted.run())
+        restarted._ensure_pvp_hub.assert_not_called()
+
+    def test_precheck_skips_empty_stock_and_direct_route_falls_back_to_cartridge(self):
+        for balance, direct_ready, recovered, expected in (
+            (0, False, True, True), (40, True, False, True),
+            (40, False, True, True), (40, False, False, False),
+        ):
+            task = pvp_task(**{"PVP 入口": "挑战玩法直达"})
+            row = ChallengeRow(balance, 40, (.89, .14))
+            task.operate_click = Mock()
+            task._wait_direct_formation = Mock(return_value=direct_ready)
+            task._ensure_pvp_hub = Mock(return_value=True)
+            task._start_auto_battle = Mock(return_value=("started", 1))
+            task._wait_result_and_leave = Mock(return_value=True)
+            with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
+                 patch("src.tasks.PVPTask.return_from_challenge", return_value=recovered):
+                self.assertIs(task.run(), expected)
+            self.assertEqual(not balance, bool(task.info.get("PVP 鸡尾酒耗尽")))
+            self.assertEqual(bool(balance), task.operate_click.called)
+            fallback = bool(balance and recovered and not direct_ready)
+            self.assertEqual(fallback, task._ensure_pvp_hub.called)
+
+    def test_standalone_wait_timeout_and_completion_resume_the_same_record(self):
+        task = auto_battle_harness(**{"PVP 后台模式": True})
+        task.prepare_home = Mock(return_value=True)
+        self.assertEqual(("background", 40), task._submit_auto_battle(40))
+        record = run_history.read_stage(task, BACKGROUND_STAGE)
+        self.assertEqual("running", record["evidence"]["phase"])
+        task._read_home_confirmation_signals = Mock(return_value=(True, {}, 240, "抽抽乐"))
+        vision = task._quick_vision = Mock()
+        vision.return_value.ocr_text.return_value = "自动战斗"
+        self.assertFalse(task.wait_background_pvp(max_wait=0))
+        self.assertTrue(task.background_pvp_pending())
+        vision.return_value.ocr_text.return_value = "完成 自动战斗"
+        self.assertTrue(task.wait_background_pvp(max_wait=0))
+        self.assertFalse(task.background_pvp_pending())
+        self.assertEqual(1, task.operate_click.call_count)
+
+    def test_balance_reconciliation_requires_exact_delta_or_aged_unchanged_stock(self):
+        task = pvp_task()
+        for age, remaining, recovery, phase in (
+            (5, 30, False, "done"), (1000, 39, True, "running"),
+            (899, 40, True, "running"), (901, 40, False, "running"), (901, 40, True, "not_started"),
+        ):
+            evidence = dict(phase="running", count=2, multiplier=5, balance=40, started=2000-age)
+            run_history.save_stage(task, BACKGROUND_STAGE, "pending",
+                                   scope=str(run_history.day_start_ts()), evidence=evidence)
+            row = ChallengeRow(remaining, 40, (.895, .14))
+            with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
+                 patch("src.tasks.PVPTask.return_from_challenge", return_value=True), \
+                 patch("src.tasks.PVPTask.time", return_value=2000):
+                task._observe_background_balance(run_history.read_stage(task, BACKGROUND_STAGE),
+                                                 allow_restart=recovery)
+            record = run_history.read_stage(task, BACKGROUND_STAGE)
+            self.assertEqual(phase, record["evidence"]["phase"])
 
     def test_skipping_cocktails_closes_menu_before_formation_and_confirms_home(self):
         menu_text = "自动战斗 设置鲜血鸡尾酒消耗量"
@@ -774,9 +897,10 @@ class PVPTaskTest(unittest.TestCase):
                 cancel_roi = task._screen_reference_roi_to_reference_roi(
                     PVP_AUTO_BATTLE_CANCEL_SCREEN_ROI
                 )
-                cancel = call(["^取消$"], "PVP 取消自动战斗", cancel_roi, after_sleep=0.8)
+                frames = [menu] if faded else [menu, formation]
                 self.assertEqual(
-                    [cancel] * (1 if faded else 2), task._click_ocr_pattern_center.call_args_list
+                    [call(["^取消$"], "PVP 取消自动战斗", cancel_roi, after_sleep=.8, frame=f)
+                     for f in frames], task._click_ocr_pattern_center.call_args_list,
                 )
                 self.assertEqual(
                     [call(formation)] * int(faded), task._formation_return_arrow.call_args_list

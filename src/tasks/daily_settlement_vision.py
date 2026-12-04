@@ -16,19 +16,17 @@ import cv2
 import numpy as np
 
 from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.top_banner import top_banner_present
 
 REFERENCE_WIDTH = 1920
 REFERENCE_HEIGHT = 1080
 
 # 主页左列第二行第一格：旧版「经营管理」，现在就是「每日结算」。
 SETTLEMENT_ENTRY_REFERENCE_POINT = (165, 260)
-BACK_POINT = (0.043, 0.028)
-# 奖励弹窗写着「点击画面即可返回」，点画面下半部的空白处。
-REWARD_DISMISS_POINT = (0.5, 0.86)
-
+BACK_POINT = (0.09, 0.046)
 TITLE_ROI = (0.07, 0.005, 0.26, 0.065)
 TOP_BAR_ROI = (0.60, 0.005, 0.99, 0.065)
-ROW_LABEL_ROI = (0.09, 0.05, 0.38, 0.56)
+ROW_LABEL_ROI = (0.09, 0.09, 0.38, 0.90)
 
 ROW_HUNT = "狩猎场"
 ROW_GOBLIN = "哥布林遗迹"
@@ -37,15 +35,12 @@ ROW_STONE = "圣石洞穴"
 RICE_ROWS = (ROW_HUNT, ROW_GOBLIN, ROW_SLIME)
 DOUBLE_ROWS = (ROW_GOBLIN, ROW_SLIME)
 
-# 行内按钮的横向位置来自截图量测；MAX 在 0.835，MIN 在 0.554，≡ 在 0.342。
 MAX_X = 0.835
 MIN_X = 0.554
-SETTINGS_X = 0.342
+PLUS_TEN_X = 0.75
+PLUS_X = 0.876
 COUNT_X = (0.665, 0.728)
-# 次数行比行标题低约 0.042 帧高；次数文本与标题同一水平线。
 ACTION_OFFSET_Y = 0.042
-COUNT_OFFSET_Y = 0.002
-SUBLABEL_OFFSET_Y = 0.041
 
 STONE_ORDER = ("火", "水", "风", "光", "暗")
 STONE_CAVES = {
@@ -58,13 +53,10 @@ STONE_CAVES = {
 STONE_LEAST = "数量最少的属性"
 STONE_OFF = "不打圣石洞穴"
 
-MODAL_TITLE_ROI = (0.36, 0.22, 0.64, 0.29)
-MODAL_TABS_ROI = (0.40, 0.27, 0.68, 0.34)
-MODAL_LIST_ROI = (0.29, 0.35, 0.71, 0.74)
-MODAL_CANCEL_POINT = (0.428, 0.761)
-MODAL_CONFIRM_POINT = (0.547, 0.761)
-MODAL_CONFIRM_FILL_ROI = (0.535, 0.747, 0.560, 0.756)
-MODAL_RADIO_X = 0.302
+HUNT_ROWS = (*RICE_ROWS, ROW_STONE)
+KEEP_DIFFICULTY = "保持游戏当前"
+HIGHEST = "最高已解锁"
+KEEP_STAGE = "保持当前选择"
 STONE_DIFFICULTIES = ("极难", "困难", "中游")
 LOCK_PHRASE = "消灭该难度的首领后即可进行"
 LOCK_KEYWORD = "消灭该难度"
@@ -82,7 +74,7 @@ TITLE_KEYWORD = "每日结算"
 
 _AMOUNT_RE = re.compile(r"^([0-9][0-9,]*)$")
 _PAIR_RE = re.compile(r"^([0-9][0-9,]*)/([0-9][0-9,]*)$")
-_COUNT_RE = re.compile(r"^([0-9]+)次$")
+_COUNT_RE = re.compile(r"^([0-9]+|o)(?:次|회|回)$")
 # 「10次」在缩放帧里常被读成「105」：次字右半像 5，粘在数字后面。
 _COUNT_MERGED_RE = re.compile(r"^([0-9]+)5$")
 _DIGITS_RE = re.compile(r"^([0-9]+)$")
@@ -108,15 +100,11 @@ def parse_balance_pair(text) -> tuple[int, int] | None:
 
 
 def parse_count(text) -> int | None:
-    """Read the ``N次`` count that sits on each rice/torch row.
-
-    次数由 MIN / ±10 / MAX 设置，都是 10 的倍数；所以「105」这种以 5 收尾的
-    读法按「10次」处理，而真正的 105 次不会出现。
-    """
+    """Read a row count; the submission also checks it against the footer cost."""
     normalized = normalize_ocr_text(text)
     match = _COUNT_RE.fullmatch(normalized)
     if match:
-        return int(match.group(1))
+        return int(match.group(1).replace("o", "0"))
     match = _COUNT_MERGED_RE.fullmatch(normalized)
     if match and int(match.group(1)) % 10 == 0:
         return int(match.group(1))
@@ -136,7 +124,8 @@ def row_name_matches(text, name: str) -> bool:
     index = normalized.find(name)
     return (
         0 <= index <= 2
-        and "·" not in normalized
+        and not any(level in normalized for level in STONE_DIFFICULTIES)
+        and "设置" not in normalized
         and len(normalized) <= len(name) + 4
     )
 
@@ -199,27 +188,33 @@ def parse_stone_stock(boxes, width: int, height: int):
     return counts if len(counts) == len(STONE_ORDER) else None
 
 
-def double_badge_present(frame, row_y: float, *, min_ratio: float = 0.010) -> bool:
-    """Detect the warm orange UP ribbon at a row's left edge.
+def region(frame, left, top, right, bottom):
+    h, w = frame.shape[:2]
+    return frame[round(top * h) : round(bottom * h), round(left * w) : round(right * w), :3]
 
-    角标是一小块橙金色丝带，位于行标题左侧；行图标和文字都是灰白色，
-    所以整条左侧区域里出现足够多的暖色像素就视为双倍。
-    """
-    if frame is None or getattr(frame, "size", 0) == 0:
-        return False
-    height, width = frame.shape[:2]
-    top = int(max(0.0, row_y - 0.075) * height)
-    bottom = int(min(1.0, row_y + 0.030) * height)
-    right = int(0.17 * width)
-    roi = frame[top:bottom, 0:right]
-    if roi.size == 0:
-        return False
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    hue = hsv[:, :, 0].astype(int)
-    saturation = hsv[:, :, 1].astype(int)
-    value = hsv[:, :, 2].astype(int)
-    warm = (hue >= 5) & (hue <= 40) & (saturation >= 70) & (value >= 50)
-    return float(np.count_nonzero(warm)) / warm.size >= min_ratio
+
+def double_badge_present(frame, row_y):
+    if row_y - 0.04 < 0.09:
+        return None
+    hsv = cv2.cvtColor(region(frame, 0.122, row_y - 0.035, 0.142, row_y - 0.008), cv2.COLOR_BGR2HSV)
+    return bool(cv2.inRange(hsv, (5, 70, 50), (40, 255, 255)).mean() >= 0.20 * 255)
+
+
+def menu_icon_point(frame, title_y):
+    roi = region(frame, 0.345, title_y + 0.015, 0.375, title_y + 0.065)
+    if not roi.size:
+        return None
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    bright = gray > np.median(gray) + 45
+    ys = np.flatnonzero(bright.mean(axis=1) >= 0.30)
+    runs = np.split(ys, np.where(np.diff(ys) > 1)[0] + 1)
+    if len(runs) != 3:
+        return None
+    gaps = np.diff([run.mean() for run in runs]) / frame.shape[0]
+    if not np.all((0.004 <= gaps) & (gaps <= 0.011)):
+        return None
+    _, xs = np.where(bright[ys])
+    return (0.345 + xs.mean() / frame.shape[1], title_y + 0.015 + ys.mean() / frame.shape[0])
 
 
 class SettlementScreen:
@@ -232,17 +227,18 @@ class SettlementScreen:
         self.height = height
         self.boxes = list(boxes)
         self.labels = []
+        buttons = []
         for box in self.boxes:
             name = getattr(box, "name", "") or ""
             if not name.strip() or getattr(box, "width", 0) <= 0:
                 continue
-            self.labels.append(
-                (
-                    normalize_ocr_text(name),
-                    (box.x + box.width / 2) / width,
-                    (box.y + box.height / 2) / height,
-                )
-            )
+            text = normalize_ocr_text(name)
+            x = (box.x + box.width / 2) / width
+            y = (box.y + box.height / 2) / height
+            self.labels.append((text, x, y))
+            if text in ("一键进行", "键进行") and 0.70 < x < 0.96 and 0.90 < y < 0.99:
+                buttons.append(box)
+        self.button_box = buttons[0] if len(buttons) == 1 else None
 
     @property
     def text(self) -> str:
@@ -250,11 +246,7 @@ class SettlementScreen:
 
     def labels_in(self, bounds):
         left, top, right, bottom = bounds
-        return [
-            (text, x, y)
-            for text, x, y in self.labels
-            if left < x < right and top < y < bottom
-        ]
+        return [(text, x, y) for text, x, y in self.labels if left < x < right and top < y < bottom]
 
     def find(self, pattern, bounds):
         """Return the unique match inside bounds; ambiguous reads stay unconfirmed."""
@@ -271,22 +263,84 @@ class SettlementScreen:
 
     @property
     def settlement_page(self) -> bool:
-        """The one-click button only exists on this page; the home column does not."""
-        # OCR 有时把「一键进行」读成「键进行」，两种都认。
-        clicked = self.contains("一键进行") or self.contains("键进行")
-        return clicked or (self.contains(TITLE_KEYWORD) and self.contains(ROW_HUNT))
+        return (
+            self.contains(TITLE_KEYWORD, TITLE_ROI)
+            and self.button is not None
+            and not self.contains("正在进行每日结算")
+            and not self.contains("reward")
+            and not self.contains("取消")
+            and not self.modal_page
+        )
 
-    def row(self, name: str):
-        for text, x, y in self.labels_in(ROW_LABEL_ROI):
-            if row_name_matches(text, name):
-                return (x, y)
+    @property
+    def button(self):
+        box = self.button_box
+        if box is not None:
+            return (box.x + box.width / 2) / self.width, (box.y + box.height / 2) / self.height
         return None
 
-    def row_action_point(self, name: str, x: float):
+    @property
+    def button_enabled(self):
+        if not self.button:
+            return None
+        x, y = self.button
+        fill = region(self.frame, x - 0.015, y + 0.011, x + 0.015, y + 0.017)
+        level = float(np.median(fill))
+        return True if level >= 150 else False if 55 <= level <= 110 else None
+
+    @property
+    def paid(self):
+        return any(word in self.text for word in ("购买", "钻石", "付费", "花费"))
+
+    def row(self, name):
+        hits = [
+            (x, y) for text, x, y in self.labels_in(ROW_LABEL_ROI) if row_name_matches(text, name)
+        ]
+        return hits[0] if len(hits) == 1 else None
+
+    def row_state(self, name):
         row = self.row(name)
         if row is None:
+            return "missing"
+        y = row[1]
+        if any(
+            "可解锁" in text or "可解鎖" in text
+            for text, _, _ in self.labels_in((0.13, y, 0.94, y + 0.08))
+        ):
+            return "locked"
+        if self.contains("完成", (0.89, y - 0.015, 0.95, y + 0.065)):
+            return "done"
+        # A zero-cost active button is also grey. A finished row dims the title
+        # as well and has a light checkmark above the dark button text.
+        title = region(self.frame, 0.135, y - 0.018, 0.211, y + 0.019)
+        check = region(self.frame, 0.899, y - 0.016, 0.937, y + 0.014)
+        fill = region(self.frame, 0.90, y + 0.026, 0.937, y + 0.052)
+        if (
+            self.settlement_page
+            and 65 < np.percentile(title, 95) < 100
+            and np.percentile(check, 95) > 125
+            and np.median(fill) < 55
+        ):
+            return "done"
+        return "active"
+
+    def menu(self, name):
+        row = self.row(name)
+        if row and self.row_state(name) == "active":
+            return menu_icon_point(self.frame, row[1])
+        return None
+
+    def row_action_point(self, name, x):
+        if not self.settlement_page or self.row_state(name) != "active":
             return None
-        return (x, row[1] + ACTION_OFFSET_Y)
+        y = self.row(name)[1]
+        if x == PLUS_X:
+            # The single-increment button sits above the MAX segment.
+            if self.find("max", (0.80, y + 0.015, 0.87, y + 0.068))[1]:
+                return x, y
+            return None
+        label = {MAX_X: "max", MIN_X: "min", PLUS_TEN_X: r"\+10"}[x]
+        return self.find(label, (x - 0.03, y + 0.012, x + 0.03, y + 0.07))[1]
 
     def row_count(self, name: str):
         row = self.row(name)
@@ -313,37 +367,109 @@ class SettlementScreen:
         return " ".join(text for text, _, _ in self.labels_in(bounds))
 
     def balances(self):
-        """Return ``(rice, torch)`` current amounts, or None when unreadable."""
-        pairs = []
-        for text, x, y in self.labels_in(TOP_BAR_ROI):
-            pair = parse_balance_pair(text)
-            if pair is not None:
-                pairs.append((x, y, pair[0], pair[1]))
-        rice = next((pair for pair in pairs if pair[3] == 180), None)
-        torch = next((pair for pair in pairs if pair[3] == 60), None)
-        if rice is None or torch is None:
-            pairs.sort(key=lambda pair: pair[0])
-            if len(pairs) >= 2:
-                rice = rice or pairs[0]
-                torch = torch or pairs[-1]
-        if rice is None or torch is None:
+        if top_banner_present(self.frame) or self.modal_page:
             return None
-        return (rice[2], torch[2])
+        values = []
+        for left, right, cap in ((0.717, 0.795, 180), (0.797, 0.867, 60)):
+            pairs = [
+                parse_balance_pair(text)
+                for text, _, _ in self.labels_in((left, 0.022, right, 0.065))
+                if "/" in text
+            ]
+            if len(pairs) != 1 or pairs[0] is None or pairs[0][1] != cap:
+                return None
+            values.append(pairs[0][0])
+        return tuple(values)
+
+    def torch_balance(self):
+        match, _ = self.find(r"(\d+)/60", (0.797, 0.022, 0.867, 0.065))
+        return int(match[1]) if match else None
 
     @property
-    def modal_page(self) -> bool:
-        return self.contains("取消") and (
-            self.contains("难度") or self.contains("圣石洞穴设置")
+    def modal_name(self):
+        for name in HUNT_ROWS:
+            if self.find(name + "设置", (0.38, 0.18, 0.62, 0.48))[1]:
+                return name
+        return None
+
+    @property
+    def modal_page(self):
+        return self.modal_name is not None
+
+    def modal_tab(self, difficulty):
+        _, title = self.find(str(self.modal_name) + "设置", (0.38, 0.18, 0.62, 0.48))
+        if not title:
+            return None, None
+        return self.find(difficulty, (0.40, title[1] + 0.02, 0.69, title[1] + 0.10))
+
+    def selected_tab(self):
+        selected = []
+        for level in STONE_DIFFICULTIES:
+            _, point = self.modal_tab(level)
+            if point:
+                x, y = point
+                fill = region(self.frame, x - 0.034, y - 0.014, x - 0.016, y + 0.014)
+                b, _, r = np.median(fill, axis=(0, 1))
+                if b - r > 22:
+                    selected.append(level)
+        return selected[0] if len(selected) == 1 else None
+
+    def modal_buttons(self):
+        if not self.modal_page:
+            return None
+        _, cancel = self.find("取消", (0.36, 0.53, 0.49, 0.80))
+        _, confirm = self.find("确认", (0.51, 0.53, 0.65, 0.80))
+        return (
+            (cancel, confirm)
+            if cancel and confirm and abs(cancel[1] - confirm[1]) < 0.015
+            else None
         )
 
-    def modal_tab(self, difficulty: str):
-        return self.find(re.escape(difficulty), MODAL_TABS_ROI)
+    def confirm_enabled(self):
+        pair = self.modal_buttons()
+        if not pair:
+            return False
+        x, y = pair[1]
+        return np.median(region(self.frame, x + 0.02, y - 0.008, x + 0.035, y + 0.008)) > 140
 
-    def cave_row(self, cave: str):
-        return self.find(re.escape(cave), MODAL_LIST_ROI)
+    def choices(self):
+        pattern = r"\d+[.、．].+" if self.modal_name == ROW_HUNT else "|".join(STONE_CAVES.values())
+        return [
+            (text, (x, y))
+            for text, x, y in self.labels_in((0.32, 0.35, 0.425, 0.71))
+            if re.fullmatch(pattern, text)
+        ]
 
-    def lock_at(self, y: float, tolerance: float = 0.030) -> bool:
-        for text, _, label_y in self.labels_in(MODAL_LIST_ROI):
-            if abs(label_y - y) <= tolerance and LOCK_KEYWORD in text:
-                return True
-        return False
+    def radio_selected(self, y):
+        return np.median(region(self.frame, 0.319, y - 0.003, 0.323, y + 0.003)) >= 155
+
+    def lock_at(self, y):
+        return any(
+            "首领" in text or "消灭该难度" in text
+            for text, _, _ in self.labels_in((0.45, y - 0.027, 0.70, y + 0.027))
+        )
+
+    def modal_resource(self):
+        """Read the unobscured foreground free/reserve pair, including merged OCR boxes."""
+        row = self.modal_name
+        if not row:
+            return None
+        value = "".join(
+            text
+            for text, _, _ in sorted(
+                self.labels_in((0.835, 0.025, 0.94, 0.065)), key=lambda item: item[1]
+            )
+        )
+        cap = 60 if row == ROW_STONE else 180
+        m = re.fullmatch(rf"(\d+)/{cap}[|丨]?[+]([\d,]+(?:\.\d+)?[km]?)", value)
+        if not m:
+            return None
+        reserve = m[2].replace(",", "")
+        factor = {"k": 1000, "m": 1000000}.get(reserve[-1], 1)
+        return int(m[1]), round(float(reserve.rstrip("km")) * factor)
+
+    @property
+    def reward_dismiss(self):
+        if self.contains("reward", (0.3, 0.15, 0.7, 0.45)):
+            return self.find("点击画面即可返回[。.!！]?", (0.30, 0.80, 0.70, 0.98))[1]
+        return None

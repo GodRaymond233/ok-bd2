@@ -534,6 +534,30 @@ class GameplayTrialTest(TestCase):
             task._configured_action(frame, [*labels, ("战斗1次奖励", .4, .32, None)]),
         )
 
+    def test_tower_direct_route_requires_the_destination_title(self):
+        home = (None, [])
+        tower = (None, [("救赎之塔", .17, .046, None)])
+        challenge = (None, [("挑战玩法", .17, .046, None), ("恶魔城救赎之塔", .2, .345, None)])
+        for balance, arrives in ((0, False), (10, False), (10, True)):
+            task = TowerSweepTask.__new__(TowerSweepTask)
+            task.name = task.title
+            task.config = {"救赎之塔挑战玩法直达": True}
+            task.info_set = Mock()
+            task.sleep = Mock()
+            task.operate_click = Mock()
+            task._read = Mock(side_effect=[home, challenge, tower if arrives else home, home])
+            task._enter_tower = Mock(return_value=None)
+            task._highest_cleared = Mock(return_value=None)
+            row = SimpleNamespace(balance=balance, go_point=(.89, .36))
+            with patch.object(run_history, "read_stage", return_value={}), \
+                 patch("src.tasks.HomeRewardTasks.monotonic", side_effect=[0, 1, 2, 11]), \
+                 patch("src.tasks.TowerSweepTask.open_challenge_row", return_value=row), \
+                 patch("src.tasks.TowerSweepTask.return_from_challenge", return_value=True):
+                self.assertIs(task.run(), balance == 0)
+            self.assertEqual(bool(balance), task.operate_click.called)
+            self.assertEqual(bool(balance and not arrives), task._enter_tower.called)
+            self.assertEqual(arrives, task._highest_cleared.called)
+
     def test_tower_reserves_keys_and_persists_one_confirmed_sweep(self):
         frame = np.full((1080, 1920, 3), 220, dtype=np.uint8)
         quick = SimpleNamespace(x=1400, y=970, width=90, height=25)
