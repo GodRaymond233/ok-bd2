@@ -29,13 +29,10 @@ from src.tasks.map_trade.models import (
 )
 from src.tasks.map_trade.navigator_constants import (
     CHAPTER_HOME_TEMPLATES,
-    CHARACTER_BADGE_FIRST_X,
     CHARACTER_BADGE_MIN_MARGIN,
     CHARACTER_BADGE_MIN_SCORE,
-    CHARACTER_BADGE_SPACING,
     CHARACTER_BADGE_SPECS,
     CHARACTER_BADGE_WINDOW,
-    CHARACTER_BADGE_Y,
     EVENT_CARD_SCAN_SECONDS,
     FIRST_CARD_CONFIRM_REGION,
     FIRST_CARD_INSERT_REGION,
@@ -1050,7 +1047,7 @@ class StoryCardNavigationMixin:
         if getattr(self, "_badge_category", "story") == "character":
             return self._find_character_badge(frame, target_number)
         if getattr(self, "_badge_category", "story") == "event":
-            check = event_card_art.find_card(frame, target_number)
+            check = event_card_art.find_card(frame, target_number, self._row(frame))
             self._status(
                 "活动卡带封面", check.reason or f"{target_number}: margin={check.margin:.3f}",
             )
@@ -1965,7 +1962,8 @@ class StoryCardNavigationMixin:
                 return NavigationResult(
                     False,
                     ScreenState.CARD_MENU,
-                    "当前快速切换页未确认剧情游戏卡类别",
+                    ("未出现活动游戏卡页签" if category == "event"
+                     and getattr(self, "_event_tab_absent", False) else "未确认目标类别"),
                 )
         else:
             returned = self.return_home()
@@ -2258,6 +2256,12 @@ class StoryCardNavigationMixin:
                 located,
             )
 
+        layout = self._observe_layout(located.frame)
+        if layout and layout.reward_switch is False:
+            return CollectionCardSelectionResult(
+                CollectionCardSelectionOutcome.FAILED,
+                NavigationResult(False, ScreenState.CARD_MENU, "请开启查看战场奖励后重试"),
+            )
         observed = self._collection_observation(located)
         confirmed = self._confirm_collection_completion(observed) if observed is not None else None
         if confirmed is None:
@@ -2324,6 +2328,12 @@ class StoryCardNavigationMixin:
             return CollectionCardSelectionResult(
                 CollectionCardSelectionOutcome.FAILED,
                 located,
+            )
+        layout = self._observe_layout(located.frame)
+        if layout and layout.reward_switch is False:
+            return CollectionCardSelectionResult(
+                CollectionCardSelectionOutcome.FAILED,
+                NavigationResult(False, ScreenState.CARD_MENU, "请开启查看战场奖励后重试"),
             )
         observed = self._collection_observation(located)
         confirmed = self._confirm_collection_completion(observed) if observed is not None else None
@@ -2430,51 +2440,25 @@ class StoryCardNavigationMixin:
         return NavigationResult(True, ScreenState.CARD_MENU, "剧情游戏卡类别已确认")
 
 
-    def _find_character_badge(
-        self,
-        frame: np.ndarray,
-        target_number: int,
-    ) -> tuple[StoryBadgeDetection | None, str]:
-        """The 角色游戏卡 tab: card n's number circle in its own fixed slot."""
-
-        x = (
-            CHARACTER_BADGE_FIRST_X + CHARACTER_BADGE_SPACING * (target_number - 1)
-        ) / FHD_1080.width
-        y = CHARACTER_BADGE_Y / FHD_1080.height
+    def _find_character_badge(self, frame, target_number):
+        row = self._row(frame)
         half_x = CHARACTER_BADGE_WINDOW / FHD_1080.width
-        half_y = CHARACTER_BADGE_WINDOW / FHD_1080.height
-        window = (
-            max(0.0, x - half_x),
-            max(0.0, y - half_y),
-            min(1.0, x + half_x),
-            min(1.0, y + half_y),
-        )
-        ranked = sorted(
-            (
-                StoryBadgeCandidate(
-                    number, self.vision.match(frame, replace(spec, relative_roi=window))
-                )
-                for number, spec in CHARACTER_BADGE_SPECS
-            ),
-            key=lambda candidate: candidate.result.score,
-            reverse=True,
-        )
-        best, runner_up = ranked[0], ranked[1]
-        gap = best.result.score - runner_up.result.score
-        self._status(
-            "角色角标",
-            (
-                f"{target_number}: 最像{best.number} m={best.result.score:.3f}, "
-                f"p={best.result.pixel_score:.3f}, z={best.result.zncc_score:.3f}; "
-                f"次像{runner_up.number} m={runner_up.result.score:.3f}"
-            ),
-        )
-        if best.number != target_number:
-            return None, f"角色卡{target_number}位置上最像的是{best.number}"
-        if best.result.score < CHARACTER_BADGE_MIN_SCORE or gap < CHARACTER_BADGE_MIN_MARGIN:
-            return None, (
-                f"角色卡{target_number}角标不够确定：m={best.result.score:.3f}"
-                f"（需>={CHARACTER_BADGE_MIN_SCORE:.2f}），领先{gap:.3f}"
-                f"（需>={CHARACTER_BADGE_MIN_MARGIN:.2f}）"
+        found = []
+        for slot in range(11):
+            x = (93 + 180 * slot) / FHD_1080.width
+            window = (max(0, x - half_x), row.offset(63 - CHARACTER_BADGE_WINDOW),
+                      min(1, x + half_x), row.offset(63 + CHARACTER_BADGE_WINDOW))
+            ranked = sorted(
+                (StoryBadgeCandidate(n, self.vision.match(
+                    frame, replace(spec, relative_roi=window),
+                ))
+                 for n, spec in CHARACTER_BADGE_SPECS),
+                key=lambda candidate: candidate.result.score, reverse=True,
             )
-        return StoryBadgeDetection(best, runner_up), ""
+            best, second = ranked[:2]
+            if (best.number == target_number and best.result.score >= CHARACTER_BADGE_MIN_SCORE
+                    and best.result.score - second.result.score >= CHARACTER_BADGE_MIN_MARGIN):
+                found.append(StoryBadgeDetection(best, second))
+        if len(found) == 1:
+            return found[0], ""
+        return None, f"角色卡{target_number}角标在 {len(found)} 个槽位达到门槛"

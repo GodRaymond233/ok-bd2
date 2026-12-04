@@ -400,6 +400,9 @@ class EventCardAbsenceTest(unittest.TestCase):
         )
         vision = SimpleNamespace(capture=lambda: frames.pop(0) if len(frames) > 1 else frames[0])
         navigator = Navigator(task, vision)
+        from src.utils.cartridge_quick_switch import CartridgeRow
+
+        navigator._panel_row = ((1080, 1920), CartridgeRow(873 / 1080))
         navigator.classify = Mock(return_value=ScreenState.CARD_MENU)
         navigator._wait_for_quick_switch_page = Mock(side_effect=[True, page_after])
         navigator._wait_for_cartridge_category = Mock(side_effect=[True, tab_after])
@@ -516,6 +519,7 @@ class CollectionSelectionTest(unittest.TestCase):
                     SimpleNamespace(capture=lambda: fresh),
                 )
                 navigator._locate_story_card = lambda _: located
+                navigator._observe_layout = Mock(return_value=None)
                 navigator._find_story_badge = lambda *_: (updated, "")
                 navigator._cartridge_category_confirmed = lambda *_: scenario != "category"
                 navigator.card_status = SimpleNamespace(detect=status)

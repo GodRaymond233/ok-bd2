@@ -386,7 +386,8 @@ class PVPTaskTest(unittest.TestCase):
                 task._clear_pvp_hub_notice_if_present = Mock()
                 task.operate_click = Mock()
                 self.assertIs(task._enter_pvp_from_home(), ok)
-                self.assertEqual(clicks, task.quick_switch_panel.return_value.fixed_slot.call_args_list)
+                selected_slots = task.quick_switch_panel.return_value.fixed_slot.call_args_list
+                self.assertEqual(clicks, selected_slots)
                 self.assertEqual(int(highlighted), task._wait_for_pvp_hub_after_cart.call_count)
                 self.assertEqual(int(ok), task._clear_pvp_hub_notice_if_present.call_count)
 

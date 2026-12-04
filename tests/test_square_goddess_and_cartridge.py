@@ -229,7 +229,8 @@ class SquareGoddessTest(StageHistoryTestCase):
                     return_value=CartridgeSpecialPageResult.HANDLED
                 )
                 self.assertIs(task._enter_square_from_home(), expected)
-                self.assertEqual(slots, task.quick_switch_panel.return_value.fixed_slot.call_args_list)
+                selected_slots = task.quick_switch_panel.return_value.fixed_slot.call_args_list
+                self.assertEqual(slots, selected_slots)
                 self.assertEqual(
                     [call(allow_pvp_pages=False)] * rewards,
                     task._handle_recent_cartridge_special_pages.call_args_list,

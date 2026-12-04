@@ -51,6 +51,7 @@ from src.tasks.map_trade.navigator_constants import (
 )
 from src.tasks.map_trade.navigator_sandbox import TELEPORT_PAGE_ARROW_REFERENCE
 from src.tasks.map_trade.vision import Vision
+from src.utils.cartridge_quick_switch import CartridgeRow
 from tests.helpers import FakeClock
 from tests.helpers.recognition_fixtures import load_bgr
 
@@ -181,7 +182,7 @@ class NavigationImageTest(unittest.TestCase):
             frame = cv2.resize(source, None, fx=scale, fy=scale)
             for index, card in enumerate(EVENT_CARDS):
                 with self.subTest(scale=scale, card=card.card_id):
-                    found = find_card(frame, card.number)
+                    found = find_card(frame, card.number, CartridgeRow(873 / 1080))
                     self.assertIsNotNone(found.result, found.reason)
                     self.assertAlmostEqual(
                         (117 + 180 * index) * scale, found.result.center[0], delta=5
@@ -190,7 +191,8 @@ class NavigationImageTest(unittest.TestCase):
                     absent[
                         :, round((90 + 180 * index) * scale) : round((250 + 180 * index) * scale)
                     ] = 0
-                    self.assertIsNone(find_card(absent, card.number).result)
+                    missing = find_card(absent, card.number, CartridgeRow(873 / 1080))
+                    self.assertIsNone(missing.result)
 
     def test_real_map_page_fixtures_are_mutually_exclusive_across_resolutions(self):
         fixtures = ROOT / "tests/fixtures/map_trade/map_pages"

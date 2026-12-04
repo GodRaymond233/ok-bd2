@@ -1091,6 +1091,7 @@ class TradeNavigationTest(unittest.TestCase):
             threshold_for=lambda spec: spec.threshold,
             template_brightness_ratio=lambda *_args: 0.0,
             ocr_text=ocr,
+            ocr_boxes=lambda *_args, **_kwargs: [],
             simplify=lambda value: value,
         )
         navigator = Navigator(task, vision)

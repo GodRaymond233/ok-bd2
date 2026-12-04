@@ -9,16 +9,14 @@ import numpy as np
 
 from src.tasks.map_trade.models import EVENT_CARD_NAMES, MatchResult
 from src.utils.calibration import FHD_1080
+from src.utils.cartridge_quick_switch import DEFAULT_ROW
 from src.utils.image_utils import read_template_image, template_match_response
 
 MIN_SCORE = 0.70
 MIN_MARGIN = 0.15
 SCALES = (0.97, 1.0, 1.03)
-BAND_TOP = 895
-BAND_BOTTOM = 1050
 COMPETITOR_MARGIN_PIXELS = 54
 BADGE_CENTER_OFFSET_X = 10
-BADGE_CENTER_Y = 936
 BADGE_SIDE = 29
 # 截图失效常表现为纯色帧；封面带几乎没有纹理时不是有效画面。
 MIN_BAND_STDDEV = 1.0
@@ -54,15 +52,16 @@ def _template(number: int, scale: float) -> np.ndarray | None:
     )
 
 
-def find_card(frame: np.ndarray, number: int) -> EventCardDetection:
+def find_card(frame: np.ndarray, number: int, row=DEFAULT_ROW) -> EventCardDetection:
     if frame is None or frame.ndim != 3 or frame.shape[2] < 3 or frame.shape[0] < 100:
         return EventCardDetection(None, reason="活动卡带画面无效")
     factor = frame.shape[0] / FHD_1080.height
-    crop = frame[round(BAND_TOP * factor):round(BAND_BOTTOM * factor), :, :3]
+    height = frame.shape[0]
+    crop = frame[round(row.offset(22) * height):round(row.offset(177) * height), :, :3]
     if float(crop.std()) < MIN_BAND_STDDEV:
         return EventCardDetection(None, reason="活动卡带画面无效")
     band = cv2.resize(
-        crop, (round(frame.shape[1] / factor), BAND_BOTTOM - BAND_TOP),
+        crop, (round(frame.shape[1] / factor), 155),
         interpolation=cv2.INTER_AREA if factor > 1 else cv2.INTER_CUBIC,
     )
 
@@ -105,7 +104,7 @@ def find_card(frame: np.ndarray, number: int) -> EventCardDetection:
             None, runner, margin, f"活动卡{number}封面有歧义：{score:.3f}/{runner_score:.3f}",
         )
     # 完成图标位于卡片左上定位点下方；封面裁切从卡片左侧30像素开始。
-    center = (round((x + BADGE_CENTER_OFFSET_X) * factor), round(BADGE_CENTER_Y * factor))
+    center = (round((x + BADGE_CENTER_OFFSET_X) * factor), round(row.offset(63) * height))
     side = max(1, round(BADGE_SIDE * factor))
     result = MatchResult(
         score, (center[0] - side // 2, center[1] - side // 2),

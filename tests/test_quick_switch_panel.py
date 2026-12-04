@@ -1,6 +1,6 @@
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
-import unittest
 
 import cv2
 
