@@ -693,6 +693,11 @@ AREA_MAP_BACK_TEMPLATE = TemplateSpec(
     min_pixel_score=0.85,
     minimum_safe_threshold=0.88,
 )
+QUICK_SWITCH_BACK_TEMPLATE = replace(
+    AREA_MAP_BACK_TEMPLATE,
+    candidate_center_roi=(150 / FHD_1080.width, 30 / FHD_1080.height,
+                          196 / FHD_1080.width, 70 / FHD_1080.height),
+)
 AREA_MAP_SCAN_LIMIT = 24
 AREA_MAP_CHANGE_TIMEOUT = 6.0
 AREA_MAP_CHANGE_INTERVAL = 0.25

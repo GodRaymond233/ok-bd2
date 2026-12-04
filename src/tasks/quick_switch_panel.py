@@ -62,6 +62,8 @@ class QuickSwitchPanel:
         return bool(layout and layout.confirms(label, threshold))
 
     def select(self, label, timeout=3.0):
+        from src.tasks.map_trade.vision import Vision
+
         self.absent = None
         missing_since = None
         clicks = 0
@@ -71,6 +73,13 @@ class QuickSwitchPanel:
         def locate():
             nonlocal clicks, next_click, missing_since
             frame = self.vision.capture()
+            geometry = Vision.evaluate_frame_geometry(frame)
+            if not geometry.accepted and (label != "剧情游戏卡" or geometry.frame_width < 1280
+                                          or geometry.frame_height < 720
+                                          or abs(geometry.aspect_ratio / (16 / 9) - 1) > 0.03
+                                          or geometry.content_rect != (
+                                              0, 0, geometry.frame_width, geometry.frame_height)):
+                return False
             layout = self.observe(frame, label)
             if self.confirms(layout, label):
                 return True

@@ -444,15 +444,9 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
                     "界面分类卡带标题",
                     relative_roi=CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI,
                 )
-                + " "
-                + self.vision.ocr_text(
-                    frame,
-                    "界面分类卡带页",
-                    relative_roi=CLASSIFY_CARD_MENU_CATEGORY_RELATIVE_ROI,
-                )
             )
         )
-        if "游戏卡珍藏" in card_text or "剧情游戏卡" in card_text:
+        if "游戏卡珍藏" in card_text or self._observe_layout(frame):
             return ScreenState.CARD_MENU
         cooking_text = normalize_text(
             self.vision.simplify(
@@ -589,8 +583,6 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
                 name,
                 relative_roi=relative_roi,
             )
-        if tuple(keywords) == QUICK_SWITCH_PAGE_KEYWORDS:
-            text, _added = self._complete_quick_switch_labels(frame, text)
         normalized = normalize_text(self.vision.simplify(text))
         matched = sum(value in normalized for value in required)
         self._status(f"{name} OCR命中", f"{matched}/{len(required)}")
