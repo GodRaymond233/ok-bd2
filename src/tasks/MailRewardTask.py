@@ -5,7 +5,6 @@ from time import monotonic
 import numpy as np
 
 from src.icons import TaskIcon
-from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.mission_rewards import reward_popup
 from src.tasks.task_vision_mixin import TaskVisionMixin
@@ -169,10 +168,49 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
 
         return before if self.click_relocating_unsent(click) else None
 
+    @staticmethod
+    def _mail_claim_buttons(labels):
+        return [(x, y, box) for text, x, y, box in labels
+                if text in ("全部领取", "全部获得") and .65 < x < .97 and .79 < y < .99]
+
+    @staticmethod
+    def _mail_tab_is_selected(frame, labels, index, selection):
+        tabs = _mail_tabs(frame, labels)
+        band, direction = selection
+        if tabs is None:
+            return False
+        contrast = tabs[1][index, band] - tabs[1][1 - index, band]
+        return contrast * direction >= 20
+
+    def _click_mail_claim(self, index, selection, first_point):
+        point = first_point
+
+        def locate_and_click():
+            nonlocal point
+            if point is None:
+                frame, labels = self._read_mailbox()
+                popup = reward_popup(frame, [box for _, _, _, box in labels])
+                if not self._on_mailbox(labels) or popup is not None:
+                    return False
+                if not self._mail_tab_is_selected(frame, labels, index, selection):
+                    return False
+                buttons = self._mail_claim_buttons(labels)
+                if len(buttons) != 1:
+                    return False
+                x, y, box = buttons[0]
+                brightness = _button_brightness(frame, box)
+                if brightness is None or brightness < 180:
+                    return False
+                point = (x, y)
+            target, point = point, None
+            self.operate_click(*target, after_sleep=.8)
+            return True
+
+        return self.click_relocating_unsent(locate_and_click)
+
     def _claim_mail_tab(self, index, selection):
         deadline = monotonic() + 12
         empty_frames = 0
-        retried_unsent = False
         clicked = dismissed = False
         while monotonic() < deadline:
             frame, labels = self._read_mailbox()
@@ -185,16 +223,9 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
                 self.operate_click(*popup, after_sleep=.7)
                 dismissed = True
             elif self._on_mailbox(labels):
-                tabs = _mail_tabs(frame, labels)
-                band, direction = selection
-                if tabs is None:
+                if not self._mail_tab_is_selected(frame, labels, index, selection):
                     return False
-                contrast = tabs[1][index, band] - tabs[1][1 - index, band]
-                if contrast * direction < 20:
-                    return False
-                buttons = [(center_x, center_y, box) for text, center_x, center_y, box in labels
-                           if text in ("全部领取", "全部获得") and .65 < center_x < .97
-                           and .79 < center_y < .99]
+                buttons = self._mail_claim_buttons(labels)
                 if len(buttons) == 1:
                     center_x, center_y, box = buttons[0]
                     brightness = _button_brightness(frame, box)
@@ -205,17 +236,9 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
                     else:
                         empty_frames = 0
                     if brightness is not None and brightness >= 180 and not clicked:
-                        try:
-                            self.operate_click(center_x, center_y, after_sleep=.8)
-                        except InputTargetChanged as exc:
-                            if not exc.input_not_dispatched:
-                                raise
-                            if retried_unsent:
-                                return False
-                            retried_unsent = True
-                            self.info_set("邮件领取", "点击未发送，重新确认邮箱与领取按钮")
-                        else:
-                            clicked = True
+                        clicked = self._click_mail_claim(index, selection, (center_x, center_y))
+                        if not clicked:
+                            return False
                 elif not buttons and dismissed:
                     return True
                 else:
