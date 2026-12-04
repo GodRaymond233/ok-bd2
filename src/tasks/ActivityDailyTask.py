@@ -429,6 +429,11 @@ class ActivityDailyTask(BaseBD2Task):
         expected = (before - amount, capacity)
         matching_frames = result_frames = clicks = 0
         deadline = monotonic() + 16
+        retry = UnsentInputRetry()
+
+        def relocate():
+            return self._read_activity().result[1] if monotonic() < deadline else None
+
         while monotonic() < deadline:
             view = self._read_activity()
             if view.stage_page and view.stage_page[0] == mode and self._ap(view) == expected:
@@ -441,8 +446,18 @@ class ActivityDailyTask(BaseBD2Task):
             _, dismiss = view.result
             result_frames = result_frames + 1 if dismiss else 0
             if dismiss and result_frames >= 2 and clicks < 3:
-                self.operate_click(*dismiss, name="关闭活动战斗结果", after_sleep=1.2)
                 result_frames = 0
+                try:
+                    retry.call(self.operate_click, *dismiss, name="关闭活动战斗结果",
+                               after_sleep=1.2, retry_target=relocate)
+                except InputTargetChanged as error:
+                    if not error.input_not_dispatched:
+                        raise
+                    if not retry.allow(error):
+                        return False
+                    self.info_set("输入恢复", "活动奖励关闭未发送，重新识别")
+                    self.sleep(.3)
+                    continue
                 clicks += 1
             self.sleep(0.4)
         return False

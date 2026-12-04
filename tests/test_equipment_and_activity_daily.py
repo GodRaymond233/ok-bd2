@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import numpy as np
 
@@ -937,6 +937,50 @@ class EquipmentFlowTest(unittest.TestCase):
 
 
 class ActivityFlowTest(unittest.TestCase):
+    def test_pending_reward_relocates_before_dismiss_and_reconciles_without_resubmitting(self):
+        evidence = dict(mode=NORMAL, stage=5, before=5, capacity=5, amount=5)
+        reward = activity_battle(NORMAL, 5, 0, reward=True)
+        spent = activity_battle(NORMAL, 6, 0)
+        for scenario in ("retry", "gone", "exhausted", "ambiguous"):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                task.sleep = Mock()
+                run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope=CYCLE,
+                                       evidence=evidence)
+                frames = [reward, reward, reward]
+                if scenario == "retry":
+                    frames.extend([reward] * 4 + [spent, spent])
+                elif scenario == "gone":
+                    frames.extend([spent] * 3)
+                else:
+                    frames.extend([reward] * 20)
+                task._read_activity = Mock(side_effect=frames)
+                delivered = []
+
+                def click(*point, name, retry_target, **kwargs):
+                    self.assertEqual("关闭活动战斗结果", name)
+                    fresh = retry_target()
+                    if scenario == "gone":
+                        self.assertIsNone(fresh)
+                    else:
+                        self.assertEqual(point, fresh)
+                    if scenario == "retry" and task.operate_click.call_count == 2:
+                        delivered.append(point)
+                        return
+                    error = InputTargetChanged("interrupted")
+                    error.input_not_dispatched = scenario != "ambiguous"
+                    raise error
+
+                task.operate_click.side_effect = click
+                if scenario == "ambiguous":
+                    with self.assertRaises(InputTargetChanged):
+                        task._run_activity()
+                else:
+                    self.assertEqual(scenario != "exhausted", task._run_activity())
+                state = run_history.read_stage(task, QUICK_BATTLE_STEP)["state"]
+                self.assertEqual("done" if scenario in ("retry", "gone") else "pending", state)
+                self.assertEqual(int(scenario == "retry"), len(delivered))
+
     def test_pending_auto_advance_waits_for_full_batch_without_resubmitting(self):
         task = self.task()
         task.sleep = Mock()
@@ -1194,7 +1238,7 @@ class ActivityFlowTest(unittest.TestCase):
                     self.assertEqual(5, task._read_activity.call_count)
                     if mode == CHALLENGE:
                         task.operate_click.assert_called_once_with(
-                            .49, .916, name="关闭活动战斗结果", after_sleep=1.2)
+                            .49, .916, name="关闭活动战斗结果", after_sleep=1.2, retry_target=ANY)
                     else:
                         task.operate_click.assert_not_called()
                     record = run_history.read_stage(task, QUICK_BATTLE_STEP)
