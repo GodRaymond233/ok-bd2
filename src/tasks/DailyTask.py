@@ -1,15 +1,13 @@
-import re
 from time import monotonic
 
-import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.icons import TaskIcon as FluentIcon
 from src.tasks import run_history
-from src.tasks.BaseBD2Task import BaseBD2Task, _PendingOverlay
+from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.map_trade.models import TemplateSpec
 from src.tasks.quick_hunt import QuickHuntConfigMixin
-from src.tasks.task_vision_mixin import REFERENCE_HEIGHT, REFERENCE_WIDTH, TaskVisionMixin
+from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.utils.home_confirmation import HOME_DIMMED_P95_THRESHOLD_DEFAULT
 from src.utils.ocr_utils import normalize_ocr_text
 
@@ -72,16 +70,6 @@ GUILD_SUCCESS_KEYWORDS = ["签到成功", "奖励已发放至邮箱"]
 # OCR 均可读到），用于返回主页失败时判断是否仍滞留公会页。
 GUILD_PAGE_KEYWORDS = ["公告事项", "进入公会联合战", "公会商店"]
 
-# 经营管理弹窗实际文案（国服简体，BUG-20260829-011 实测转录）：
-# 餐馆营业额现状/渔笼收获情况/助手工作情况/取消/一键获得。
-BUSINESS_COLLECT_KEYWORDS = [
-    "餐馆营业额现状",
-    "渔笼收获情况",
-    "助手工作情况",
-    "取消",
-    "一键获得",
-]
-
 # 以下点击点均为 1920×1080 参考（_click_reference 按当前客户区归一）。
 GUILD_SIGN_IN_ENTRY_REFERENCE_POINT = (370, 155)
 GUILD_SIGN_IN_SUCCESS_ACKNOWLEDGE_REFERENCE_POINT = (450, 650)
@@ -94,14 +82,6 @@ MY_HOME_ENTRY_REFERENCE_POINT = (166, 158)
 MY_HOME_TITLE_RELATIVE_ROI = (0.11, 0.01, 0.25, 0.10)
 MY_HOME_TITLE_OCR_RETRIES = 3
 MY_HOME_TITLE_OCR_RETRY_INTERVAL = 0.4
-BUSINESS_COLLECT_ENTRY_REFERENCE_POINT = (165, 260)
-BUSINESS_COLLECT_CLAIM_REFERENCE_POINT = (1090, 814)
-BUSINESS_COLLECT_CLOSE_REFERENCE_POINT = (832, 814)
-BUSINESS_COLLECT_TIMEOUT = 20.0
-BUSINESS_COLLECT_CLAIM_RETRY_SECONDS = 4.0
-BUSINESS_COLLECT_MAX_CLOSE_CLICKS = 8
-BUSINESS_GUEST_RELATIVE_ROI = (0.08, 0.19, 0.23, 0.35)
-BUSINESS_VIEW_GUEST_RELATIVE_ROI = (0.43, 0.53, 0.57, 0.62)
 
 
 class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
@@ -146,18 +126,6 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         "小屋签到返回主页 亮度",
         "小屋签到返回主页 抽抽乐 OCR",
         "小屋签到返回主页结果",
-        "执行一键收菜",
-        "business_collect 关键字",
-        "一键收菜弹窗",
-        "一键收菜 OCR",
-        "一键收菜领取结果",
-        "一键收菜关闭次数",
-        "常客圣石结果",
-        "常客圣石奖励",
-        "一键收菜返回主页 小屋按钮",
-        "一键收菜返回主页 亮度",
-        "一键收菜返回主页 抽抽乐 OCR",
-        "一键收菜返回主页结果",
         "加载页面阈值",
         "主页压暗阈值",
         "日常 OCR 阈值",
@@ -165,7 +133,6 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         "loading 消失等待秒数",
         "公会签到成功等待秒数",
         "小屋页面等待秒数",
-        "一键收菜菜单等待秒数",
         "主页确认等待秒数",
         "完成",
         "失败",
@@ -185,13 +152,12 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         "小屋签到_loading_gone": "小屋 loading 消失",
         "my_home_early": "小屋页面早期检测",
         "my_home": "小屋页面检测分数",
-        "business_collect 关键字": "一键收菜关键字命中",
     }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "公会、小屋、酒馆"
-        self.description = "执行公会签到、小屋签到、酒馆一键收菜和常客圣石领取。"
+        self.description = "执行公会签到和小屋签到。"
         self.icon = FluentIcon.CAR
         self.group_name = "日常/周常"
         self.group_icon = FluentIcon.CALENDAR
@@ -203,7 +169,6 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 '启用': True,
                 '执行公会签到': True,
                 '执行小屋签到': True,
-                '执行一键收菜': True,
                 '小屋进入最大点击次数': 3,
                 '公会进入最大点击次数': 3,
                 '公会入口阈值': 0.78,
@@ -216,7 +181,6 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 'loading 消失等待秒数': 35.0,
                 '公会签到成功等待秒数': 8.0,
                 '小屋页面等待秒数': 12.0,
-                '一键收菜菜单等待秒数': 8.0,
                 '主页确认等待秒数': 10.0,
             }
         )
@@ -226,22 +190,20 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 '执行小屋签到': "从主页进入小屋，确认到达后返回主页。",
                 '小屋进入最大点击次数': "小屋入口点击后未确认到达时的补点上限（转场可能吞点击）。",
                 '公会进入最大点击次数': "公会入口点击后仍停在主页时的补点上限（转场可能吞点击）。",
-                '执行一键收菜': "一键领取经营奖励，随后进入餐厅领取常客圣石。",
             }
         )
 
     def run(self):
         self.info_set("日常周期", None)
         if not bool(self.config.get("启用", True)):
-            self.info_set("状态", "公会、小屋、酒馆已禁用。")
-            self.log_info("公会、小屋、酒馆已禁用。")
+            self.info_set("状态", "公会、小屋已禁用。")
+            self.log_info("公会、小屋已禁用。")
             return True
 
-        self.info_set("状态", "公会、小屋、酒馆启动。")
+        self.info_set("状态", "公会、小屋启动。")
         steps = [
             ("公会签到", "执行公会签到", self.run_guild_sign_in),
             ("小屋签到", "执行小屋签到", self.run_my_home_sign_in),
-            ("一键收菜", "执行一键收菜", self.run_business_collect),
         ]
 
         success = []
@@ -302,9 +264,9 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         self.info_set("完成", str(success))
         self.info_set("失败", str(failed))
         self.info_set("跳过", str(skipped))
-        self.info_set("状态", "公会、小屋、酒馆结束。")
+        self.info_set("状态", "公会、小屋结束。")
         self.log_completion(
-            f"公会、小屋、酒馆结束：完成={success}, 失败={failed}, 跳过={skipped}"
+            f"公会、小屋结束：完成={success}, 失败={failed}, 跳过={skipped}"
         )
         return not failed
 
@@ -585,324 +547,3 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
                 return True
             self.sleep(0.35)
         return False
-
-    def run_business_collect(self) -> bool:
-        self.info_set("常客圣石结果", "未执行")
-        self.info_set("常客圣石奖励", "-")
-        if not self.prepare_home("一键收菜入口前主页确认"):
-            return False
-
-        self._click_reference(*BUSINESS_COLLECT_ENTRY_REFERENCE_POINT, after_sleep=1.0)
-        found, text = self._wait_for_ocr_keywords(
-            BUSINESS_COLLECT_KEYWORDS,
-            timeout=float(self.config.get("一键收菜菜单等待秒数", 8.0)),
-            minimum_matches=2,
-            name="business_collect",
-        )
-        self.info_set("一键收菜 OCR", text or "-")
-        self._status_set("一键收菜弹窗", "是" if found else "否")
-        if not found:
-            self.log_info("一键收菜：未检测到经营管理弹窗关键字，跳过点击。")
-            self._status_set("一键收菜返回主页结果", "未执行")
-            return False
-
-        claimed = self._finish_business_collect()
-        stones_ok = claimed and self._collect_business_guest_stones()
-        home_ok = (
-            self.recover_daily_home() if claimed
-            else self.prepare_home("一键收菜返回主页")
-        )
-        self._status_set("一键收菜领取结果", "已领取或无待领取奖励" if claimed else "未确认")
-        self._status_set("一键收菜返回主页结果", "通过" if home_ok else "失败")
-        if not (claimed and stones_ok and home_ok):
-            self._save_flow_diagnostic("business_collect_failed")
-        return claimed and stones_ok and home_ok
-
-    def _collect_business_guest_stones(self) -> bool:
-        self.info_set("常客圣石结果", "未确认")
-        vision = self._quick_vision()
-        frame = self.capture_frame()
-        boxes = vision.ocr_boxes(frame, "餐馆入口")
-        row = self._find_ocr_box(boxes, "餐馆营业额")
-        if row is None:
-            self.log_info("常客圣石：未识别到餐馆营业额行。")
-            return False
-        # 收菜后弹窗会重新排版；只点击与餐馆标题同行的前往按钮。
-        actions = [
-            box for box in boxes
-            if normalize_ocr_text(box.name) in {"立刻前往", "立即前往"}
-            and box.x > row.x
-            and abs(box.y + box.height / 2 - row.y - row.height / 2)
-            <= (box.height + row.height) / 2
-        ]
-        if len(actions) != 1:
-            self.log_info("常客圣石：未能确定餐馆行的前往按钮。")
-            return False
-        self._click_business_bounds(frame, self._business_bounds(actions[0]), after_sleep=1.0)
-        deadline = monotonic() + float(self.config.get("loading 消失等待秒数", 35.0))
-        arrived = False
-        pending_reward, pending_rank = _PendingOverlay(), _PendingOverlay()
-        handled: set[str] = set()
-        clicks = 0
-        confirm_until = 0.0
-        view_before_click = False
-        view_frames = 0
-
-        def shows_guest_view(frame):
-            labels = vision.ocr_boxes(
-                frame, "查看常客复核", relative_roi=BUSINESS_VIEW_GUEST_RELATIVE_ROI,
-                target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1,
-            )
-            return any(normalize_ocr_text(box.name) == "查看常客" for box in labels)
-
-        while monotonic() < deadline:
-            frame = self.capture_frame()
-            boxes = vision.ocr_boxes(frame, "常客圣石")
-            _, action, target = self._observe_cartridge_overlays(
-                boxes, pending_reward, pending_rank, handled,
-                allow_pvp_pages=False, allow_season_reward=False,
-            )
-            if pending_reward.title is not None:
-                view_frames = 0
-                # 奖励页可能迟于餐厅出现；关闭确认前不能点击透出的常客按钮。
-                if (action and action not in handled and target is not None
-                        and monotonic() < deadline):
-                    self.info_set("常客圣石奖励页", action)
-                    self._click_business_bounds(
-                        frame, self._business_bounds(target), after_sleep=0.5,
-                    )
-                    handled.add(action)
-                self.sleep(0.25)
-                continue
-            if any(self._find_ocr_box(boxes, text) for text in BUSINESS_COLLECT_KEYWORDS[:3]):
-                view_frames = 0
-                self.sleep(.25)
-                continue
-            restaurant = self._find_ocr_box(boxes, "格鲁菲餐厅") is not None
-            if not restaurant:
-                titles = vision.ocr_boxes(
-                    frame, "餐厅标题复核", relative_roi=(0, 0, 0.25, 0.12),
-                    target_height=0, ocr_scale=2 if frame.shape[0] < 1080 else 1,
-                )
-                restaurant = self._find_ocr_box(titles, "格鲁菲餐厅") is not None
-            if not arrived:
-                if not restaurant:
-                    self.sleep(0.25)
-                    continue
-                arrived = True
-                self.info_set("常客圣石餐厅确认 关键字", "1/1")
-                deadline = monotonic() + 20.0
-            rewards = [
-                reward.group() for box in boxes
-                if (reward := re.search(r"[火水风光暗]圣石[×xX*]\d+", normalize_ocr_text(box.name)))
-            ]
-            if clicks and rewards:
-                self.info_set("常客圣石结果", "已领取")
-                self.info_set("常客圣石奖励", "、".join(rewards))
-                self.log_info(f"常客圣石：已领取，{'、'.join(rewards)}。")
-                return True
-            guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
-            scale = "全图720"
-            if restaurant and not guests:
-                # 小字号在整帧缩图中可能消失；保留同帧餐厅身份，局部复核独立按钮。
-                boxes = vision.ocr_boxes(
-                    frame, "常客按钮复核", relative_roi=BUSINESS_GUEST_RELATIVE_ROI,
-                    target_height=0, ocr_scale=2.0,
-                )
-                guests = [box for box in boxes if normalize_ocr_text(box.name) == "常客"]
-                scale = "局部2倍"
-            candidates = "/".join(str(box.name) for box in boxes if "常客" in str(box.name))[:120]
-            if clicks and not view_before_click:
-                view_frames = view_frames + 1 if shows_guest_view(frame) else 0
-                if view_frames >= 2 and confirm_until <= monotonic() < deadline:
-                    self.info_set("常客圣石结果", "无待领取圣石")
-                    self.log_info("常客圣石：已确认出现查看常客入口，观察期内无奖励。")
-                    return True
-            self.info_set(
-                "常客圣石识别",
-                f"餐厅={restaurant}; 按钮={len(guests)}; {scale}; 点击={clicks}; "
-                f"候选={candidates or '-'}",
-            )
-            if (not restaurant or len(guests) != 1
-                    or monotonic() < confirm_until or monotonic() >= deadline):
-                self.sleep(0.25)
-                continue
-            if clicks >= 2:
-                break
-            if not clicks:
-                view_before_click = shows_guest_view(frame)
-            self._click_business_bounds(frame, self._business_bounds(guests[0]), after_sleep=0.8)
-            clicks += 1
-            # 每次等待奖励 3 秒；首次额外留 1.5 秒缓冲，期间继续读取迟到的提示。
-            confirm_until = monotonic() + 3.0 + (1.5 if clicks == 1 else 0.0)
-        self.log_info(
-            "常客圣石：未确认领取完成。" if arrived else "常客圣石：未确认进入格鲁菲餐厅。",
-        )
-        self._save_flow_diagnostic("business_guest_stones_failed")
-        return False
-
-    def _finish_business_collect(self) -> bool:
-        end_at = monotonic() + BUSINESS_COLLECT_TIMEOUT
-        claim_clicks = close_clicks = fallback_closes = disabled_frames = 0
-        retry_at = 0.0
-        claimed = closing = False
-        while monotonic() < end_at:
-            frame = self.capture_frame()
-            boxes = list(self.ocr(
-                frame=frame,
-                threshold=float(self.config.get("日常 OCR 阈值", 0.2)),
-                target_height=720,
-                log=False,
-                name="一键收菜结算",
-            ))
-            text = " ".join(str(box.name) for box in boxes if getattr(box, "name", ""))
-            self.info_set("一键收菜 OCR", text or "-")
-            reward_button = self._business_reward_button(boxes)
-            menu_visible = self._keyword_match_count(text, BUSINESS_COLLECT_KEYWORDS[:3]) >= 2
-            if reward_button is not None:
-                claimed = claimed or claim_clicks > 0
-                closing = True
-                target = self._business_bounds(reward_button)
-            elif menu_visible:
-                cancel = self._find_ocr_box(boxes, "取消")
-                claim = self._business_claim_bounds(frame, boxes, cancel)
-                if claim_clicks and not claimed:
-                    disabled_frames = (
-                        disabled_frames + 1
-                        if self._business_claim_disabled(frame, claim, cancel) else 0
-                    )
-                    if disabled_frames >= 2:
-                        claimed = closing = True
-                if claimed:
-                    return True
-                if not closing:
-                    if monotonic() < retry_at:
-                        self.sleep(0.4)
-                        continue
-                    if claim_clicks < 2:
-                        self._click_business_bounds(frame, claim, after_sleep=0.5)
-                        claim_clicks += 1
-                        retry_at = monotonic() + BUSINESS_COLLECT_CLAIM_RETRY_SECONDS
-                        continue
-                    closing = True
-                    self.log_info("一键收菜：领取结果未确认，关闭经营弹窗后报告失败。")
-                    self._save_flow_diagnostic("business_collect_claim_failed")
-                if cancel is not None:
-                    target = self._business_bounds(cancel)
-                else:
-                    # 仅在经营弹窗已确认时使用本项目原关闭点，最多两次。
-                    if fallback_closes >= 2:
-                        self.sleep(0.4)
-                        continue
-                    height, width = frame.shape[:2]
-                    x, y = BUSINESS_COLLECT_CLOSE_REFERENCE_POINT
-                    target = (x * width / REFERENCE_WIDTH, y * height / REFERENCE_HEIGHT, 0, 0)
-                    fallback_closes += 1
-            else:
-                disabled_frames = 0
-                if self._frame_confirms_home(frame, "一键收菜返回主页"):
-                    return claimed
-                # 未知画面可能是奖励动画，不投递固定点以免误触其他页面。
-                self.sleep(0.4)
-                continue
-            if close_clicks >= BUSINESS_COLLECT_MAX_CLOSE_CLICKS:
-                break
-            self._click_business_bounds(frame, target, after_sleep=1.0)
-            close_clicks += 1
-            self.info_set("一键收菜关闭次数", close_clicks)
-        self.log_info("一键收菜：结算退出未在限定时间或点击次数内完成。")
-        self._save_flow_diagnostic("business_collect_close_failed")
-        return False
-
-    @staticmethod
-    def _business_bounds(box) -> tuple[float, float, float, float]:
-        return tuple(float(getattr(box, key)) for key in ("x", "y", "width", "height"))
-
-    def _business_claim_bounds(self, frame, boxes, cancel) -> tuple[float, float, float, float]:
-        claim = self._find_ocr_box(boxes, "键获得")
-        if claim is not None:
-            return self._business_bounds(claim)
-        height, width = frame.shape[:2]
-        x, y = BUSINESS_COLLECT_CLAIM_REFERENCE_POINT
-        x = x * width / REFERENCE_WIDTH
-        # 领取文字在灰态可能读空；由取消框及本项目两按钮参考间距定位。
-        if cancel is not None:
-            gap = (
-                BUSINESS_COLLECT_CLAIM_REFERENCE_POINT[0]
-                - BUSINESS_COLLECT_CLOSE_REFERENCE_POINT[0]
-            )
-            x = float(cancel.x) + cancel.width / 2 + gap * width / REFERENCE_WIDTH
-            return x - cancel.width / 2, float(cancel.y), float(cancel.width), float(cancel.height)
-        return x, y * height / REFERENCE_HEIGHT, 0, 0
-
-    def _click_business_bounds(self, frame, bounds, after_sleep: float) -> None:
-        x, y, width, height = bounds
-        frame_height, frame_width = frame.shape[:2]
-        center_x, center_y = x + width / 2, y + height / 2
-        if not (0 <= center_x < frame_width and 0 <= center_y < frame_height):
-            raise ValueError("经营弹窗按钮超出当前截图范围")
-        self.operate_click(
-            center_x / frame_width, center_y / frame_height, after_sleep=after_sleep,
-        )
-
-    def _business_claim_disabled(self, frame, claim, cancel) -> bool:
-        if cancel is None:
-            return False
-        samples = []
-        for x, y, width, height in (claim, self._business_bounds(cancel)):
-            frame_height, frame_width = frame.shape[:2]
-            if not (0 <= x < x + width <= frame_width and 0 <= y < y + height <= frame_height):
-                return False
-            crop = frame[int(y):int(y + height), int(x):int(x + width), :3]
-            if crop.size == 0:
-                return False
-            samples.append((
-                float(np.median(crop.mean(axis=2))),
-                float(np.median(crop.max(axis=2) - crop.min(axis=2))),
-            ))
-        claim_light, claim_colour = samples[0]
-        cancel_light, _ = samples[1]
-        # 同帧取消必须明亮；连续两帧确认低亮中性领取按钮，拒绝动画压暗。
-        return (
-            cancel_light >= HOME_DIMMED_P95_THRESHOLD_DEFAULT
-            and 20 <= claim_light <= cancel_light * 0.6
-            and claim_colour <= 15
-        )
-
-    def _business_reward_button(self, boxes):
-        for box in boxes:
-            text = normalize_ocr_text(getattr(box, "name", ""))
-            if "点击" in text and "返回" in text and ("画面" in text or "即可" in text):
-                return box
-        text = " ".join(str(box.name) for box in boxes if getattr(box, "name", ""))
-        if self._keyword_match_count(text, ["获得奖励", "奖励获得", "REWARD"]) >= 1:
-            return self._find_ocr_box(boxes, "确认") or self._find_ocr_box(boxes, "确定")
-        return None
-
-
-class BD2BusinessCollectTestTask(BaseBD2Task):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.name = "一键收菜与常客圣石测试"
-        self.description = "从主页一键收菜，进入餐厅领取常客圣石，结束后返回主页。"
-        self.icon = FluentIcon.SHOPPING_CART
-        self.group_name = "测试"
-        self.group_icon = FluentIcon.BOOK_SHELF
-        self.visible = True
-
-    def run(self):
-        daily = self.executor.get_task_by_class(DailyTask)
-        if daily is None:
-            self.log_warning("未找到日常任务，无法启动收菜测试。")
-            return False
-        self.info_set("状态", "正在一键收菜并领取常客圣石。")
-        daily.info_clear()
-        try:
-            success = daily.run_business_collect()
-            if not success:
-                daily.recover_daily_home()
-        finally:
-            for key, value in daily.info_snapshot().items():
-                self.info_set(key, value)
-        self.info_set("状态", "收菜与常客圣石测试完成。" if success else "收菜与常客圣石测试失败。")
-        return success
