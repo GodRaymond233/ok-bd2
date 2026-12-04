@@ -25,8 +25,6 @@ from src.utils.cartridge_quick_switch import (
     BATTLE_GAMEPLAY_CATEGORY_LABEL,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
     QUICK_SWITCH_SEARCH_REGIONS,
-    RECENT_CATEGORY_LABEL,
-    STORY_CATEGORY_LABEL,
 )
 from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
@@ -57,7 +55,6 @@ PVP_SUCCESS_LEAVE_REFERENCE_ROI = (1594, 987, 240, 66)  # 1920×1080 参考
 # effects status icon instead of leaving the hub.
 PVP_BACK_HOME_REFERENCE_POINT = (1797, 63)  # 1920×1080 参考
 PVP_HUB_NOTICE_SCREEN_ROI = (1381, 865, 62, 45)  # 2560×1440 参考
-PVP_CARTRIDGE_SLOT_POINT = (152 / REFERENCE_WIDTH, 970 / REFERENCE_HEIGHT)
 PVP_AUTO_BATTLE_SCREEN_ROI = (1470, 910, 170, 150)
 # Reference ROI for the multiplier value in the main auto-battle popup. The value
 # sits directly left of the settings gear (reference x ≈ 868 at 1280x720); the ROI
@@ -98,11 +95,6 @@ PVP_CLICK_VERIFY_ATTEMPTS = 3
 # in. Waiting for a fresh frame avoids clicking a stale/transient OCR result.
 PVP_RANK_CONFIRM_SETTLE_SECONDS = 1.5
 PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS = 2.0
-QUICK_SWITCH_PAGE_PATTERNS = (
-    RECENT_CATEGORY_LABEL,
-    STORY_CATEGORY_LABEL,
-    BATTLE_GAMEPLAY_CATEGORY_LABEL,
-)
 HOME_GACHA_OCR_ROI = HOME_GACHA_OCR_REFERENCE_ROI
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"

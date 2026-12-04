@@ -165,6 +165,9 @@ class NavigationImageTest(unittest.TestCase):
         navigator._find_quick_switch_button = Mock(side_effect=[first] * 2 + [moved] * 4)
         navigator.classify = Mock(return_value=ScreenState.SANDBOX)
         navigator._wait_for_quick_switch_page = Mock(side_effect=[False, True])
+        navigator._wait_for_current_sandbox = Mock(
+            return_value=NavigationResult(True, ScreenState.SANDBOX),
+        )
         navigator._ensure_cartridge_category = Mock(return_value=True)
         with patch("src.tasks.map_trade.navigator_story.monotonic", clock):
             result = navigator.open_cartridge_quick_switcher_from_sandbox(

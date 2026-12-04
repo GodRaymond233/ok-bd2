@@ -19,7 +19,7 @@ from src.tasks.map_trade.models import (
     TemplateSpec,
 )
 from src.utils.calibration import FHD_1080, reference_rect_to_relative_roi
-from src.utils.cartridge_quick_switch import QUICK_SWITCH_PAGE_LABELS, QUICK_SWITCH_SEARCH_REGIONS
+from src.utils.cartridge_quick_switch import QUICK_SWITCH_SEARCH_REGIONS
 
 QUICK_SWITCH_TEMPLATE = TemplateSpec(
     "快速切换按钮",
@@ -70,11 +70,6 @@ CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI = reference_rect_to_relative_roi(
     CLASSIFY_CARD_MENU_TITLE_REFERENCE_ROI,
     FHD_1080,
 )
-CLASSIFY_CARD_MENU_CATEGORY_REFERENCE_ROI = (0, 840, 700, 240)
-CLASSIFY_CARD_MENU_CATEGORY_RELATIVE_ROI = reference_rect_to_relative_roi(
-    CLASSIFY_CARD_MENU_CATEGORY_REFERENCE_ROI,
-    FHD_1080,
-)
 # 料理页：左侧标题与食谱/材料区域（配方模板搜索区同源）。
 CLASSIFY_COOKING_TITLE_REFERENCE_ROI = (100, 0, 400, 110)
 CLASSIFY_COOKING_TITLE_RELATIVE_ROI = reference_rect_to_relative_roi(
@@ -86,23 +81,7 @@ CLASSIFY_COOKING_MATERIALS_RELATIVE_ROI = reference_rect_to_relative_roi(
     CLASSIFY_COOKING_MATERIALS_REFERENCE_ROI,
     FHD_1080,
 )
-QUICK_SWITCH_PAGE_KEYWORDS = QUICK_SWITCH_PAGE_LABELS
-STORY_CATEGORY_POINT = (557 / FHD_1080.width, 877 / FHD_1080.height)
-STORY_CATEGORY_HIGHLIGHT_REGION = (
-    445 / FHD_1080.width,
-    840 / FHD_1080.height,
-    670 / FHD_1080.width,
-    915 / FHD_1080.height,
-)
-STORY_CATEGORY_HIGHLIGHT_MIN_RATIO = 0.05
-EVENT_CATEGORY_POINT = (1358 / FHD_1080.width, 877 / FHD_1080.height)
-EVENT_CATEGORY_HIGHLIGHT_REGION = (
-    1255 / FHD_1080.width, 840 / FHD_1080.height,
-    1460 / FHD_1080.width, 915 / FHD_1080.height,
-)
 EVENT_CARD_SCAN_SECONDS = 3.0
-QUICK_SWITCH_CARTRIDGE_REGION = (0.0, 908 / FHD_1080.height, 1.0, 1.0)
-QUICK_SWITCH_SCROLL_POINT = (43 / FHD_1080.width, 974 / FHD_1080.height)
 QUICK_SWITCH_SCROLL_RESET_AMOUNT = -1
 QUICK_SWITCH_SCROLL_RESET_COUNT = 24
 QUICK_SWITCH_SCROLL_UP_AMOUNT = 1
@@ -110,7 +89,6 @@ QUICK_SWITCH_SCROLL_UP_COUNT = 2
 QUICK_SWITCH_SCROLL_SCAN_STEPS = 16
 QUICK_SWITCH_SCROLL_INTERVAL = 0.08
 QUICK_SWITCH_SCROLL_SETTLE_SECONDS = 0.35
-PROBE_QUICK_SWITCH_SCROLL_POINT = QUICK_SWITCH_SCROLL_POINT
 PROBE_QUICK_SWITCH_SCROLL_AMOUNT = 1
 PROBE_QUICK_SWITCH_SCROLL_COUNT = 5
 PROBE_QUICK_SWITCH_SCROLL_STEPS = 30
@@ -132,7 +110,6 @@ STORY_BADGE_CANDIDATE_SCORE = 0.70
 STORY_BADGE_CANDIDATE_PIXEL_SCORE = 0.70
 STORY_BADGE_CANDIDATE_ZNCC_SCORE = 0.50
 STORY_BADGE_OCR_MIN_CONFIDENCE = 0.75
-STORY_BADGE_CENTER_REGION = (0.0, 919 / FHD_1080.height, 1.0, 953 / FHD_1080.height)
 STORY_BADGE_OCR_INNER_RADIUS_RATIO = 12.5 / 29
 STORY_BADGE_OCR_BINARY_THRESHOLD = 140
 STORY_BADGE_OCR_INNER_HEIGHT = 208
@@ -181,10 +158,8 @@ STORY_BADGE_SPECS = tuple(
             name=f"剧情游戏卡{number}角标",
             file_name=(f"quick_switch_cartridges/story_cartridge_badge_{number:02d}.png"),
             threshold=STORY_BADGE_TEMPLATE_SCORE,
-            relative_roi=QUICK_SWITCH_CARTRIDGE_REGION,
             min_pixel_score=STORY_BADGE_CANDIDATE_PIXEL_SCORE,
             min_zncc_score=STORY_BADGE_CANDIDATE_ZNCC_SCORE,
-            candidate_center_roi=STORY_BADGE_CENTER_REGION,
         ),
     )
     for number in range(1, 21)
@@ -757,20 +732,6 @@ FIRST_CARD_SKIP_TEMPLATE = TemplateSpec(
 )
 FIRST_CARD_CONFIRM_REGION = (939, 552, 279, 440)
 
-CHARACTER_CATEGORY_POINT = (725 / FHD_1080.width, 877 / FHD_1080.height)
-
-CHARACTER_CATEGORY_HIGHLIGHT_REGION = (
-    630 / FHD_1080.width,
-    840 / FHD_1080.height,
-    825 / FHD_1080.width,
-    915 / FHD_1080.height,
-)
-
-CHARACTER_BADGE_FIRST_X = 93
-
-CHARACTER_BADGE_SPACING = 180
-
-CHARACTER_BADGE_Y = 936
 
 CHARACTER_BADGE_WINDOW = 34
 
@@ -785,7 +746,6 @@ CHARACTER_BADGE_SPECS = tuple(
             name=f"角色游戏卡{number}角标",
             file_name=(f"quick_switch_cartridges/character_cartridge_badge_{number:02d}.png"),
             threshold=CHARACTER_BADGE_MIN_SCORE,
-            relative_roi=QUICK_SWITCH_CARTRIDGE_REGION,
             scale_ratios=(0.97, 1.0, 1.03),
         ),
     )

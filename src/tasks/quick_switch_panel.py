@@ -17,6 +17,18 @@ class QuickSwitchPanel:
         self.absent = None
 
     def observe(self, frame, label=None):
+        if frame is None:
+            return None
+        if label:
+            from src.tasks.map_trade.vision import Vision
+
+            geometry = Vision.evaluate_frame_geometry(frame)
+            if not geometry.accepted:
+                h, w = frame.shape[:2]
+                if (label != "剧情游戏卡" or w < 1280 or h < 720
+                        or abs(geometry.aspect_ratio / (16 / 9) - 1) > 0.03
+                        or geometry.content_rect != (0, 0, w, h)):
+                    return None
         boxes = self.vision.ocr_boxes(frame, "卡带页签", relative_roi=PANEL_REGION)
         layout = read_layout(frame, boxes, self.vision.simplify)
         if not layout or not label or label in layout.tabs:
@@ -59,11 +71,13 @@ class QuickSwitchPanel:
         threshold = float(self.task.config.get(
             "玩法类别高亮像素比例", GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
         ))
+        if label in ("战斗玩法游戏卡带", "生活玩法游戏卡带"):
+            tab = layout.tabs.get(label) if layout else None
+            self.task.info_set(f"{label} OCR", label if tab else "-")
+            self.task.info_set(f"{label[:2]}玩法类别高亮", f"{tab.highlight:.3f}" if tab else "-")
         return bool(layout and layout.confirms(label, threshold))
 
     def select(self, label, timeout=3.0):
-        from src.tasks.map_trade.vision import Vision
-
         self.absent = None
         missing_since = None
         clicks = 0
@@ -73,13 +87,6 @@ class QuickSwitchPanel:
         def locate():
             nonlocal clicks, next_click, missing_since
             frame = self.vision.capture()
-            geometry = Vision.evaluate_frame_geometry(frame)
-            if not geometry.accepted and (label != "剧情游戏卡" or geometry.frame_width < 1280
-                                          or geometry.frame_height < 720
-                                          or abs(geometry.aspect_ratio / (16 / 9) - 1) > 0.03
-                                          or geometry.content_rect != (
-                                              0, 0, geometry.frame_width, geometry.frame_height)):
-                return False
             layout = self.observe(frame, label)
             if self.confirms(layout, label):
                 return True

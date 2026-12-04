@@ -267,6 +267,15 @@ msgstr "Cooking cycle"
 msgid "日常/周常"
 msgstr "Daily / weekly"
 
+msgid "请开启查看战场奖励后重试"
+msgstr "Enable Show Battle Rewards and try again."
+
+msgid "未出现活动游戏卡页签"
+msgstr "The event cartridge tab is missing."
+
+msgid "该类别有置顶卡带，固定槽位不可信，请取消置顶后重试"
+msgstr "Unpin the cartridges in this category before selecting a fixed slot."
+
 msgid "是否允许一键完成日常按顺序执行已开启的子任务。"
 msgstr "Allow Complete Dailies to run enabled subtasks in order."
 

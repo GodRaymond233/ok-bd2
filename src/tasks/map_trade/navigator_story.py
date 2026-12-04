@@ -42,11 +42,9 @@ from src.tasks.map_trade.navigator_constants import (
     PROBE_QUICK_SWITCH_SCROLL_AMOUNT,
     PROBE_QUICK_SWITCH_SCROLL_COUNT,
     PROBE_QUICK_SWITCH_SCROLL_INTERVAL_SECONDS,
-    PROBE_QUICK_SWITCH_SCROLL_POINT,
     PROBE_QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
     PROBE_STORY_BADGE_CONFIRM_SECONDS,
     QUICK_SWITCH_SCROLL_INTERVAL,
-    QUICK_SWITCH_SCROLL_POINT,
     QUICK_SWITCH_SCROLL_RESET_AMOUNT,
     QUICK_SWITCH_SCROLL_RESET_COUNT,
     QUICK_SWITCH_SCROLL_SCAN_STEPS,
@@ -173,7 +171,9 @@ class StoryCardNavigationMixin:
 
     def _row(self, frame):
         cached = getattr(self, "_panel_row", None)
-        return cached[1] if cached and cached[0] == frame.shape[:2] else DEFAULT_ROW
+        if cached and frame is not None and cached[0] == frame.shape[:2]:
+            return cached[1]
+        return DEFAULT_ROW
 
     def _wait_for_quick_switch_page(self, timeout: float = 10.0) -> bool:
         return bool(self._quick_switch_panel().wait_page(timeout))
@@ -347,6 +347,8 @@ class StoryCardNavigationMixin:
     def _select_cartridge_category(self, category="story"):
         label = CATEGORY_LABELS[category]
         panel = self._quick_switch_panel()
+        if category == "event":
+            self._event_tab_absent = False
         if not panel.select(label):
             if panel.absent == EVENT_CATEGORY_LABEL:
                 self._event_tab_absent = True
@@ -370,7 +372,7 @@ class StoryCardNavigationMixin:
         return self._select_cartridge_category(category)
 
     def _scroll_cartridge_bar(
-        self, point, amount, *, count, interval, after_sleep, require_movement=True,
+        self, amount, *, count, interval, after_sleep, require_movement=True,
     ) -> bool:
         """Scroll without selecting a card, then confirm a stable selector."""
 
@@ -830,6 +832,7 @@ class StoryCardNavigationMixin:
             spec = specs_by_number[number]
             grid_spec = replace(
                 spec,
+                relative_roi=self._row(frame).card_region,
                 reference_scale=STORY_BADGE_GRID_REFERENCE_SCALE,
                 candidate_center_roi=None,
             )
@@ -1549,7 +1552,6 @@ class StoryCardNavigationMixin:
         # the user-calibrated upward wheel: cards move right, large to small.
         self._status("卡带滚轮", "向下复位到大编号端")
         if not self._scroll_cartridge_bar(
-            QUICK_SWITCH_SCROLL_POINT,
             QUICK_SWITCH_SCROLL_RESET_AMOUNT,
             count=QUICK_SWITCH_SCROLL_RESET_COUNT,
             interval=QUICK_SWITCH_SCROLL_INTERVAL,
@@ -1572,7 +1574,6 @@ class StoryCardNavigationMixin:
                 break
             self._status("卡带滚轮", f"向上扫描 {step + 1}/{steps}")
             if not self._scroll_cartridge_bar(
-                QUICK_SWITCH_SCROLL_POINT,
                 QUICK_SWITCH_SCROLL_UP_AMOUNT,
                 count=QUICK_SWITCH_SCROLL_UP_COUNT,
                 interval=QUICK_SWITCH_SCROLL_INTERVAL,
@@ -1734,7 +1735,7 @@ class StoryCardNavigationMixin:
                 f"滚轮{amount:+d}×{count}；剩余{remaining - count}",
             )
             if not self._scroll_cartridge_bar(
-                QUICK_SWITCH_SCROLL_POINT, amount, count=count,
+                amount, count=count,
                 interval=QUICK_SWITCH_SCROLL_INTERVAL,
                 after_sleep=QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
                 require_movement=False,
@@ -1767,7 +1768,7 @@ class StoryCardNavigationMixin:
             count = min(batch_count, remaining)
             self._status("卡带窗口定位", f"编号排列不连续，局部扫描{amount:+d}×{count}")
             if not self._scroll_cartridge_bar(
-                QUICK_SWITCH_SCROLL_POINT, amount, count=count,
+                amount, count=count,
                 interval=QUICK_SWITCH_SCROLL_INTERVAL,
                 after_sleep=QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
                 require_movement=False,
@@ -1872,7 +1873,6 @@ class StoryCardNavigationMixin:
                 f"后续卡带滚动 {scrolled}/{scroll_limit}（本批{batch_count}次）",
             )
             if not self._scroll_cartridge_bar(
-                PROBE_QUICK_SWITCH_SCROLL_POINT,
                 PROBE_QUICK_SWITCH_SCROLL_AMOUNT,
                 count=batch_count,
                 interval=PROBE_QUICK_SWITCH_SCROLL_INTERVAL_SECONDS,
@@ -2430,6 +2430,9 @@ class StoryCardNavigationMixin:
                 reason = ("点击快速切换按钮后未确认卡带选择页" if opened
                           else "卡带箱庭内未稳定识别到快速切换按钮")
                 return NavigationResult(False, state, reason)
+            confirmed = self._wait_for_current_sandbox()
+            if not confirmed.success:
+                return confirmed
 
         if not self._ensure_cartridge_category(category):
             return NavigationResult(

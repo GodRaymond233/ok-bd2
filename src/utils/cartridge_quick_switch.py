@@ -25,41 +25,6 @@ BATTLE_GAMEPLAY_CATEGORY_LABEL = "战斗玩法游戏卡带"
 LIFE_GAMEPLAY_CATEGORY_LABEL = "生活玩法游戏卡带"
 EVENT_CATEGORY_LABEL = "活动游戏卡"
 
-QUICK_SWITCH_PAGE_LABELS = (
-    RECENT_CATEGORY_LABEL,
-    SHOPKEEPER_CATEGORY_LABEL,
-    STORY_CATEGORY_LABEL,
-    CHARACTER_CATEGORY_LABEL,
-    BATTLE_GAMEPLAY_CATEGORY_LABEL,
-    LIFE_GAMEPLAY_CATEGORY_LABEL,
-    EVENT_CATEGORY_LABEL,
-)
-
-# 2026-08-14 PC UI calibration. Points and regions are relative to the client,
-# not the outer window, and therefore remain valid when the client is scaled.
-BATTLE_GAMEPLAY_CATEGORY_POINT = (
-    923 / REFERENCE_WIDTH,
-    875 / REFERENCE_HEIGHT,
-)
-BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION = (
-    826 / REFERENCE_WIDTH,
-    840 / REFERENCE_HEIGHT,
-    1025 / REFERENCE_WIDTH,
-    915 / REFERENCE_HEIGHT,
-)
-BATTLE_GAMEPLAY_CATEGORY_OCR_ROI = (826, 840, 199, 75)
-
-LIFE_GAMEPLAY_CATEGORY_POINT = (
-    1126 / REFERENCE_WIDTH,
-    875 / REFERENCE_HEIGHT,
-)
-LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION = (
-    1025 / REFERENCE_WIDTH,
-    840 / REFERENCE_HEIGHT,
-    1229 / REFERENCE_WIDTH,
-    915 / REFERENCE_HEIGHT,
-)
-LIFE_GAMEPLAY_CATEGORY_OCR_ROI = (1025, 840, 204, 75)
 
 GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO = 0.05
 # Only fixed slot selections wait here; recognition-derived center clicks do not.
@@ -163,7 +128,10 @@ def read_layout(frame, boxes, simplify=str):
         return None
     gaps = np.diff([entry[0] / width for entry in found])
     pitch = float(np.median(gaps / np.maximum(1, np.rint(gaps / 0.105))))
-    if not 0.09 <= pitch <= 0.12 or np.any(abs(gaps / pitch - np.rint(gaps / pitch)) > 0.08):
+    if not 0.09 <= pitch <= 0.12:
+        return None
+    steps = np.rint(gaps / pitch)
+    if min(steps) < 1 or np.any(abs(gaps / pitch - steps) > 0.08):
         return None
     row = CartridgeRow(float(np.median(ys)) / height)
     tabs = {}

@@ -13,12 +13,9 @@ from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080, HD_720
 from src.utils.cartridge_quick_switch import (
-    CHARACTER_CATEGORY_LABEL,
-    EVENT_CATEGORY_LABEL,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
     LIFE_GAMEPLAY_CATEGORY_LABEL,
     QUICK_SWITCH_SEARCH_REGIONS,
-    SHOPKEEPER_CATEGORY_LABEL,
 )
 from src.utils.goddess_navigation import (
     NEW_DAILY_ICON,
@@ -39,7 +36,6 @@ REFERENCE_WIDTH = FHD_1080.width
 REFERENCE_HEIGHT = FHD_1080.height
 HD720_REFERENCE_WIDTH = HD_720.width
 HD720_REFERENCE_HEIGHT = HD_720.height
-SQUARE_CARTRIDGE_SLOT_POINT = (331 / REFERENCE_WIDTH, 970 / REFERENCE_HEIGHT)
 SQUARE_HOME_POINT = (1797 / REFERENCE_WIDTH, 63 / REFERENCE_HEIGHT)
 # The dispatch notice sits in the right-center task column; slot 5 in the
 # lower action wheel is outside this candidate-center region.
@@ -48,12 +44,6 @@ SQUARE_NOTICE_MAX_CLICKS = 1
 GODDESS_NAVIGATION_CLICKED = "navigation_clicked"
 GODDESS_ALREADY_COMPLETE = "already_complete"
 GODDESS_PRAYER_READY = "prayer_ready"
-QUICK_SWITCH_PAGE_PATTERNS = (
-    SHOPKEEPER_CATEGORY_LABEL,
-    CHARACTER_CATEGORY_LABEL,
-    LIFE_GAMEPLAY_CATEGORY_LABEL,
-    EVENT_CATEGORY_LABEL,
-)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
 

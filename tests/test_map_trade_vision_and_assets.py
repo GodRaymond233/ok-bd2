@@ -642,10 +642,12 @@ class StoryBadgeGridTest(unittest.TestCase):
 
         def ocr(frame, threshold, **_kwargs):
             return [
-                SimpleNamespace(name=text, confidence=confidence)
+                SimpleNamespace(name=text, confidence=confidence, x=polygon[0][0], y=polygon[0][1],
+                                width=polygon[2][0] - polygon[0][0],
+                                height=polygon[2][1] - polygon[0][1])
                 for row in engine.ocr(frame)
                 if row
-                for _polygon, (text, confidence) in row
+                for polygon, (text, confidence) in row
                 if confidence >= threshold
             ]
 
