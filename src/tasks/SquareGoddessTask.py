@@ -15,15 +15,10 @@ from src.utils.calibration import FHD_1080, HD_720
 from src.utils.cartridge_quick_switch import (
     CHARACTER_CATEGORY_LABEL,
     EVENT_CATEGORY_LABEL,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-    LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
     LIFE_GAMEPLAY_CATEGORY_LABEL,
-    LIFE_GAMEPLAY_CATEGORY_OCR_ROI,
-    LIFE_GAMEPLAY_CATEGORY_POINT,
     QUICK_SWITCH_SEARCH_REGIONS,
     SHOPKEEPER_CATEGORY_LABEL,
-    category_highlight_ratio,
 )
 from src.utils.goddess_navigation import (
     NEW_DAILY_ICON,
@@ -236,15 +231,13 @@ class SquareGoddessTask(BaseBD2Task):
             return False
 
         self.info_set("当前阶段", "选择生活玩法游戏卡带")
-        self.sleep(0.5)
-        self.operate_click(*LIFE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
         if not self._wait_for_life_gameplay_category():
             self.log_info("广场女神像：点击后未确认生活玩法游戏卡带类别高亮。")
             return False
 
         self.info_set("当前阶段", "选择广场卡带2号位")
-        self.sleep(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)
-        self.operate_click(*SQUARE_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
+        if not self.quick_switch_panel().fixed_slot(LIFE_GAMEPLAY_CATEGORY_LABEL, 2):
+            return False
 
         if self._wait_for_template(
             FANTASIA_SQUARE_TEMPLATE,
@@ -267,71 +260,15 @@ class SquareGoddessTask(BaseBD2Task):
     def _wait_for_cartridge_home(self, interval: float = 0.35) -> bool:
         return self.prepare_home("广场入口", interval=interval, recover=False)
 
-    def _wait_for_quick_switch_page(self, interval: float = 0.5) -> bool:
+    def _wait_for_quick_switch_page(self):
         self.info_set("当前阶段", "确认卡带选择页")
-        self.sleep(1.0)
-        end_at = self._active_time(monotonic) + float(
-            self.config.get("卡带选择页确认等待秒数", 10.0)
-        )
-        last_text = ""
-        while self._active_time(monotonic) <= end_at:
-            frame = self.capture_frame()
-            text = self._ocr_text(frame, name="卡带选择页")
-            last_text = text or last_text
-            match_count = sum(
-                1 for pattern in QUICK_SWITCH_PAGE_PATTERNS if self._matches_any(text, [pattern])
-            )
-            self.info_set("卡带选择页 OCR", text or "-")
-            self.info_set(
-                "卡带选择页 OCR 命中",
-                f"{match_count}/{len(QUICK_SWITCH_PAGE_PATTERNS)}",
-            )
-            if match_count == len(QUICK_SWITCH_PAGE_PATTERNS):
-                return True
-            self.sleep(interval)
+        return bool(self.quick_switch_panel().wait_page(
+            float(self.config.get("卡带选择页确认等待秒数", 10.0)),
+        ))
 
-        self.log_info(
-            "广场女神像：点击快速切换后未确认卡带选择页，"
-            f"OCR={last_text or '-'}。"
-        )
-        return False
-
-    def _wait_for_life_gameplay_category(self, interval: float = 0.5) -> bool:
-        end_at = self._active_time(monotonic) + float(self.config.get("玩法类别高亮确认秒数", 3.0))
-        last_text = ""
-        last_highlight_ratio = 0.0
-        while self._active_time(monotonic) <= end_at:
-            frame = self.capture_frame()
-            text = self._ocr_text(
-                frame,
-                name="生活玩法游戏卡带",
-                roi=LIFE_GAMEPLAY_CATEGORY_OCR_ROI,
-            )
-            last_text = text or last_text
-            last_highlight_ratio = category_highlight_ratio(
-                frame,
-                LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-            )
-            self.info_set("生活玩法游戏卡带 OCR", text or "-")
-            self.info_set("生活玩法类别高亮", f"{last_highlight_ratio:.3f}")
-            if (
-                self._matches_any(text, [LIFE_GAMEPLAY_CATEGORY_LABEL])
-                and last_highlight_ratio
-                >= float(
-                    self.config.get(
-                        "玩法类别高亮像素比例",
-                        GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-                    )
-                )
-            ):
-                return True
-            self.sleep(interval)
-
-        self.log_info(
-            "广场女神像：未确认生活玩法游戏卡带类别高亮，"
-            f"highlight={last_highlight_ratio:.3f}, OCR={last_text or '-'}。"
-        )
-        return False
+    def _wait_for_life_gameplay_category(self):
+        timeout = float(self.config.get("玩法类别高亮确认秒数", 3.0))
+        return self.quick_switch_panel().select(LIFE_GAMEPLAY_CATEGORY_LABEL, timeout)
 
     def _pray_at_goddess(self) -> bool:
         from src.tasks import run_history

@@ -31,7 +31,6 @@ from src.tasks.PVPTask import (
     PVP_AUTO_BATTLE_SCREEN_ROI,
     PVP_BACK_HOME_REFERENCE_POINT,
     PVP_BATTLE_START_SCREEN_POINT,
-    PVP_CARTRIDGE_SLOT_POINT,
     PVP_CLICK_VERIFY_ATTEMPTS,
     PVP_FREE_AP_SWITCH_SCREEN_POINT,
     PVP_MEDALS_TEMPLATE,
@@ -52,10 +51,6 @@ from src.tasks.PVPTask import (
 )
 from src.tasks.SquareGoddessTask import SquareGoddessTask
 from src.utils import task_vision
-from src.utils.cartridge_quick_switch import (
-    BATTLE_GAMEPLAY_CATEGORY_POINT,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
-)
 from tests.helpers import FakeClock
 
 
@@ -376,27 +371,22 @@ class PVPTaskTest(unittest.TestCase):
         self.enterContext(patch("src.tasks.PVPTask.pvp_settlement_end_ts", return_value=None))
 
     def test_slot_one_requires_battle_category_and_confirmed_hub(self):
-        category = call(*BATTLE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
-        slot = call(*PVP_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
+        slot = call("战斗玩法游戏卡带", 1)
         for highlighted, hub, ok, clicks in (
-            (False, False, False, [category]),
-            (True, False, False, [category, slot]),
-            (True, True, True, [category, slot]),
+            (False, False, False, []),
+            (True, False, False, [slot]),
+            (True, True, True, [slot]),
         ):
             with self.subTest(highlighted=highlighted, hub=hub):
                 task = pvp_task()
                 task.open_cartridge_quick_switcher = Mock(return_value=True)
-                task._wait_for_battle_gameplay_category = Mock(return_value=highlighted)
+                task.quick_switch_panel = Mock()
+                task.quick_switch_panel.return_value.select.return_value = highlighted
                 task._wait_for_pvp_hub_after_cart = Mock(return_value=hub)
                 task._clear_pvp_hub_notice_if_present = Mock()
                 task.operate_click = Mock()
                 self.assertIs(task._enter_pvp_from_home(), ok)
-                self.assertEqual(clicks, task.operate_click.call_args_list)
-                self.assertEqual(
-                    [call(0.5)]
-                    + [call(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)] * int(highlighted),
-                    task.sleep.call_args_list,
-                )
+                self.assertEqual(clicks, task.quick_switch_panel.return_value.fixed_slot.call_args_list)
                 self.assertEqual(int(highlighted), task._wait_for_pvp_hub_after_cart.call_count)
                 self.assertEqual(int(ok), task._clear_pvp_hub_notice_if_present.call_count)
 
