@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -283,6 +284,57 @@ class DiagnosticRedactorTest(unittest.TestCase):
 
 
 class DiagnosticsManagerTest(unittest.TestCase):
+    def test_prepare_records_worker_in_both_logs_and_removes_its_marker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manager = DiagnosticsManager(project_root=root, output_dir=root, app_version="test")
+            crash = self.enterContext((root / "crash.log").open("w+", encoding="utf-8"))
+            self.enterContext(patch("src.compat.startup.active_crash_log", crash))
+
+            def inspect_marker(*args):
+                marker, = root.glob(".pending-*")
+                self.assertEqual("crash.log", marker.read_text(encoding="utf-8"))
+                raise ValueError("sample error")
+
+            with patch.object(manager.builder, "capture_logs", side_effect=inspect_marker):
+                with self.assertLogs("ok", level="INFO") as messages, self.assertRaises(ValueError):
+                    manager.prepare()
+            crash.seek(0)
+            line = crash.read().strip()
+            self.assertIn(f"{threading.current_thread().name}={threading.get_native_id():#x}", line)
+            self.assertIn(line, "\n".join(messages.output))
+            self.assertEqual([], list(root.glob(".pending-*")))
+            crash.close()
+
+    def test_recovery_exports_redacted_disk_logs_without_frame_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = root / "logs"
+            logs.mkdir()
+            crash = logs / "crash-20261204-213523.log"
+            crash.write_text("sample account@example.org stack tail", encoding="utf-8")
+            (logs / "ok-script.log").write_text("synthetic normal log\n", encoding="utf-8")
+            report_dir = logs / "reports"
+            report_dir.mkdir()
+            marker = report_dir / ".pending-123"
+            marker.write_text(crash.name, encoding="utf-8")
+            builder = ReportBundleBuilder(
+                project_root=root, output_dir=report_dir, app_version="test"
+            )
+            probe = root / "probe_outputs"
+            probe.mkdir()
+            frame = np.zeros((24, 32, 3), dtype=np.uint8)
+            cv2.imwrite(str(probe / "sample-task_failed.png"), frame)
+            with patch.object(builder, "capture_logs", side_effect=AssertionError("live capture")):
+                result = builder.recover_logs(marker)
+            with zipfile.ZipFile(result.archive_path) as archive:
+                self.assertIsNone(archive.testzip())
+                previous_log = archive.read("logs/previous-crash.log")
+                self.assertEqual(b"sample <EMAIL> stack tail", previous_log)
+                self.assertFalse(any(n.startswith("screenshots/") for n in archive.namelist()))
+                self.assertFalse(result.manifest["capture"]["included"])
+                self.assertEqual([], result.manifest["capture"]["diagnostic_frames"])
+
     def test_report_preparation_waits_for_mouse_and_restores_only_its_own_pause(self):
         frame = np.full((24, 32, 3), 127, dtype=np.uint8)
         with tempfile.TemporaryDirectory() as temp_dir:

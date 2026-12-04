@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import logging
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from src.compat import startup
 from src.diagnostics.bundle import ReportBundleBuilder
 from src.diagnostics.models import DiagnosticSnapshot, ReportResult
 
@@ -20,6 +25,35 @@ _TASK_INFO_KEYS = (
     "游戏分辨率",
     "匹配错误",
 )
+logger = logging.getLogger("ok")
+
+
+@contextmanager
+def report_preparation(directory):
+    marker = directory / f".pending-{uuid4().hex}"
+    crash = startup.active_crash_log
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        marker.write_text(Path(crash.name).name if crash else "", encoding="utf-8")
+    except OSError:
+        logger.warning("无法保存报告准备标记", exc_info=True)
+    try:
+        current = threading.current_thread()
+        threads = ", ".join(f"{t.name}={t.native_id:#x}" for t in threading.enumerate()
+                            if t.native_id is not None)
+        line = f"报告准备 {marker.name} worker={current.native_id:#x} threads: {threads}"
+        logger.info(line)
+        if crash is not None:
+            try:
+                print(line, file=crash, flush=True)
+            except (OSError, ValueError):
+                logger.warning("无法写入报告线程映射", exc_info=True)
+        yield
+    finally:
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("无法清除报告准备标记", exc_info=True)
 
 
 class DiagnosticsManager:
@@ -44,6 +78,12 @@ class DiagnosticsManager:
         preferred_frame=None,
         preferred_frame_age_seconds: float | None = None,
     ) -> DiagnosticSnapshot:
+        with report_preparation(self.builder.output_dir):
+            return self._prepare(
+                executor, device_manager, preferred_frame, preferred_frame_age_seconds
+            )
+
+    def _prepare(self, executor, device_manager, preferred_frame, preferred_frame_age_seconds):
         warnings: list[str] = []
         task_started_at = _task_started_at(executor)
         frame, frame_age = _capture_frame(

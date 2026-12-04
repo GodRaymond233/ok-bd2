@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import secrets
 import tempfile
 import time
@@ -57,6 +58,29 @@ class ReportBundleBuilder:
         self.app_version = str(app_version)
         self.redactor = redactor or DiagnosticRedactor(known_roots=[self.project_root])
 
+    def recover_logs(self, marker: Path) -> ReportResult:
+        captured_at = datetime.now().astimezone()
+        # Only disk logs survive the interrupted process. Skip live runtime evidence.
+        flush_ok_logging()
+        crash_name = marker.read_text(encoding="utf-8")
+        crash_text = ""
+        if re.fullmatch(r"crash-\d{8}-\d{6}\.log", crash_name):
+            try:
+                tail = _read_tail(self.project_root / "logs" / crash_name, 128 * 1024)
+                crash_text = self.redactor.redact(tail)
+            except OSError:
+                pass
+        logs = collect(sources_for(self.project_root), captured_at.timestamp(), self.redactor,
+                       budget=MAX_LOG_BYTES - len(crash_text.encode("utf-8")))
+        if crash_text:
+            logs["files"]["previous-crash.log"] = crash_text
+            logs["sources"].append(crash_name)
+        else:
+            logs["omissions"].append("previous_crash_log_unavailable")
+        snapshot = DiagnosticSnapshot(captured_at.isoformat(), logs=logs, safe_point_reached=False,
+                                      report_context={"source": "interrupted_prepare"})
+        return self.build(snapshot, "上次报告准备时进程退出", include_screenshot=False)
+
     def build(
         self,
         snapshot: DiagnosticSnapshot,
@@ -86,6 +110,7 @@ class ReportBundleBuilder:
             source = report_context.get("source")
             source_label = {
                 "failure_prompt": "任务失败后询问", "manual": "手动生成",
+                "interrupted_prepare": "报告准备中断后补报",
             }.get(source, "未记录")
             summary += f"\n报告入口：{source_label}\n"
             focus_run = report_context.get("failure_run")
@@ -268,6 +293,8 @@ class ReportBundleBuilder:
         """Prefer frozen run evidence, then supplement with recent legacy probes."""
 
         files, metadata, omissions = [], [], []
+        if snapshot.report_context.get("source") == "interrupted_prepare":
+            return {"files": files, "metadata": metadata}, omissions
         total_bytes = 0
         for index, evidence in enumerate(failure_frames):
             entry = {key: value for key, value in evidence.items() if key != "data"}

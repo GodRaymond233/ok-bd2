@@ -18,6 +18,7 @@ CRASH_LOG_PATTERN = "crash-*.log"
 EXIT_EXECUTOR_LOCKED = 11
 EXIT_STARTUP_FAILED = 12
 MAX_CRASH_LOGS = 10
+active_crash_log = None
 SCHEDULED_FAILURE_DIR = Path("logs/scheduled-starts")
 MAX_SCHEDULED_FAILURES = 50
 
@@ -175,15 +176,18 @@ def start_application(
     """Load the framework only after acquiring the cross-version executor lock."""
     from src.executor_guard import mark_current_process
 
+    global active_crash_log
     mark_current_process()
     arguments = parse_entry_arguments()
     crash_log = open_crash_log()
     fault_handler_enabled = False
     try:
         faulthandler.enable(file=crash_log, all_threads=True)
+        active_crash_log = crash_log
         fault_handler_enabled = True
         _run_application(arguments, config_loader, configure)
     finally:
+        active_crash_log = None
         if fault_handler_enabled:
             faulthandler.disable()
         crash_log.close()

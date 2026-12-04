@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.compat.startup import scheduled_start_failures
-from src.diagnostics.bundle import MAX_DESCRIPTION_CHARS
+from src.diagnostics.bundle import MAX_DESCRIPTION_CHARS, ReportBundleBuilder
 from src.diagnostics.report_session import ReportSession
 from src.diagnostics.service import DiagnosticsManager
 from src.executor_guard import legacy_guard
@@ -45,6 +45,7 @@ class ReportFlow(QObject):
         self.message = ""
         self.description = ""
         self.include = False
+        self.interrupted = sorted(REPORTS.glob(".pending-*"))
         self.completed.connect(self.on_completed)
 
     def run_job(self, action, work):
@@ -62,7 +63,7 @@ class ReportFlow(QObject):
         QThreadPool.globalInstance().start(run)
 
     def prepare(self, executor, failure):
-        if self.session or og.app.start_controller.starting:
+        if self.busy or self.session or og.app.start_controller.starting:
             return
         self.session = ReportSession(
             DiagnosticsManager(project_root=Path.cwd(), output_dir=REPORTS,
@@ -82,6 +83,15 @@ class ReportFlow(QObject):
             self.message = tr("正在整理诊断日志…")
             self.run_job("build", partial(self.session.build, self.description, self.include))
 
+    def recover(self):
+        if self.busy or self.session or not self.interrupted:
+            return
+        builder = ReportBundleBuilder(project_root=Path.cwd(), output_dir=REPORTS,
+                                      app_version=str(og.config["version"]))
+        self.message = tr("正在整理诊断日志…")
+        self.result = None
+        self.run_job("recover", partial(builder.recover_logs, self.interrupted[-1]))
+
     def on_completed(self, action, result, error):
         self.busy = False
         self.message = error
@@ -100,6 +110,13 @@ class ReportFlow(QObject):
             self.message += tr("反馈文案已复制。") if copied else tr("请手动复制反馈文案。")
             if not revealed:
                 self.message += tr("请手动打开报告目录。")
+            if action == "recover":
+                try:
+                    self.interrupted[-1].unlink(missing_ok=True)
+                except OSError:
+                    self.message += tr("补报标记清理失败。")
+                else:
+                    self.interrupted.pop()
             context = result.manifest["report_context"]
             if context.get("failure_evidence_available"):
                 self.state.mark_reported(context["failure_run"])
@@ -162,10 +179,12 @@ class ReportTab(CustomTab):
         row = QHBoxLayout()
         self.capture = Button(tr("记录现场"), "camera", "primary")
         self.capture.clicked.connect(self.open_report)
+        self.recover = Button(tr("生成纯日志补报"), "bug")
+        self.recover.clicked.connect(lambda: self.flow.recover())
         self.ignore = Button(tr("忽略"), size="small")
         self.ignore.clicked.connect(self.ignore_failure)
         self.spinner = ProgressRing()
-        for widget in (self.capture, self.ignore, self.spinner):
+        for widget in (self.capture, self.recover, self.ignore, self.spinner):
             row.addWidget(widget)
         row.addStretch()
         layout.addLayout(row)
@@ -262,12 +281,21 @@ class ReportTab(CustomTab):
             self.schedule_failures.addWidget(label)
 
     def bind_state(self, state):
-        if not hasattr(state, "report_flow"):
+        first_window = not hasattr(state, "report_flow")
+        if first_window:
             state.report_flow = ReportFlow(state)
         self.flow = state.report_flow
         self.flow.changed.connect(self.refresh)
         state.changed.connect(self.refresh)
         self.refresh()
+        if first_window and self.flow.interrupted:
+            dialog = Dialog(self.window(), tr("上次报告准备时进程退出"),
+                            tr("可以使用上次的崩溃日志和运行日志生成补报。"),
+                            tr("生成纯日志补报"), tr("稍后"))
+            dialog.accepted.connect(self.flow.recover)
+            dialog.accepted.connect(dialog.deleteLater)
+            dialog.rejected.connect(dialog.deleteLater)
+            dialog.open()
 
     @property
     def session(self):
@@ -315,7 +343,9 @@ class ReportTab(CustomTab):
             text = f"{when}　{tr(rec['task_name'])} · {failure_detail(rec)}"
         self.pending.setText(text)
         self.capture.setText(tr("记录现场并开始") if self.failure else tr("记录现场"))
-        self.capture.setEnabled(bool(flow and not self.session))
+        self.capture.setEnabled(bool(flow and not flow.busy and not self.session))
+        self.recover.setVisible(bool(flow and flow.interrupted and not self.session))
+        self.recover.setEnabled(bool(flow and not flow.busy))
         self.ignore.setVisible(bool(self.failure and not self.session))
         busy = bool(flow and flow.busy)
         self.spinner.setVisible(busy)

@@ -48,11 +48,12 @@ class DiagnosticRedactor:
     def __init__(self, *, known_roots: list[Path] | None = None):
         roots = [Path.home(), Path.cwd()]
         roots.extend(known_roots or [])
-        self._known_roots = sorted(
-            {str(path.resolve()) for path in roots if str(path)},
-            key=len,
-            reverse=True,
-        )
+        paths = {str(path.resolve()) for path in roots if str(path)}
+        paths.update(path.replace("\\", "/") for path in tuple(paths))
+        self._root_patterns = [
+            re.compile(re.escape(path), re.IGNORECASE)
+            for path in sorted(paths, key=len, reverse=True)
+        ]
         self._known_values = sorted(
             {
                 value
@@ -65,14 +66,8 @@ class DiagnosticRedactor:
 
     def redact(self, value: object) -> str:
         text = _CONTROL_RE.sub("", str(value))
-        for root in self._known_roots:
-            text = re.sub(re.escape(root), "<PATH>", text, flags=re.IGNORECASE)
-            text = re.sub(
-                re.escape(root.replace("\\", "/")),
-                "<PATH>",
-                text,
-                flags=re.IGNORECASE,
-            )
+        for pattern in self._root_patterns:
+            text = pattern.sub("<PATH>", text)
         text = _PLACEHOLDER_PATH_RE.sub(
             lambda match: _path_placeholder(match.group(0)),
             text,
