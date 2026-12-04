@@ -49,6 +49,21 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
             task = None
         name = str(getattr(task, "name", None) or child.config_key)
         record = store.last_run(name)
+        record_class = child.task_class.__name__
+        done = store.is_completed(name, now=now, scope=configuration_scope(task))
+        completion = completion_state(task, store, now) if task is not None else None
+        if child.follow_up:
+            follow = executor.get_task_by_class(child.follow_up.task_class)
+            follow_name = str(getattr(follow, "name", child.follow_up.config_key))
+            follow_last = store.last_run(follow_name)
+            if follow_last and (not record or follow_last["finished"] >= record["finished"]):
+                record = follow_last
+                record_class = child.follow_up.task_class.__name__
+            done = done and follow is not None and store.is_completed(
+                follow_name, now=now, scope=configuration_scope(follow),
+            )
+            if not done:
+                completion = None
         last = None
         if record is not None:
             last = {
@@ -59,6 +74,8 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
             }
             if record.get("skipped"):
                 last["skipped"] = True
+            if child.follow_up:
+                last["task_class"] = record_class
         items.append(
             {
                 "key": child.config_key,
@@ -66,10 +83,8 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 "enabled": bool(
                     config.get(child.config_key, getattr(child, "default_enabled", True))
                 ),
-                "done": bool(
-                    store.is_completed(name, now=now, scope=configuration_scope(task))
-                ),
-                "completion": completion_state(task, store, now) if task is not None else None,
+                "done": bool(done),
+                "completion": completion,
                 "weekly": name in WEEKLY_TASK_NAMES,
                 "last": last,
             }

@@ -661,8 +661,9 @@ class DailyTab(CustomTab):
         else:
             item = items[key]
             task = self.child_task(key)
+            owner = (item["last"] or {}).get("task_class", type(task).__name__)
             self.notice_record = next(
-                (r for r in reversed(records) if r["task"] == type(task).__name__), None,
+                (r for r in reversed(records) if r["task"] == owner), None,
             )
             label, tone, reason = states[key]
             self.title.setText(tr(item["name"]))

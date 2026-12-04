@@ -22,8 +22,7 @@ from src.tasks.EquipmentDailyTask import EquipmentDailyTask
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.MissionRewardTask import MissionRewardTask
-from src.tasks.PVPTask import PVPTask
-from src.tasks.SquareGoddessTask import SquareGoddessTask
+from src.tasks.PVPTask import CHALLENGE_ROUTE, PVPTask
 from src.tasks.task_notifications import (
     log_task_completion,
     suppress_task_completion_notifications,
@@ -71,17 +70,21 @@ class DailyBatchChild:
     config_key: str
     task_class: type[BaseTask]
     default_enabled: bool = True
+    follow_up: DailyBatchChild | None = None
+
+    @property
+    def steps(self):
+        return (self, self.follow_up) if self.follow_up else (self,)
 
 
 DAILY_BATCH_CHILDREN = (
-    DailyBatchChild("每日结算", DailySettlementTask),
     DailyBatchChild("公会、小屋、酒馆", DailyTask),
-    DailyBatchChild("广场女神像", SquareGoddessTask, default_enabled=False),
-    DailyBatchChild("自动PVP", PVPTask),
+    DailyBatchChild("每日结算", DailySettlementTask,
+                    follow_up=DailyBatchChild("镜中之战", PVPTask)),
     DailyBatchChild(ACTIVITY_DAILY_NAME, ActivityDailyTask, default_enabled=False),
     DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask, default_enabled=False),
-    DailyBatchChild("跑商", MapTradeTask),
     DailyBatchChild("跑图", MapCollectionTask),
+    DailyBatchChild("跑商", MapTradeTask),
     DailyBatchChild("领取每日及每周奖励", MissionRewardTask),
 )
 
@@ -108,7 +111,7 @@ class DailyBatchTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.name = "一键完成日常"
         self.description = (
-            "先执行每日结算，再执行已勾选的签到、战斗和地图任务，最后领取奖励。"
+            "先签到，再每日结算并进行镜中之战。按勾选执行活动、装备、跑图和跑商，最后领奖。"
         )
         self.icon = FluentIcon.COMPLETED
         self.group_name = "日常/周常"
@@ -228,6 +231,11 @@ class DailyBatchTask(BaseTask):
         task_error()
         return super().log_error(*args, **kwargs)
 
+    def _execution_steps(self):
+        for group in self.child_tasks:
+            for step in group.steps:
+                yield group, step
+
     @observe_run
     def run(self, run_mode: str | None = None):
         run_mode = self._take_run_mode(run_mode)
@@ -266,21 +274,25 @@ class DailyBatchTask(BaseTask):
             "仅执行今日未完成" if only_incomplete else "全部已启用子任务",
         )
 
-        for child in self.child_tasks:
+        for group, child in self._execution_steps():
             if child.task_class is MissionRewardTask and not stop_remaining:
                 pvp = self.executor.get_task_by_class(PVPTask)
                 if pvp is not None and pvp.background_pvp_pending():
                     if not pvp.wait_background_pvp():
                         self.log_warning("后台 PVP 尚未确认完成，继续领取当前奖励。", notify=True)
-            taking_part = bool(self.config.get(child.config_key, child.default_enabled))
+            taking_part = bool(self.config.get(group.config_key, group.default_enabled))
+            if (child is not group and group.config_key not in completed
+                    and group.config_key not in settled_for_run):
+                continue
             if not taking_part or stop_remaining:
                 skipped.append(child.config_key)
-                self._skip_reasons[child.config_key] = {
+                self._skip_reasons[group.config_key] = {
                     "reason": "off" if not taking_part else "stopped", "minutes": None,
                 }
                 publish_outcome()
                 continue
 
+            self._skip_reasons.pop(group.config_key, None)
             task = self.executor.get_task_by_class(child.task_class)
             if task is None:
                 failed.append(child.config_key)
@@ -291,7 +303,7 @@ class DailyBatchTask(BaseTask):
 
             if child.task_class is PVPTask and task._skip_weekly_settlement():
                 skipped.append(child.config_key)
-                self._skip_reasons[child.config_key] = {"reason": "settlement", "minutes": None}
+                self._skip_reasons[group.config_key] = {"reason": "settlement", "minutes": None}
                 publish_outcome()
                 self.log_info(f"一键完成日常：{child.config_key} 赛季结算，本次跳过。")
                 continue
@@ -302,7 +314,7 @@ class DailyBatchTask(BaseTask):
             ):
                 skipped.append(child.config_key)
                 settled_for_run.append(child.config_key)
-                self._skip_reasons[child.config_key] = {"reason": "done", "minutes": None}
+                self._skip_reasons[group.config_key] = {"reason": "done", "minutes": None}
                 publish_outcome()
                 self.log_info(f"一键完成日常：{child.config_key} 今日已完成，跳过。")
                 continue
@@ -313,7 +325,7 @@ class DailyBatchTask(BaseTask):
             ):
                 remaining = schedule_store.backoff_remaining_minutes(str(task.name))
                 skipped.append(child.config_key)
-                self._skip_reasons[child.config_key] = {
+                self._skip_reasons[group.config_key] = {
                     "reason": "not_due", "minutes": round(remaining),
                 }
                 publish_outcome()
@@ -323,7 +335,7 @@ class DailyBatchTask(BaseTask):
                 )
                 continue
 
-            self.info_set("当前子任务", child.config_key)
+            self.info_set("当前子任务", group.config_key)
             self.log_info(f"一键完成日常：开始 {child.config_key}。")
             original_config = task.config
             child_started = time.time()
@@ -334,8 +346,10 @@ class DailyBatchTask(BaseTask):
                 # The switches on this card are authoritative for this run. Keep
                 # the child task's persisted configuration unchanged while making
                 # its own top-level 启用 gate transparent to the batch runner.
-                task.config = ChainMap({"启用": True, "_仅执行未完成步骤": only_incomplete},
-                                       original_config or {})
+                overrides = {"启用": True, "_仅执行未完成步骤": only_incomplete}
+                if child is not group and child.task_class is PVPTask:
+                    overrides.update({"PVP 入口": CHALLENGE_ROUTE, "允许使用非免费鸡尾酒": False})
+                task.config = ChainMap(overrides, original_config or {})
                 task.info_clear()
                 if child.task_class is PVPTask:
                     task._daily_batch_active = True
@@ -348,7 +362,7 @@ class DailyBatchTask(BaseTask):
                         child_result = None
                         skip_reason = cocktail_skip or "赛季结算"
                         skipped.append(child.config_key)
-                        self._skip_reasons[child.config_key] = {
+                        self._skip_reasons[group.config_key] = {
                             "reason": "cocktail" if cocktail_skip else "settlement",
                             "minutes": None,
                         }
@@ -439,9 +453,8 @@ class DailyBatchTask(BaseTask):
         if pvp is not None and pvp.background_pvp_pending():
             return "后台 PVP 尚未确认完成"
         enabled_children = [
-            child
-            for child in self.child_tasks
-            if bool(self.config.get(child.config_key, child.default_enabled))
+            step for group, step in self._execution_steps()
+            if bool(self.config.get(group.config_key, group.default_enabled))
         ]
         if not enabled_children:
             return "没有已启用子任务"

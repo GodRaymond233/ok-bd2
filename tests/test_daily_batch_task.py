@@ -52,14 +52,14 @@ class DailyBatchTaskTest(unittest.TestCase):
                 folder = Path(tmp)
                 batch = folder / "DailyBatchTask.json"
                 batch.write_text(json.dumps({
-                    "快速狩猎": hunt, "免费抽抽乐": gacha, "每日结算": previous, "广场女神像": True,
+                    "快速狩猎": hunt, "免费抽抽乐": gacha, "每日结算": previous,
+                    "广场女神像": True, "自动PVP": True,
                 }), encoding="utf8")
                 old = {"快速狩猎圣石洞穴": False, "快速狩猎火把分配": "只刷一次"}
                 (folder / "QuickHuntTask.json").write_text(json.dumps(old), encoding="utf8")
                 migrate_daily_config(folder)
                 updated = json.loads(batch.read_text(encoding="utf8"))
-                self.assertEqual((hunt or gacha or previous, False, 2),
-                                 (updated["每日结算"], updated["广场女神像"], updated[VERSION_KEY]))
+                self.assertEqual({"每日结算": hunt or gacha or previous, VERSION_KEY: 2}, updated)
                 if hunt or gacha:
                     dest = folder / "DailySettlementTask.json"
                     settings = json.loads(dest.read_text(encoding="utf8"))
@@ -104,6 +104,55 @@ class DailyBatchTaskTest(unittest.TestCase):
                 with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
                     task._maybe_shutdown_after_daily(["领取每日及每周奖励"])
                 self.assertEqual(finished, shutdown.called)
+
+    def test_settlement_drives_mirror_wars_and_resumes_after_battle_failure(self):
+        from src.tasks.auto_scheduler import _any_batch_child_due
+        from src.tasks.DailyBatchTask import DAILY_BATCH_CHILDREN
+        from src.tasks.today import batch_items
+
+        self.assertEqual(
+            ["公会、小屋、酒馆", "每日结算", "每日活动", "装备分解与精炼", "跑图", "跑商",
+             "领取每日及每周奖励"],
+            [child.config_key for child in DAILY_BATCH_CHILDREN],
+        )
+        settlement = DAILY_BATCH_CHILDREN[1]
+        calls = []
+        settle = _ChildTask("每日结算", calls, False)
+        pvp = _ChildTask("镜中之战", calls, False)
+        pvp._skip_weekly_settlement = lambda: False
+        pvp.config.update({"PVP 入口": "快速切换卡带", "允许使用非免费鸡尾酒": True})
+        task, _ = self.make_task({settlement.task_class: settle, PVPTask: pvp}, (settlement,),
+                                 {"每日结算": False, "自动PVP": True})
+        task.name = "一键完成日常"
+        task.executor.onetime_tasks = [task]
+        self.assertTrue(task.run())
+        self.assertEqual([], calls)
+
+        task.config.update({"每日结算": True, "自动PVP": False})
+        self.assertFalse(task.run())
+        self.assertEqual([("每日结算", True)], calls)
+        settle.result = True
+        self.assertFalse(task.run())
+        self.assertEqual([("每日结算", True), ("镜中之战", True)], calls[1:])
+        row, = batch_items(task.executor)
+        self.assertFalse(row["done"])
+        self.assertFalse(row["last"]["ok"])
+
+        def battle():
+            self.assertEqual("挑战玩法直达", pvp.config["PVP 入口"])
+            self.assertFalse(pvp.config["允许使用非免费鸡尾酒"])
+            calls.append(("镜中之战", True))
+            return True
+
+        pvp.run = battle
+        scheduler.default_store().mark_due_now(pvp.name, now=time.time() - 1)
+        self.assertTrue(_any_batch_child_due(task, task.executor, run_history.default_store(),
+                                             scheduler.default_store()))
+        self.assertTrue(task.run(RUN_MODE_INCOMPLETE))
+        self.assertEqual([("镜中之战", True)], calls[3:])
+        row, = batch_items(task.executor)
+        self.assertTrue(row["done"])
+        self.assertTrue(pvp.config["允许使用非免费鸡尾酒"])
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

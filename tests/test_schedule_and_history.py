@@ -64,13 +64,14 @@ class ScheduleHistoryTest(unittest.TestCase):
 
     def test_today_items_expose_a_skipped_last_run(self):
         from src.tasks import today as today_module
+        from src.tasks.DailyBatchTask import DailyBatchChild
 
         finished = beijing(18, 12)
         task = task_record("镜中之战", {})
         batch = SimpleNamespace(
             name="一键完成日常",
             config={},
-            child_tasks=[SimpleNamespace(task_class=object, config_key="自动PVP")],
+            child_tasks=[DailyBatchChild("自动PVP", object)],
         )
         executor = SimpleNamespace(
             onetime_tasks=[batch],

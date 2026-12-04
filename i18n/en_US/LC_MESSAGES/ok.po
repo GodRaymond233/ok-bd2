@@ -225,8 +225,8 @@ msgstr "Ignore bonus stages"
 msgid "每日结算"
 msgstr "Daily Settlement"
 
-msgid "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，再点一键进行并核对消耗。"
-msgstr "Open Daily Settlement, allocate rice to bonus stages and torches to the least-stocked crystal, then submit and verify the balances."
+msgid "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，再点一键进行并核对消耗。一键日常会接着使用免费鸡尾酒进行镜中之战。"
+msgstr "Open Daily Settlement, allocate rice and torches, then submit and verify the balances. In Complete Dailies, Mirror Wars follows using free cocktails."
 
 msgid "每日结算米饭策略"
 msgstr "Settlement rice strategy"
@@ -300,8 +300,8 @@ msgstr "Use the daily 08:00 inventory batch to enter Q_sp6, complete Bargain, an
 msgid "按每日23:00刷新后的有效日期出售最高价商品。"
 msgstr "Sell highest-price items using the effective date after the daily 23:00 refresh."
 
-msgid "先执行每日结算，再执行已勾选的签到、战斗和地图任务，最后领取奖励。"
-msgstr "Run Daily Settlement, then the selected check-ins, battles and map tasks, and finally claim rewards."
+msgid "先签到，再每日结算并进行镜中之战。按勾选执行活动、装备、跑图和跑商，最后领奖。"
+msgstr "Check in, then run Daily Settlement and Mirror Wars. Run selected event, equipment, map collection and trade tasks before claiming rewards."
 
 msgid "自定义刷取方案"
 msgstr "Custom farming plan"

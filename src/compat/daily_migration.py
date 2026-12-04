@@ -49,11 +49,10 @@ def migrate_daily_config(folder):
         else:
             settings.update({"每日结算米饭策略": "不动米饭", "每日结算圣石目标": "不打圣石洞穴"})
         write_config(settlement_file, settings)
-    if batch.get("广场女神像"):
-        logging.info("广场女神像已移至每日结算的玩法奖励，可在任务卡单独执行。")
+    batch.pop("广场女神像", None)
+    batch.pop("自动PVP", None)
     batch.update({
         "每日结算": hunt or gacha or batch.get("每日结算", False),
-        "广场女神像": False,
         VERSION_KEY: 2,
     })
     # Mark the batch last so an interrupted two-file migration can be repeated.

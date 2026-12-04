@@ -91,18 +91,20 @@ def _any_batch_child_due(batch, executor, history, schedule_store, now=None) -> 
     """Whether any enabled batch child still needs to run today and is due."""
     from src.tasks.run_history import configuration_scope
 
-    for child in getattr(batch, "child_tasks", ()) or ():
-        if not bool(batch.config.get(child.config_key, getattr(child, "default_enabled", True))):
+    for group in getattr(batch, "child_tasks", ()) or ():
+        if not bool(batch.config.get(group.config_key, group.default_enabled)):
             continue
-        task = executor.get_task_by_class(child.task_class)
-        if task is None:
-            continue
-        name = str(getattr(task, "name", child.config_key))
-        if history.is_completed(name, now=now, scope=configuration_scope(task)):
-            continue
-        if not schedule_store.is_due(name, now=now, scope=configuration_scope(task)):
-            continue
-        return True
+        for child in group.steps:
+            task = executor.get_task_by_class(child.task_class)
+            if task is None:
+                break
+            name = str(getattr(task, "name", child.config_key))
+            scope = configuration_scope(task)
+            if history.is_completed(name, now=now, scope=scope):
+                continue
+            if schedule_store.is_due(name, now=now, scope=scope):
+                return True
+            break
     return False
 
 

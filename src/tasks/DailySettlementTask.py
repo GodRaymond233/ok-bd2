@@ -105,7 +105,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self.name = SETTLEMENT_NAME
         self.description = (
             "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，"
-            "再点一键进行并核对消耗。"
+            "再点一键进行并核对消耗。一键日常会接着使用免费鸡尾酒进行镜中之战。"
         )
         self.icon = TaskIcon.COMPLETED
         self.group_name = "日常/周常"
