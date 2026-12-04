@@ -15,6 +15,8 @@ from src.utils.image_utils import read_template_image, template_match_response
 MIN_SCORE = 0.70
 MIN_MARGIN = 0.15
 SCALES = (0.97, 1.0, 1.03)
+CHARACTER_ART_SCALES = (0.65, 0.68, 0.71, 0.74)
+CHARACTER_BADGE_OFFSET_X = -44
 COMPETITOR_MARGIN_PIXELS = 54
 BADGE_CENTER_OFFSET_X = 10
 BADGE_SIDE = 29
@@ -36,11 +38,12 @@ class EventCardDetection:
     reason: str = ""
 
 
-@lru_cache(maxsize=32)
-def _template(number: int, scale: float) -> np.ndarray | None:
+@lru_cache(maxsize=64)
+def _template(number: int, scale: float, compact: bool = False) -> np.ndarray | None:
+    suffix = "_character" if compact and number == 1 else ""
     path = (
         Path(__file__).resolve().parents[3] / "recognition-assets" / "template-assets"
-        / "quick_switch_cartridges" / f"event_cartridge_art_{number:02d}.png"
+        / "quick_switch_cartridges" / f"event_cartridge_art_{number:02d}{suffix}.png"
     )
     image = read_template_image(path)
     if image is None:
@@ -52,7 +55,9 @@ def _template(number: int, scale: float) -> np.ndarray | None:
     )
 
 
-def find_card(frame: np.ndarray, number: int, row=DEFAULT_ROW) -> EventCardDetection:
+def find_card(
+    frame: np.ndarray, number: int, row=DEFAULT_ROW, *, compact=False,
+) -> EventCardDetection:
     if frame is None or frame.ndim != 3 or frame.shape[2] < 3 or frame.shape[0] < 100:
         return EventCardDetection(None, reason="活动卡带画面无效")
     factor = frame.shape[0] / FHD_1080.height
@@ -68,23 +73,26 @@ def find_card(frame: np.ndarray, number: int, row=DEFAULT_ROW) -> EventCardDetec
     def best(candidate, left=0, right=None):
         region = band[:, left:right]
         found = None
-        for scale in SCALES:
-            template = _template(candidate, scale)
-            if template is None:
-                return None
-            height, width = template.shape[:2]
-            if region.shape[0] < height or region.shape[1] < width:
-                continue
-            response = template_match_response(region, template)
-            _, score, _, location = cv2.minMaxLoc(response)
-            if found is None or score > found[0]:
-                found = (float(score), left + location[0], location[1], width)
+        for small_art in ((False, True) if compact else (False,)):
+            scales = CHARACTER_ART_SCALES if small_art and candidate != 1 else SCALES
+            for scale in scales:
+                template = _template(candidate, scale, small_art)
+                if template is None:
+                    return None
+                height, width = template.shape[:2]
+                if region.shape[0] < height or region.shape[1] < width:
+                    continue
+                response = template_match_response(region, template)
+                _, score, _, location = cv2.minMaxLoc(response)
+                if found is None or score > found[0]:
+                    offset = CHARACTER_BADGE_OFFSET_X if small_art else BADGE_CENTER_OFFSET_X
+                    found = (float(score), left + location[0], location[1], width, offset)
         return found
 
     target = best(number)
     if target is None:
         return EventCardDetection(None, reason=f"活动卡{number}封面素材不可用")
-    score, x, _y, width = target
+    score, x, _y, width, offset = target
     if score < MIN_SCORE:
         return EventCardDetection(None, reason=f"{ABSENT_REASON_PREFIX}{number}：{score:.3f}")
     left = max(0, x - COMPETITOR_MARGIN_PIXELS)
@@ -103,8 +111,8 @@ def find_card(frame: np.ndarray, number: int, row=DEFAULT_ROW) -> EventCardDetec
         return EventCardDetection(
             None, runner, margin, f"活动卡{number}封面有歧义：{score:.3f}/{runner_score:.3f}",
         )
-    # 完成图标位于卡片左上定位点下方；封面裁切从卡片左侧30像素开始。
-    center = (round((x + BADGE_CENTER_OFFSET_X) * factor), round(row.offset(63) * height))
+    # 角色页把插画缩到卡片右侧，完成图标仍以左上数字徽章为锚点。
+    center = (round((x + offset) * factor), round(row.offset(63) * height))
     side = max(1, round(BADGE_SIDE * factor))
     result = MatchResult(
         score, (center[0] - side // 2, center[1] - side // 2),

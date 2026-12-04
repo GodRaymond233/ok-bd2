@@ -197,6 +197,34 @@ class NavigationImageTest(unittest.TestCase):
                     missing = find_card(absent, card.number, CartridgeRow(873 / 1080))
                     self.assertIsNone(missing.result)
 
+    def test_event_covers_in_character_row_keep_logical_identity_and_badge_geometry(self):
+        source = load_bgr(ROOT / "tests/fixtures/quick_switch/character_events_20261204_fhd.png")
+        for width, height in ((1280, 720), (1440, 812), (1600, 900),
+                              (1920, 1080), (2560, 1440)):
+            frame = cv2.resize(source, (width, height))
+            navigator = frame_navigator(frame)
+            navigator._badge_category = "event"
+            navigator._panel_row = (frame.shape[:2], CartridgeRow(836 / 1080))
+            for number, x in ((1, 1173), (2, 1353), (3, 1533), (5, 1713)):
+                with self.subTest(size=(width, height), number=number):
+                    found, reason = navigator._find_story_badge(frame, number)
+                    self.assertIsNotNone(found, reason)
+                    self.assertEqual(number, found.best.number)
+                    self.assertAlmostEqual(x * width / 1920, found.best.result.center[0], delta=5)
+                    self.assertTrue(navigator._story_card_target_visible(frame, found))
+                    missing = frame.copy()
+                    missing[:, round((x - 30) * width / 1920):
+                            round((x + 145) * width / 1920)] = 0
+                    result = find_card(missing, number, CartridgeRow(836 / 1080), compact=True)
+                    self.assertIsNone(result.result)
+
+        panel = Mock()
+        panel.select.return_value = True
+        navigator._quick_switch_panel = Mock(return_value=panel)
+        navigator._cartridge_category_confirmed = Mock(return_value=True)
+        self.assertTrue(navigator._select_cartridge_category("event"))
+        panel.select.assert_called_once_with("角色游戏卡")
+
     def test_real_map_page_fixtures_are_mutually_exclusive_across_resolutions(self):
         fixtures = ROOT / "tests/fixtures/map_trade/map_pages"
         cases = {

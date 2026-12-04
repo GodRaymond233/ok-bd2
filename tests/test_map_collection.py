@@ -388,7 +388,7 @@ def _event_bar_frame(*, held=True):
 
 
 class EventCardAbsenceTest(unittest.TestCase):
-    """Only valid low-score covers on a reconfirmed event tab mean "not held"."""
+    """Only a complete character-row scan can establish an absent event cover."""
 
     def make_navigator(self, frames, *, page_after=True, tab_after=True):
         clock = [0.0]
@@ -407,6 +407,12 @@ class EventCardAbsenceTest(unittest.TestCase):
         navigator._wait_for_quick_switch_page = Mock(side_effect=[True, page_after])
         navigator._wait_for_cartridge_category = Mock(side_effect=[True, tab_after])
         navigator.return_home = Mock(return_value=NavigationResult(True, ScreenState.HOME))
+
+        def scroll(*args, require_movement=True, **kwargs):
+            navigator._cartridge_bar_at_edge = require_movement
+            return not require_movement
+
+        navigator._scroll_cartridge_bar = Mock(side_effect=scroll)
         patcher = patch.object(navigator_story, "monotonic", lambda: clock[0])
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -421,7 +427,7 @@ class EventCardAbsenceTest(unittest.TestCase):
             ("solid capture", [solid], True, True, False, False),
             ("invalid frame inside the window", [None, absent], True, True, False, False),
             ("page lost after the scan", [absent], False, True, False, True),
-            ("event tab lost after the scan", [absent], True, False, False, True),
+            ("character tab lost after the scan", [absent], True, False, False, True),
         ):
             with self.subTest(name):
                 navigator = self.make_navigator(frames, page_after=page_after, tab_after=tab_after)
@@ -434,6 +440,20 @@ class EventCardAbsenceTest(unittest.TestCase):
                 )
                 if expected:
                     navigator._wait_for_cartridge_category.assert_called_with(category="event")
+
+        # A cover beyond the initial viewport must be found by scrolling.
+        navigator = self.make_navigator([absent, _event_bar_frame()])
+        located = navigator._locate_story_card("Q_ep1")
+        self.assertNotIsInstance(located, NavigationResult)
+        navigator._scroll_cartridge_bar.assert_called_once()
+        self.assertFalse(navigator._scroll_cartridge_bar.call_args.kwargs["require_movement"])
+        self.assertFalse(navigator._event_card_scan_absent)
+
+        # An incomplete scan must not retire an owned card from the weekly scope.
+        navigator = self.make_navigator([absent])
+        navigator._scroll_cartridge_bar.side_effect = None
+        navigator._scroll_cartridge_bar.return_value = False
+        self.assertFalse(navigator._locate_story_card("Q_ep1").card_not_found)
 
         # A held event and a missing story card both stay in the weekly scope.
         navigator = self.make_navigator([_event_bar_frame()])

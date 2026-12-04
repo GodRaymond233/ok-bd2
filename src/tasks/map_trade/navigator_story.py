@@ -33,7 +33,6 @@ from src.tasks.map_trade.navigator_constants import (
     CHARACTER_BADGE_MIN_SCORE,
     CHARACTER_BADGE_SPECS,
     CHARACTER_BADGE_WINDOW,
-    EVENT_CARD_SCAN_SECONDS,
     FIRST_CARD_CONFIRM_REGION,
     FIRST_CARD_INSERT_REGION,
     FIRST_CARD_SKIP_TEMPLATE,
@@ -96,7 +95,7 @@ from src.tasks.map_trade.navigator_constants import (
 from src.tasks.map_trade.vision import Vision, normalize_text
 from src.tasks.quick_switch_panel import QuickSwitchPanel
 from src.utils.calibration import FHD_1080
-from src.utils.cartridge_quick_switch import DEFAULT_ROW, EVENT_CATEGORY_LABEL
+from src.utils.cartridge_quick_switch import DEFAULT_ROW
 from src.utils.image_utils import stabilize_template_match
 
 # 从箱庭点击快速切换按钮的统一识别窗口与点击后停顿。
@@ -107,7 +106,7 @@ CARTRIDGE_SCROLL_OBSERVATIONS = 12
 CARTRIDGE_SCROLL_STABLE_DIFFERENCE = 1.5
 CARTRIDGE_SCROLL_MOVEMENT_DIFFERENCE = 2.0
 CARTRIDGE_SCROLL_POLL_SECONDS = 0.15
-CATEGORY_LABELS = {"story": "剧情游戏卡", "event": EVENT_CATEGORY_LABEL, "character": "角色游戏卡"}
+CATEGORY_LABELS = {"story": "剧情游戏卡", "event": "角色游戏卡", "character": "角色游戏卡"}
 
 
 class StoryCardNavigationMixin:
@@ -347,20 +346,13 @@ class StoryCardNavigationMixin:
     def _select_cartridge_category(self, category="story"):
         label = CATEGORY_LABELS[category]
         panel = self._quick_switch_panel()
-        if category == "event":
-            self._event_tab_absent = False
         if not panel.select(label):
-            if panel.absent == EVENT_CATEGORY_LABEL:
-                self._event_tab_absent = True
-                self._status("卡带类别选择", "未出现活动游戏卡页签")
             return False
         return self._cartridge_category_confirmed(self.vision.capture(), category)
 
     def _ensure_cartridge_category(self, category: str) -> bool:
         if self._select_cartridge_category(category):
             return True
-        if category == "event" and getattr(self, "_event_tab_absent", False):
-            return False
         # 类别页消失后只在连续确认箱庭时重开一次，不递归进入分类恢复。
         if not self._wait_for_current_sandbox().success:
             return False
@@ -375,6 +367,8 @@ class StoryCardNavigationMixin:
         self, amount, *, count, interval, after_sleep, require_movement=True,
     ) -> bool:
         """Scroll without selecting a card, then confirm a stable selector."""
+
+        self._cartridge_bar_at_edge = False
 
         def sample(frame):
             height = frame.shape[0]
@@ -413,6 +407,7 @@ class StoryCardNavigationMixin:
                     float(np.mean(np.abs(current - baseline)))
                     >= CARTRIDGE_SCROLL_MOVEMENT_DIFFERENCE
                 )
+                self._cartridge_bar_at_edge = not has_moved
                 self._status(
                     "卡带滚轮", "列表已稳定且发生位移" if has_moved else "列表已稳定但未位移",
                 )
@@ -1050,7 +1045,7 @@ class StoryCardNavigationMixin:
         if getattr(self, "_badge_category", "story") == "character":
             return self._find_character_badge(frame, target_number)
         if getattr(self, "_badge_category", "story") == "event":
-            check = event_card_art.find_card(frame, target_number, self._row(frame))
+            check = event_card_art.find_card(frame, target_number, self._row(frame), compact=True)
             self._status(
                 "活动卡带封面", check.reason or f"{target_number}: margin={check.margin:.3f}",
             )
@@ -1502,15 +1497,20 @@ class StoryCardNavigationMixin:
             scan_steps = QUICK_SWITCH_SCROLL_SCAN_STEPS
 
         last_reason = "未执行识别"
+        event_scan = getattr(self, "_badge_category", "story") == "event"
+        valid_absences = True
 
         def scan_current_page() -> tuple[np.ndarray, StoryBadgeDetection] | None:
-            nonlocal last_reason
+            nonlocal last_reason, valid_absences
             frame = self.vision.capture()
             detection, last_reason = self._find_story_badge(frame, target_number)
             if detection is None:
+                if event_scan and not event_card_art.is_absent_reason(last_reason):
+                    valid_absences = False
                 self._status("剧情角标", f"{target_number}: {last_reason}")
                 return None
             if not self._story_card_target_visible(frame, detection):
+                valid_absences = False
                 last_reason = "角标已命中，但卡带框架被客户区边缘截断"
                 self._status("卡带完成度", last_reason)
                 return None
@@ -1525,18 +1525,6 @@ class StoryCardNavigationMixin:
                 ),
             )
             return frame, detection
-
-        if getattr(self, "_badge_category", "story") == "event":
-            # 只有扫描窗口内每一帧都是有效画面里的封面低分，才可能表示未持有。
-            self._event_card_scan_absent = True
-            end_at = monotonic() + EVENT_CARD_SCAN_SECONDS
-            while True:
-                found = scan_current_page()
-                if found is None and not event_card_art.is_absent_reason(last_reason):
-                    self._event_card_scan_absent = False
-                if found is not None or monotonic() >= end_at:
-                    return found
-                self.task.sleep(PROBE_STORY_BADGE_CONFIRM_SECONDS)
 
         found = scan_current_page()
         if found is not None:
@@ -1579,6 +1567,9 @@ class StoryCardNavigationMixin:
                 interval=QUICK_SWITCH_SCROLL_INTERVAL,
                 after_sleep=QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
             ):
+                self._event_card_scan_absent = (
+                    event_scan and valid_absences and getattr(self, "_cartridge_bar_at_edge", False)
+                )
                 return None
 
         self.task.log_warning(
@@ -1962,8 +1953,7 @@ class StoryCardNavigationMixin:
                 return NavigationResult(
                     False,
                     ScreenState.CARD_MENU,
-                    ("未出现活动游戏卡页签" if category == "event"
-                     and getattr(self, "_event_tab_absent", False) else "未确认目标类别"),
+                    f"未确认{CATEGORY_LABELS[category]}类别",
                 )
         else:
             returned = self.return_home()
@@ -2002,10 +1992,9 @@ class StoryCardNavigationMixin:
     def _event_card_confirmed_absent(self) -> bool:
         """Treat a missed event card as not held only on positive evidence.
 
-        Every scanned frame must be a valid quick-switch frame whose target
-        cover scored below the threshold, and the quick-switch page and the
-        event tab must still be confirmed after the scan; an invalid capture,
-        an ambiguous cover or a page that changed stays an ordinary failure.
+        Scan the character row from its high-number edge to its low-number edge.
+        Every frame must have a valid, unambiguous absent cover, and the category
+        must still be confirmed after the scan.
         """
         if not getattr(self, "_event_card_scan_absent", False):
             return False

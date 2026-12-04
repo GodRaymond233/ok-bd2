@@ -78,7 +78,6 @@ class Collector(SkillExecutionMixin):
         """按顺序采集 ``cards``（默认剧情与角色卡）；单章模式在新完成一张卡带后停止。"""
         self._completed_this_run = 0
         self._count_actions_seen.clear()
-        self.navigator._event_tab_absent = False
         self._last_summon_press = None
         self._skill_layout_checked = False
         self._quota_checks.clear()
@@ -142,11 +141,6 @@ class Collector(SkillExecutionMixin):
         skipped_cards: list[str] = []
         finished = None
         for card in self._scope_cards:
-            if (card.category == "event" and self.navigator._event_tab_absent is True
-                    and not self._card_complete(card)):
-                failures.append(f"{card.label}：未出现活动游戏卡页签")
-                skipped_cards.append(card.label)
-                continue
             was_complete = only_once and self._card_complete(card)
             outcome = self.collect_card(
                 card, card_retries=card_retries, battle_actions=battle_actions,
