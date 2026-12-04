@@ -15,7 +15,6 @@ from src.utils.image_utils import read_template_image, template_match_response
 MIN_SCORE = 0.70
 MIN_MARGIN = 0.15
 SCALES = (0.97, 1.0, 1.03)
-CHARACTER_ART_SCALES = (0.65, 0.68, 0.71, 0.74)
 CHARACTER_BADGE_OFFSET_X = -44
 COMPETITOR_MARGIN_PIXELS = 54
 BADGE_CENTER_OFFSET_X = 10
@@ -38,9 +37,9 @@ class EventCardDetection:
     reason: str = ""
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=32)
 def _template(number: int, scale: float, compact: bool = False) -> np.ndarray | None:
-    suffix = "_character" if compact and number == 1 else ""
+    suffix = "_character" if compact else ""
     path = (
         Path(__file__).resolve().parents[3] / "recognition-assets" / "template-assets"
         / "quick_switch_cartridges" / f"event_cartridge_art_{number:02d}{suffix}.png"
@@ -74,8 +73,7 @@ def find_card(
         region = band[:, left:right]
         found = None
         for small_art in ((False, True) if compact else (False,)):
-            scales = CHARACTER_ART_SCALES if small_art and candidate != 1 else SCALES
-            for scale in scales:
+            for scale in SCALES:
                 template = _template(candidate, scale, small_art)
                 if template is None:
                     return None

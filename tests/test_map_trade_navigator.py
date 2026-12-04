@@ -198,25 +198,35 @@ class NavigationImageTest(unittest.TestCase):
                     self.assertIsNone(missing.result)
 
     def test_event_covers_in_character_row_keep_logical_identity_and_badge_geometry(self):
-        source = load_bgr(ROOT / "tests/fixtures/quick_switch/character_events_20261204_fhd.png")
-        for width, height in ((1280, 720), (1440, 812), (1600, 900),
-                              (1920, 1080), (2560, 1440)):
-            frame = cv2.resize(source, (width, height))
-            navigator = frame_navigator(frame)
-            navigator._badge_category = "event"
-            navigator._panel_row = (frame.shape[:2], CartridgeRow(836 / 1080))
-            for number, x in ((1, 1173), (2, 1353), (3, 1533), (5, 1713)):
-                with self.subTest(size=(width, height), number=number):
-                    found, reason = navigator._find_story_badge(frame, number)
-                    self.assertIsNotNone(found, reason)
-                    self.assertEqual(number, found.best.number)
-                    self.assertAlmostEqual(x * width / 1920, found.best.result.center[0], delta=5)
-                    self.assertTrue(navigator._story_card_target_visible(frame, found))
-                    missing = frame.copy()
-                    missing[:, round((x - 30) * width / 1920):
-                            round((x + 145) * width / 1920)] = 0
-                    result = find_card(missing, number, CartridgeRow(836 / 1080), compact=True)
-                    self.assertIsNone(result.result)
+        fixtures = (
+            ("character_events_20261204_fhd.png", 836,
+             ((1, 1173), (2, 1353), (3, 1533), (5, 1713))),
+            ("character_events_all_20261204_fhd.png", 834,
+             ((1, 694), (2, 874), (3, 1054), (5, 1234), (7, 1414))),
+        )
+        for filename, row_y, targets in fixtures:
+            source = load_bgr(ROOT / "tests/fixtures/quick_switch" / filename)
+            row = CartridgeRow(row_y / 1080)
+            for width, height in ((1280, 720), (1440, 812), (1600, 900),
+                                  (1920, 1080), (2560, 1440)):
+                frame = cv2.resize(source, (width, height))
+                navigator = frame_navigator(frame)
+                navigator._badge_category = "event"
+                navigator._panel_row = (frame.shape[:2], row)
+                for number, x in targets:
+                    with self.subTest(source=filename, size=(width, height), number=number):
+                        found, reason = navigator._find_story_badge(frame, number)
+                        self.assertIsNotNone(found, reason)
+                        self.assertEqual(number, found.best.number)
+                        self.assertAlmostEqual(
+                            x * width / 1920, found.best.result.center[0], delta=5,
+                        )
+                        self.assertTrue(navigator._story_card_target_visible(frame, found))
+                        missing = frame.copy()
+                        missing[:, round((x - 30) * width / 1920):
+                                round((x + 145) * width / 1920)] = 0
+                        result = find_card(missing, number, row, compact=True)
+                        self.assertIsNone(result.result)
 
         panel = Mock()
         panel.select.return_value = True
