@@ -14,6 +14,7 @@ from src.tasks.mission_rewards import (
 from src.utils.image_utils import read_template_image
 
 PASS_PAGE_STATES = ("list", "claim", "empty")
+MAX_PASS_TABS = 3
 
 
 class MissionRewardTask(MailboxTaskBase):
@@ -95,18 +96,38 @@ class MissionRewardTask(MailboxTaskBase):
                 if view.section == section and view.state == "claim":
                     if clicks >= limit:
                         return False
-                    self.operate_click(*view.point, after_sleep=.6)
+                    if not self._click_reward_point(view, read_view):
+                        return False
                     clicks += 1
                     self.info_set(f"{section}领取点击次数", clicks)
                     next_click = monotonic() + 1.5
                 elif view.state == "popup" and (clicks or not season_pass):
                     if closes >= limit * 2:
                         return False
-                    self.operate_click(*view.point, after_sleep=.6)
+                    if not self._click_reward_point(view, read_view):
+                        return False
                     closes += 1
                     next_click = monotonic() + 1.0
             self.sleep(.5)
         return False
+
+    def _click_reward_point(self, view, read_view):
+        first = True
+
+        def locate_and_click():
+            nonlocal first
+            current = view if first else read_view()[0]
+            first = False
+            if (
+                current.state != view.state
+                or current.section != view.section
+                or current.point is None
+            ):
+                return False
+            self.operate_click(*current.point, after_sleep=.6)
+            return True
+
+        return self.click_relocating_unsent(locate_and_click)
 
     def _claim_missions(self, sections):
         for section in sections:
@@ -158,19 +179,28 @@ class MissionRewardTask(MailboxTaskBase):
         return view, boxes, frame
 
     def _return_from_pass(self):
+        return self._return_from_reward_page(
+            self._read_pass_view, lambda view: view.state in PASS_PAGE_STATES, "通行证",
+        )
+
+    def _return_from_missions(self):
+        return self._return_from_reward_page(
+            self._read_view, lambda view: view.section in SECTIONS, "任务页",
+        )
+
+    def _return_from_reward_page(self, read_view, on_reward_page, name):
         deadline = monotonic() + max(1.0, float(self.config.get("页面等待秒数", 12)))
         attempts = 0
         next_back = 0.0
         while monotonic() < deadline:
-            view, _, frame = self._read_pass_view()
-            if view.state in PASS_PAGE_STATES:
-                # 主页底图仍可被 OCR 读到。先用通行证页自己的返回控件。
+            view, _, frame = read_view()
+            if on_reward_page(view):
                 if attempts < 2 and monotonic() >= next_back:
                     if self._click_top_left_back(frame, attempts + 1):
                         attempts += 1
                         next_back = monotonic() + 2.0
-            elif view.state != "popup" and self._frame_confirms_home(frame, "通行证返回主页确认"):
-                self.info_set("通行证返回主页", "已确认主页")
+            elif view.state != "popup" and self._frame_confirms_home(frame, f"{name}返回主页确认"):
+                self.info_set(f"{name}返回主页", "已确认主页")
                 return True
             self.sleep(.5)
         return False
@@ -192,6 +222,23 @@ class MissionRewardTask(MailboxTaskBase):
             self.sleep(.5)
         return None
 
+    def _select_pass_tab(self, section, view):
+        def locate_and_click():
+            nonlocal view
+            current = view if view is not None else self._wait_pass_page()
+            view = None
+            if current is None:
+                return False
+            if current.section == section and current.state in ("claim", "empty"):
+                return True
+            point = dict(current.tabs).get(section)
+            if point is None:
+                return False
+            self.operate_click(*point, name=section, after_sleep=.6)
+            return True
+
+        return self.click_relocating_unsent(locate_and_click)
+
     def _claim_season_passes(self):
         view, boxes, frame = self._read_pass_view()
         if view.state not in PASS_PAGE_STATES:
@@ -210,7 +257,7 @@ class MissionRewardTask(MailboxTaskBase):
         if view is None:
             return self._fail("进入通行证页")
         ordered_tabs = sorted(view.tabs, key=lambda item: item[1][1])
-        sections = tuple(name for name, _ in ordered_tabs[:2])
+        sections = tuple(name for name, _ in ordered_tabs[:MAX_PASS_TABS])
         if not sections:
             self.info_set("通行证领奖", "当前没有可检查的赛季或角色通行证")
         for index, section in enumerate(sections):
@@ -218,11 +265,8 @@ class MissionRewardTask(MailboxTaskBase):
                 view = self._wait_pass_page()
                 if view is None:
                     return self._fail(f"{section}入口识别")
-            if view.section != section or view.state == "list":
-                point = dict(view.tabs).get(section)
-                if point is None:
-                    return self._fail(f"{section}入口识别")
-                self.operate_click(*point, name=section, after_sleep=.6)
+            if not self._select_pass_tab(section, view):
+                return self._fail(f"{section}入口识别")
             if self._wait_pass_page(section) is None:
                 return self._fail(f"{section}等级奖励页识别")
             if not self._claim_section(section, season_pass=True):
@@ -243,7 +287,7 @@ class MissionRewardTask(MailboxTaskBase):
         self.info_set("状态", "开始领取每日及每周奖励。")
         if sections and not self._claim_missions(sections):
             return False
-        if sections and not self.auto_return_main_home(notify_failure=False):
+        if sections and not self._return_from_missions():
             return self._fail("返回主页")
         if season_pass and not self._claim_season_passes():
             return False
