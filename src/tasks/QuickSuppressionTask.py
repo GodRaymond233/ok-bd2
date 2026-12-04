@@ -30,9 +30,6 @@ SUPPRESSION_POINTS = {
     "4号位": (0.875, 0.6851851851851852),
     "5号位": (0.9333333333333333, 0.7324074074074074),
 }
-QUICK_SWITCH_POINT = (0.4739583333333333, 0.9259259259259259)
-CHAPTER_TWO_POINT = (0.45364583333333336, 0.8981481481481481)
-CHAPTER_ONE_POINT = (0.359375, 0.9018518518518519)
 NEW_CARTRIDGE_NOTICE = "立刻前往探索告示板"
 
 
@@ -129,16 +126,19 @@ class QuickSuppressionTask(BaseBD2Task):
 
         self.info_set("当前阶段", f"开启{slot}压制并切换第二章")
         self.operate_click(*suppression_point, after_sleep=2.0)
-        if not self._switch_chapter("第二章", CHAPTER_TWO_POINT):
+        if not self._switch_chapter("第二章", 2):
             return False
 
         self.info_set("当前阶段", f"开启{slot}压制并切换第一章")
         self.operate_click(*suppression_point, after_sleep=2.0)
-        return self._switch_chapter("第一章", CHAPTER_ONE_POINT)
+        return self._switch_chapter("第一章", 1)
 
-    def _switch_chapter(self, chapter_name: str, chapter_point: tuple[float, float]) -> bool:
-        self.operate_click(*QUICK_SWITCH_POINT, after_sleep=2.0)
-        self.operate_click(*chapter_point)
+    def _switch_chapter(self, chapter_name: str, number: int) -> bool:
+        from src.tasks.map_trade.navigator import Navigator
+
+        navigator = Navigator(self, self._quick_vision())
+        if not navigator.click_chapter_from_sandbox(number):
+            return False
 
         if not self._wait_for_loading_cycle(chapter_name):
             return False

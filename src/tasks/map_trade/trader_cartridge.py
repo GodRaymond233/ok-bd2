@@ -6,6 +6,7 @@ from time import monotonic
 
 import numpy as np
 
+from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade.data import (
     SHOP_CARTRIDGE_BRIGHTNESS,
     SHOP_CARTRIDGE_PAGE_INDEX,
@@ -543,13 +544,20 @@ class ShopCartridgeNavigationMixin:
         return None
 
     def _select_purchase_cartridge(self, shop_id: str) -> bool:
-        # 点击可能被游戏吞掉（已实测点击后亮度仍停留在未选中基准），确认窗耗尽后重试一次。
-        for _attempt in range(2):
+        def select():
             found = self._wait_for_cartridge_match(shop_id)
             if found is None:
-                return False
-            frame, spec, result = found
+                return None
+            frame, _, result = found
             self.vision.click_client(result.center, frame.shape, after_sleep=0.5)
+            return found
+
+        # 点击可能被游戏吞掉；确认窗耗尽后重新定位一次。
+        for _ in range(2):
+            found = retry_unsent_step(self.task, select)
+            if found is None:
+                continue
+            _, spec, _ = found
 
             end_at = monotonic() + SHOP_CARTRIDGE_SELECT_CONFIRM_TIMEOUT
             while monotonic() <= end_at:
@@ -573,39 +581,46 @@ class ShopCartridgeNavigationMixin:
     def _align_favorite_slots(self, shop_id: str) -> bool:
         reference = SHOP_PURCHASE_REFERENCES[shop_id]
         for slot, point in SHOP_FAVORITE_POINTS.items():
-            frame = self.vision.capture()
-            state = self._star_state(
-                frame, slot, point, expected_yellow=slot in reference.favorite_slots,
-            )
-            if state is None:
-                if slot in reference.favorite_slots:
-                    self.task.log_warning(f"买：{reference.label} #{slot} 未识别到目标商品星标。")
-                    return False
-                self._status(f"{shop_id} 收藏#{slot}", "无商品，跳过")
-                continue
-            if slot not in reference.favorite_slots:
-                if state == "gray":
-                    self._status(f"{shop_id} 空收藏#{slot}", "已是灰星")
-                    continue
-                self._status(f"{shop_id} 空收藏#{slot}", "点击取消收藏")
-                self.task.operate_click(*point, after_sleep=STAR_POST_CLICK_DELAY)
-                if not self._wait_for_star_state(slot, point, "gray"):
-                    self.task.log_warning(
-                        f"买：{reference.label} #{slot} 点击后未确认灰星或移除提示。"
-                    )
-                    return False
-                continue
+            if not retry_unsent_step(
+                self.task, self._align_single_favorite_slot, shop_id, reference, slot, point,
+            ):
+                return False
+        return True
 
-            if state == "yellow":
-                self._status(f"{shop_id} 收藏#{slot}", "已是黄星")
-                continue
-            self._status(f"{shop_id} 收藏#{slot}", "点击加入收藏")
+    def _align_single_favorite_slot(self, shop_id: str, reference, slot: int, point) -> bool:
+        frame = self.vision.capture()
+        state = self._star_state(
+            frame, slot, point, expected_yellow=slot in reference.favorite_slots,
+        )
+        if state is None:
+            if slot in reference.favorite_slots:
+                self.task.log_warning(f"买：{reference.label} #{slot} 未识别到目标商品星标。")
+                return False
+            self._status(f"{shop_id} 收藏#{slot}", "无商品，跳过")
+            return True
+        if slot not in reference.favorite_slots:
+            if state == "gray":
+                self._status(f"{shop_id} 空收藏#{slot}", "已是灰星")
+                return True
+            self._status(f"{shop_id} 空收藏#{slot}", "点击取消收藏")
             self.task.operate_click(*point, after_sleep=STAR_POST_CLICK_DELAY)
-            if not self._wait_for_star_state(slot, point, "yellow"):
+            if not self._wait_for_star_state(slot, point, "gray"):
                 self.task.log_warning(
-                    f"买：{reference.label} #{slot} 点击后未确认黄星或加入提示。"
+                    f"买：{reference.label} #{slot} 点击后未确认灰星或移除提示。"
                 )
                 return False
+            return True
+
+        if state == "yellow":
+            self._status(f"{shop_id} 收藏#{slot}", "已是黄星")
+            return True
+        self._status(f"{shop_id} 收藏#{slot}", "点击加入收藏")
+        self.task.operate_click(*point, after_sleep=STAR_POST_CLICK_DELAY)
+        if not self._wait_for_star_state(slot, point, "yellow"):
+            self.task.log_warning(
+                f"买：{reference.label} #{slot} 点击后未确认黄星或加入提示。"
+            )
+            return False
         return True
 
     def _star_spec(self, slot: int, point: tuple[float, float]) -> TemplateSpec:
@@ -691,7 +706,9 @@ class ShopCartridgeNavigationMixin:
         except KeyError:
             self.task.log_warning(f"卖：价表商店没有本地商品卡带映射：{shop}。")
             return False
-        return self._select_shop_cartridge_downward(reference.shop_id)
+        return retry_unsent_step(
+            self.task, self._select_shop_cartridge_downward, reference.shop_id,
+        )
 
     def refresh_shop_cartridge(self, shop: str) -> bool:
         """切到相邻可见卡带再切回当前卡带，促使游戏重新请求/渲染完整商品列表。"""

@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.map_trade.event_card_art import find_card
 from src.tasks.map_trade.models import (
     CARD_BY_ID,
@@ -50,6 +51,7 @@ from src.tasks.map_trade.navigator_constants import (
 )
 from src.tasks.map_trade.navigator_sandbox import TELEPORT_PAGE_ARROW_REFERENCE
 from src.tasks.map_trade.vision import Vision
+from src.utils.cartridge_quick_switch import CartridgeRow
 from tests.helpers import FakeClock
 from tests.helpers.recognition_fixtures import load_bgr
 
@@ -127,6 +129,7 @@ class NavigationImageTest(unittest.TestCase):
                 vision = Vision(task)
                 vision.click_client = lambda center, shape, **_kwargs: clicks.append(center)
                 navigator = Navigator(task, vision)
+                navigator.classify = Mock(return_value=ScreenState.UNKNOWN)
                 navigator._wait_for_quick_switch_page = lambda: page_ready
                 navigator._select_cartridge_category = lambda *_args: page_ready
                 result = navigator.open_cartridge_quick_switcher_from_sandbox(
@@ -152,6 +155,28 @@ class NavigationImageTest(unittest.TestCase):
         navigator._find_quick_switch_button.assert_not_called()
         self.assertEqual([], clicks)
 
+    def test_quick_switch_resamples_an_unsent_click_and_retries_an_unchanged_field(self):
+        clock = FakeClock()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        click = Mock(side_effect=[InputTargetChanged("未发送"), None, None])
+        navigator = frame_navigator(frame, clock, click_client=click)
+        first = MatchResult(0.98, (500, 950), (44, 36))
+        moved = MatchResult(0.98, (600, 950), (44, 36))
+        navigator._find_quick_switch_button = Mock(side_effect=[first] * 2 + [moved] * 4)
+        navigator.classify = Mock(return_value=ScreenState.SANDBOX)
+        navigator._wait_for_quick_switch_page = Mock(side_effect=[False, True])
+        navigator._wait_for_current_sandbox = Mock(
+            return_value=NavigationResult(True, ScreenState.SANDBOX),
+        )
+        navigator._ensure_cartridge_category = Mock(return_value=True)
+        with patch("src.tasks.map_trade.navigator_story.monotonic", clock):
+            result = navigator.open_cartridge_quick_switcher_from_sandbox(
+                sandbox_already_confirmed=True,
+            )
+        self.assertTrue(result.success)
+        self.assertEqual([first.center, moved.center, moved.center],
+                         [c.args[0] for c in click.call_args_list])
+
     def test_event_cover_replay_handles_playing_card_scaling_and_absence(self):
         band = load_bgr(ROOT / "tests/fixtures/quick_switch/event_bar_video_1080.png")
         source = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -160,7 +185,7 @@ class NavigationImageTest(unittest.TestCase):
             frame = cv2.resize(source, None, fx=scale, fy=scale)
             for index, card in enumerate(EVENT_CARDS):
                 with self.subTest(scale=scale, card=card.card_id):
-                    found = find_card(frame, card.number)
+                    found = find_card(frame, card.number, CartridgeRow(873 / 1080))
                     self.assertIsNotNone(found.result, found.reason)
                     self.assertAlmostEqual(
                         (117 + 180 * index) * scale, found.result.center[0], delta=5
@@ -169,7 +194,8 @@ class NavigationImageTest(unittest.TestCase):
                     absent[
                         :, round((90 + 180 * index) * scale) : round((250 + 180 * index) * scale)
                     ] = 0
-                    self.assertIsNone(find_card(absent, card.number).result)
+                    missing = find_card(absent, card.number, CartridgeRow(873 / 1080))
+                    self.assertIsNone(missing.result)
 
     def test_real_map_page_fixtures_are_mutually_exclusive_across_resolutions(self):
         fixtures = ROOT / "tests/fixtures/map_trade/map_pages"

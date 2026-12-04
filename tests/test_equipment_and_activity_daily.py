@@ -27,10 +27,7 @@ from src.tasks.equipment_daily import (
 )
 from src.tasks.EquipmentDailyTask import EquipmentDailyTask
 from src.tasks.QuickSuppressionTask import (
-    CHAPTER_ONE_POINT,
-    CHAPTER_TWO_POINT,
     NEW_CARTRIDGE_NOTICE,
-    QUICK_SWITCH_POINT,
     SUPPRESSION_POINTS,
     QuickSuppressionTask,
 )
@@ -1193,11 +1190,15 @@ class QuickSuppressionTaskTest(unittest.TestCase):
                     task._ocr_text = Mock(return_value=NEW_CARTRIDGE_NOTICE)
                     task._wait_for_loading_cycle = Mock(return_value=loaded)
                     task.operate_click = Mock()
-                    self.assertEqual(loaded, task._run_cycle(slot))
-                    first = [SUPPRESSION_POINTS[slot], QUICK_SWITCH_POINT, CHAPTER_TWO_POINT]
-                    second = [SUPPRESSION_POINTS[slot], QUICK_SWITCH_POINT, CHAPTER_ONE_POINT]
+                    task._quick_vision = Mock()
+                    with patch("src.tasks.map_trade.navigator.Navigator") as navigator:
+                        self.assertEqual(loaded, task._run_cycle(slot))
                     self.assertEqual(
-                        first + (second if loaded else []),
+                        [call(2), call(1)] if loaded else [call(2)],
+                        navigator.return_value.click_chapter_from_sandbox.call_args_list,
+                    )
+                    self.assertEqual(
+                        [SUPPRESSION_POINTS[slot]] * (2 if loaded else 1),
                         [c.args for c in task.operate_click.call_args_list],
                     )
                     self.assertEqual(2 if loaded else 0, task._ocr_text.call_count)

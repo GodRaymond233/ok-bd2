@@ -49,6 +49,7 @@ from src.tasks.map_trade.vision import (
     Vision,
     parse_used_limit,
 )
+from src.utils.cartridge_quick_switch import CartridgeRow
 from src.utils.image_utils import read_template_image, to_gray
 from src.utils.template_resolution import offline_template_scale
 from src.utils.vision_models import MatchCandidateEvidence
@@ -594,6 +595,7 @@ class MapTradeVideoRegressionTest(unittest.TestCase):
 
     def test_encoded_q5_badge_is_selected_but_q6_is_not(self) -> None:
         frame = load_fhd_bgr(FIXTURE_ROOT / "story_badge_05_encoded.png")
+        self.navigator._row = Mock(return_value=CartridgeRow(875 / 1080))
 
         q5, _q5_reason = self.navigator._find_story_badge(frame, 5)
         q6, _q6_reason = self.navigator._find_story_badge(frame, 6)
@@ -629,7 +631,9 @@ class StoryBadgeGridTest(unittest.TestCase):
     @staticmethod
     def _navigator() -> Navigator:
         task = _FixtureTask()
-        return Navigator(task, Vision(task))
+        navigator = Navigator(task, Vision(task))
+        navigator._row = Mock(return_value=CartridgeRow(875 / 1080))
+        return navigator
 
     def test_video_badges_use_real_ocr_and_recheck_card_visibility_before_click(self):
         from onnxocr.onnx_paddleocr import ONNXPaddleOcr
@@ -638,10 +642,12 @@ class StoryBadgeGridTest(unittest.TestCase):
 
         def ocr(frame, threshold, **_kwargs):
             return [
-                SimpleNamespace(name=text, confidence=confidence)
+                SimpleNamespace(name=text, confidence=confidence, x=polygon[0][0], y=polygon[0][1],
+                                width=polygon[2][0] - polygon[0][0],
+                                height=polygon[2][1] - polygon[0][1])
                 for row in engine.ocr(frame)
                 if row
-                for _polygon, (text, confidence) in row
+                for polygon, (text, confidence) in row
                 if confidence >= threshold
             ]
 
@@ -652,6 +658,7 @@ class StoryBadgeGridTest(unittest.TestCase):
         task.log_warning = lambda *_args: None
         navigator = Navigator(task, Vision(task))
         navigator.vision.capture = lambda: frame
+        navigator._row = Mock(return_value=CartridgeRow(875 / 1080))
         navigator._scroll_cartridge_bar = Mock(
             side_effect=AssertionError("target is already visible"),
         )

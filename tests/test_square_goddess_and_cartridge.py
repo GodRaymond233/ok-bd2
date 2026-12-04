@@ -21,7 +21,6 @@ from src.tasks.SquareGoddessTask import (
     GODDESS_ALREADY_COMPLETE,
     GODDESS_NAVIGATION_CLICKED,
     QUICK_SWITCH_TEMPLATE,
-    SQUARE_CARTRIDGE_SLOT_POINT,
     SQUARE_HOME_POINT,
     SQUARE_NOTICE_TEMPLATE,
     TEMPLATE_DIR,
@@ -29,14 +28,8 @@ from src.tasks.SquareGoddessTask import (
 )
 from src.utils import task_vision
 from src.utils.cartridge_quick_switch import (
-    BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
-    GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-    LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-    LIFE_GAMEPLAY_CATEGORY_POINT,
-    REFERENCE_HEIGHT,
-    REFERENCE_WIDTH,
-    category_highlight_ratio,
+    KNOWN_TAB_ORDER,
+    read_layout,
 )
 from src.utils.goddess_navigation import (
     NEW_DAILY_ICON,
@@ -63,19 +56,15 @@ def square_task():
 
 class CartridgeFixtureTest(unittest.TestCase):
     def test_only_selected_category_is_highlighted(self):
-        battle = BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION
-        life = LIFE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION
-        for name, selected, other in (("battle", battle, life), ("life", life, battle)):
+        names = [name for name in KNOWN_TAB_ORDER if name != "每周奖励"]
+        boxes = [SimpleNamespace(name=name, x=x-40, y=864, width=80, height=24)
+                 for name, x in zip(names, (117, 317, 518, 719, 920, 1121, 1322))]
+        for name, selected in (("battle", names[4]), ("life", names[5])):
             with self.subTest(category=name):
                 frame = cv2.imread(str(FIXTURES / f"{name}_gameplay_selected_fhd.png"))
-                self.assertIsNotNone(frame)
-                self.assertEqual((REFERENCE_HEIGHT, REFERENCE_WIDTH), frame.shape[:2])
-                self.assertGreaterEqual(
-                    category_highlight_ratio(frame, selected), GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO
-                )
-                self.assertLess(
-                    category_highlight_ratio(frame, other), GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO
-                )
+                layout = read_layout(frame, boxes)
+                self.assertEqual(selected, layout.selected)
+                self.assertEqual([selected], [key for key in names if layout.confirms(key, 0.05)])
 
     def test_dark_square_button_and_home_strip_across_all_three_specs(self):
         for name, expected in (("in_square_dark_button", True), ("home_bottom_strip", False)):
@@ -215,29 +204,25 @@ class GoddessNavigationTest(unittest.TestCase):
 
 class SquareGoddessTest(StageHistoryTestCase):
     def test_slot_two_requires_life_category_and_confirmed_square(self):
-        category = call(*LIFE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
-        slot = call(*SQUARE_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
+        slot = call("生活玩法游戏卡带", 2)
         for highlighted, square, expected, slots, rewards in (
-            (False, [], False, [category], 0),
-            (True, [True], True, [category, slot], 0),
-            (True, [False, True], True, [category, slot], 1),
-            (True, [False, False], False, [category, slot], 1),
+            (False, [], False, [], 0),
+            (True, [True], True, [slot], 0),
+            (True, [False, True], True, [slot], 1),
+            (True, [False, False], False, [slot], 1),
         ):
             with self.subTest(highlighted=highlighted, square=square):
                 task = square_task()
                 task.open_cartridge_quick_switcher = Mock(return_value=True)
-                task._wait_for_life_gameplay_category = Mock(return_value=highlighted)
+                task.quick_switch_panel = Mock()
+                task.quick_switch_panel.return_value.select.return_value = highlighted
                 task._wait_for_template = Mock(side_effect=square)
                 task._handle_recent_cartridge_special_pages = Mock(
                     return_value=CartridgeSpecialPageResult.HANDLED
                 )
                 self.assertIs(task._enter_square_from_home(), expected)
-                self.assertEqual(slots, task.operate_click.call_args_list)
-                self.assertEqual(
-                    [call(0.5)]
-                    + [call(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)] * int(highlighted),
-                    task.sleep.call_args_list,
-                )
+                selected_slots = task.quick_switch_panel.return_value.fixed_slot.call_args_list
+                self.assertEqual(slots, selected_slots)
                 self.assertEqual(
                     [call(allow_pvp_pages=False)] * rewards,
                     task._handle_recent_cartridge_special_pages.call_args_list,

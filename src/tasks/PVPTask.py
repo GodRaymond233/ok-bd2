@@ -22,16 +22,9 @@ from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080, HD_720, QHD_1440
 from src.utils.cartridge_quick_switch import (
-    BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
     BATTLE_GAMEPLAY_CATEGORY_LABEL,
-    BATTLE_GAMEPLAY_CATEGORY_OCR_ROI,
-    BATTLE_GAMEPLAY_CATEGORY_POINT,
-    FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
     QUICK_SWITCH_SEARCH_REGIONS,
-    RECENT_CATEGORY_LABEL,
-    STORY_CATEGORY_LABEL,
-    category_highlight_ratio,
 )
 from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
@@ -62,7 +55,6 @@ PVP_SUCCESS_LEAVE_REFERENCE_ROI = (1594, 987, 240, 66)  # 1920×1080 参考
 # effects status icon instead of leaving the hub.
 PVP_BACK_HOME_REFERENCE_POINT = (1797, 63)  # 1920×1080 参考
 PVP_HUB_NOTICE_SCREEN_ROI = (1381, 865, 62, 45)  # 2560×1440 参考
-PVP_CARTRIDGE_SLOT_POINT = (152 / REFERENCE_WIDTH, 970 / REFERENCE_HEIGHT)
 PVP_AUTO_BATTLE_SCREEN_ROI = (1470, 910, 170, 150)
 # Reference ROI for the multiplier value in the main auto-battle popup. The value
 # sits directly left of the settings gear (reference x ≈ 868 at 1280x720); the ROI
@@ -103,11 +95,6 @@ PVP_CLICK_VERIFY_ATTEMPTS = 3
 # in. Waiting for a fresh frame avoids clicking a stale/transient OCR result.
 PVP_RANK_CONFIRM_SETTLE_SECONDS = 1.5
 PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS = 2.0
-QUICK_SWITCH_PAGE_PATTERNS = (
-    RECENT_CATEGORY_LABEL,
-    STORY_CATEGORY_LABEL,
-    BATTLE_GAMEPLAY_CATEGORY_LABEL,
-)
 HOME_GACHA_OCR_ROI = HOME_GACHA_OCR_REFERENCE_ROI
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
@@ -347,15 +334,13 @@ class PVPTask(BaseBD2Task):
             return False
 
         self.info_set("当前阶段", "选择战斗玩法游戏卡带")
-        self.sleep(0.5)
-        self.operate_click(*BATTLE_GAMEPLAY_CATEGORY_POINT, after_sleep=0.0)
         if not self._wait_for_battle_gameplay_category():
             self.log_info("镜中之战：点击后未确认战斗玩法游戏卡带类别高亮。")
             return False
 
         self.info_set("当前阶段", "选择 PVP 卡带1号位")
-        self.sleep(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)
-        self.operate_click(*PVP_CARTRIDGE_SLOT_POINT, after_sleep=0.0)
+        if not self.quick_switch_panel().fixed_slot(BATTLE_GAMEPLAY_CATEGORY_LABEL, 1):
+            return False
 
         if self._wait_for_pvp_hub_after_cart(
             timeout=float(self.config.get("PVP 入场等待秒数", 30.0)),
@@ -365,67 +350,15 @@ class PVPTask(BaseBD2Task):
 
         return False
 
-    def _wait_for_battle_gameplay_category(self, interval: float = 0.5) -> bool:
-        end_at = monotonic() + float(self.config.get("玩法类别高亮确认秒数", 3.0))
-        last_text = ""
-        last_highlight_ratio = 0.0
-        while monotonic() <= end_at:
-            frame = self.capture_frame()
-            text = self._ocr_text(
-                frame,
-                name="战斗玩法游戏卡带",
-                roi=BATTLE_GAMEPLAY_CATEGORY_OCR_ROI,
-            )
-            last_text = text or last_text
-            last_highlight_ratio = category_highlight_ratio(
-                frame,
-                BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
-            )
-            self.info_set("战斗玩法游戏卡带 OCR", text or "-")
-            self.info_set("战斗玩法类别高亮", f"{last_highlight_ratio:.3f}")
-            if (
-                self._matches_any(text, [BATTLE_GAMEPLAY_CATEGORY_LABEL])
-                and last_highlight_ratio
-                >= float(
-                    self.config.get(
-                        "玩法类别高亮像素比例",
-                        GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-                    )
-                )
-            ):
-                return True
-            self.sleep(interval)
+    def _wait_for_battle_gameplay_category(self):
+        timeout = float(self.config.get("玩法类别高亮确认秒数", 3.0))
+        return self.quick_switch_panel().select(BATTLE_GAMEPLAY_CATEGORY_LABEL, timeout)
 
-        self.log_info(
-            "镜中之战：未确认战斗玩法游戏卡带类别高亮，"
-            f"highlight={last_highlight_ratio:.3f}, OCR={last_text or '-'}。"
-        )
-        return False
-
-    def _wait_for_quick_switch_page(self, interval: float = 0.5) -> bool:
+    def _wait_for_quick_switch_page(self):
         self.info_set("当前阶段", "确认卡带选择页")
-        end_at = monotonic() + float(self.config.get("卡带选择页确认等待秒数", 10.0))
-        last_text = ""
-        while monotonic() <= end_at:
-            frame = self.capture_frame()
-            text = self._ocr_text(frame, name="卡带选择页")
-            last_text = text or last_text
-            match_count = self._ocr_pattern_match_count(text, list(QUICK_SWITCH_PAGE_PATTERNS))
-            self.info_set("卡带选择页 OCR", text or "-")
-            self.info_set(
-                "卡带选择页 OCR 命中",
-                f"{match_count}/{len(QUICK_SWITCH_PAGE_PATTERNS)}",
-            )
-            if match_count == len(QUICK_SWITCH_PAGE_PATTERNS):
-                return True
-            self.sleep(interval)
-
-        self.info_set("卡带选择页 OCR", last_text or "-")
-        self.log_info(
-            "镜中之战：点击快速切换按钮后未确认卡带选择页，"
-            f"OCR={last_text or '-'}。"
-        )
-        return False
+        return bool(self.quick_switch_panel().wait_page(
+            float(self.config.get("卡带选择页确认等待秒数", 10.0)),
+        ))
 
     def _wait_for_cartridge_home(self, interval: float = 0.35) -> bool:
         self.info_set("当前阶段", "确认主页")

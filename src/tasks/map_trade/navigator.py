@@ -18,7 +18,6 @@ from src.tasks.map_trade.navigator_constants import (
     BARGAIN_CONFIRM_POINT,
     BARGAIN_POINT,
     CHAPTER_HOME_POINT,
-    CLASSIFY_CARD_MENU_CATEGORY_RELATIVE_ROI,
     CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI,
     CLASSIFY_COOKING_MATERIALS_RELATIVE_ROI,
     CLASSIFY_COOKING_TITLE_RELATIVE_ROI,
@@ -40,7 +39,6 @@ from src.tasks.map_trade.navigator_constants import (
     PROBE_QUICK_SWITCH_SCROLL_AMOUNT,
     PROBE_QUICK_SWITCH_SCROLL_COUNT,
     PROBE_QUICK_SWITCH_SCROLL_INTERVAL_SECONDS,
-    PROBE_QUICK_SWITCH_SCROLL_POINT,
     PROBE_QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
     PROBE_QUICK_SWITCH_SCROLL_STEPS,
     PROBE_STORY_BADGE_CONFIRM_SECONDS,
@@ -49,10 +47,7 @@ from src.tasks.map_trade.navigator_constants import (
     Q_SP6_BARGAIN_RECHECK_DELAY,
     Q_SP6_SHOP_PRIORITY_TIMEOUT,
     Q_SP6_STORY_NUMBER,
-    QUICK_SWITCH_CARTRIDGE_REGION,
-    QUICK_SWITCH_PAGE_KEYWORDS,
     QUICK_SWITCH_SCROLL_INTERVAL,
-    QUICK_SWITCH_SCROLL_POINT,
     QUICK_SWITCH_SCROLL_RESET_AMOUNT,
     QUICK_SWITCH_SCROLL_RESET_COUNT,
     QUICK_SWITCH_SCROLL_SETTLE_SECONDS,
@@ -90,9 +85,6 @@ from src.tasks.map_trade.navigator_constants import (
     STORY_BADGE_PIXEL_SCORE,
     STORY_BADGE_SPECS,
     STORY_BADGE_TEMPLATE_SCORE,
-    STORY_CATEGORY_HIGHLIGHT_MIN_RATIO,
-    STORY_CATEGORY_HIGHLIGHT_REGION,
-    STORY_CATEGORY_POINT,
     STORY_SANDBOX_STABLE_HITS,
     STORY_SANDBOX_SWITCH_WINDOW,
     TELEPORT_MAP_BACKWARD_TEMPLATE,
@@ -133,15 +125,11 @@ __all__ = [
     "PROBE_QUICK_SWITCH_SCROLL_AMOUNT",
     "PROBE_QUICK_SWITCH_SCROLL_COUNT",
     "PROBE_QUICK_SWITCH_SCROLL_INTERVAL_SECONDS",
-    "PROBE_QUICK_SWITCH_SCROLL_POINT",
     "PROBE_QUICK_SWITCH_SCROLL_SETTLE_SECONDS",
     "PROBE_QUICK_SWITCH_SCROLL_STEPS",
     "PROBE_STORY_BADGE_CONFIRM_SECONDS",
     "ProbedStoryCard",
-    "QUICK_SWITCH_CARTRIDGE_REGION",
-    "QUICK_SWITCH_PAGE_KEYWORDS",
     "QUICK_SWITCH_SCROLL_INTERVAL",
-    "QUICK_SWITCH_SCROLL_POINT",
     "QUICK_SWITCH_SCROLL_RESET_AMOUNT",
     "QUICK_SWITCH_SCROLL_RESET_COUNT",
     "QUICK_SWITCH_SCROLL_SETTLE_SECONDS",
@@ -178,9 +166,6 @@ __all__ = [
     "STORY_BADGE_PIXEL_SCORE",
     "STORY_BADGE_SPECS",
     "STORY_BADGE_TEMPLATE_SCORE",
-    "STORY_CATEGORY_HIGHLIGHT_MIN_RATIO",
-    "STORY_CATEGORY_HIGHLIGHT_REGION",
-    "STORY_CATEGORY_POINT",
     "STORY_SANDBOX_STABLE_HITS",
     "STORY_SANDBOX_SWITCH_WINDOW",
     "StoryBadgeCandidate",
@@ -444,15 +429,12 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
                     "界面分类卡带标题",
                     relative_roi=CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI,
                 )
-                + " "
-                + self.vision.ocr_text(
-                    frame,
-                    "界面分类卡带页",
-                    relative_roi=CLASSIFY_CARD_MENU_CATEGORY_RELATIVE_ROI,
-                )
             )
         )
-        if "游戏卡珍藏" in card_text or "剧情游戏卡" in card_text:
+        if "游戏卡珍藏" in card_text:
+            return ScreenState.CARD_MENU
+        layout = self._observe_layout(frame)
+        if layout and layout.selected:
             return ScreenState.CARD_MENU
         cooking_text = normalize_text(
             self.vision.simplify(
@@ -589,8 +571,6 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
                 name,
                 relative_roi=relative_roi,
             )
-        if tuple(keywords) == QUICK_SWITCH_PAGE_KEYWORDS:
-            text, _added = self._complete_quick_switch_labels(frame, text)
         normalized = normalize_text(self.vision.simplify(text))
         matched = sum(value in normalized for value in required)
         self._status(f"{name} OCR命中", f"{matched}/{len(required)}")

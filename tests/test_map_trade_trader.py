@@ -9,6 +9,7 @@ from unittest.mock import Mock, call, patch
 import cv2
 import numpy as np
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.map_trade.calendar import purchase_stock_date
@@ -17,6 +18,7 @@ from src.tasks.map_trade.models import (
     DEFAULT_RECIPES,
     CalendarEntry,
     MatchResult,
+    NavigationResult,
     ScreenState,
 )
 from src.tasks.map_trade.navigator import (
@@ -874,6 +876,24 @@ class PurchaseLedgerTest(StageHistoryTestCase):
 
 
 class ShopSelectionTest(unittest.TestCase):
+    def test_shop_card_selection_relocates_after_an_unsent_click(self):
+        trader = create_trader()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        first = MatchResult(.99, (550, 80), (80, 100))
+        moved = MatchResult(.99, (550, 190), (80, 100))
+        trader._wait_for_cartridge_match = Mock(side_effect=[
+            (frame, None, first), (frame, None, moved),
+        ])
+        trader.vision.click_client = Mock(side_effect=[InputTargetChanged("未发送"), None])
+        trader.vision.capture = Mock(return_value=frame)
+        trader._confirmed_shop_cartridge_detections = Mock(return_value={
+            "S1": SimpleNamespace(best=SimpleNamespace(result=moved)),
+        })
+        trader.vision.template_brightness_ratio = Mock(return_value=1.0)
+        self.assertTrue(trader._select_purchase_cartridge("S1"))
+        self.assertEqual([first.center, moved.center],
+                         [c.args[0] for c in trader.vision.click_client.call_args_list])
+
     def test_favorites_are_recorded_only_for_confirmed_pages_and_aligned_cards(self):
         pages = SHOP_CARTRIDGE_PAGES
         first_page = list(pages[0].shop_ids)
@@ -1006,6 +1026,21 @@ class ShopSelectionTest(unittest.TestCase):
 
 
 class TradeNavigationTest(unittest.TestCase):
+    def test_trade_card_retry_requires_an_unsent_click_or_confirmed_selector(self):
+        task = SimpleNamespace(config={}, info_set=Mock(), sleep=Mock())
+        nav = Navigator(task, SimpleNamespace())
+        menu = NavigationResult(False, ScreenState.CARD_MENU, "角标未确认")
+        sent = NavigationResult(True, ScreenState.CARD_MENU)
+        unknown = NavigationResult(False, ScreenState.UNKNOWN)
+        for results, expected, attempts in (
+            ([InputTargetChanged("未发送"), menu, sent], sent, 3),
+            ([unknown], unknown, 1),
+        ):
+            with self.subTest(expected=expected):
+                nav._click_trade_card_once = Mock(side_effect=results)
+                self.assertIs(expected, nav._click_trade_card("Q_sp6", after_sleep=0))
+                self.assertEqual(attempts, nav._click_trade_card_once.call_count)
+
     def test_bargain_requires_entry_text_then_a_confirmed_shop(self):
         for entry, description, shop, count, expected in (
             (False, False, False, 0, False),
@@ -1056,6 +1091,7 @@ class TradeNavigationTest(unittest.TestCase):
             threshold_for=lambda spec: spec.threshold,
             template_brightness_ratio=lambda *_args: 0.0,
             ocr_text=ocr,
+            ocr_boxes=lambda *_args, **_kwargs: [],
             simplify=lambda value: value,
         )
         navigator = Navigator(task, vision)

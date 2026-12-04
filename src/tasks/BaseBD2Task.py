@@ -1255,6 +1255,11 @@ class BaseBD2Task(BaseTask):
             self._last_home_overlay_click_ns = time.monotonic_ns()
         return True
 
+    def quick_switch_panel(self):
+        from src.tasks.quick_switch_panel import QuickSwitchPanel
+
+        return QuickSwitchPanel(self, self._quick_vision())
+
     def _quick_vision(self):
         from src.tasks.map_trade.vision import Vision
 
