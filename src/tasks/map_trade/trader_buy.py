@@ -243,10 +243,13 @@ class BuyFlowMixin:
 
         armed = run_history.read_stage(self.task, "购买全部收藏")
 
+        def same_stock():
+            return purchase_stock_date(self._current_market_time()) == stock_date
+
         def submit_current_stock():
-            if purchase_stock_date(self._current_market_time()) != stock_date:
+            if not same_stock():
                 return False
-            self.task.operate_click(*BUY_CONFIRM_POINT, after_sleep=0)
+            self.task.operate_click(*BUY_CONFIRM_POINT, after_sleep=0, retry_guard=same_stock)
             return True
 
         try:
