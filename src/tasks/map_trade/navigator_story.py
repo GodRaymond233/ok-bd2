@@ -2034,6 +2034,34 @@ class StoryCardNavigationMixin:
         return self._click_located_story_card(LocatedStoryCard(card, badge_frame, badge))
 
     def _click_located_story_card(self, located: LocatedStoryCard) -> NavigationResult:
+        result = self.click_confirmed_story_card(located)
+        if not result.success:
+            return result
+        card = located.card
+        arrival = self._wait_for_story_sandbox(card.number)
+        if arrival.success:
+            self._entered_card_id = card.card_id
+            self._navigation_menu_open = False
+            return NavigationResult(True, arrival.state, card.card_id)
+        return arrival
+
+    def click_chapter_from_sandbox(self, number: int) -> bool:
+        opened = self.open_cartridge_quick_switcher_from_sandbox(category="story")
+        if not opened.success:
+            return False
+
+        def locate():
+            self._badge_category = "story"
+            found = self._wait_for_story_badge_with_scroll(number)
+            confirmed = self._confirm_story_badge_before_click(*found) if found else None
+            if not confirmed:
+                return False
+            located = LocatedStoryCard(CARD_BY_ID[f"Q_sp{number}"], *confirmed)
+            return self.click_confirmed_story_card(located, after_sleep=0).success
+
+        return retry_unsent_step(self.task, locate)
+
+    def click_confirmed_story_card(self, located, after_sleep=1.0):
         if not located.structure.complete_region:
             return NavigationResult(False, ScreenState.CARD_MENU, "卡带结构不完整，停止点击")
         card, badge_frame, badge = located.card, located.frame, located.badge
@@ -2054,14 +2082,9 @@ class StoryCardNavigationMixin:
         self.vision.click_client(
             badge.best.result.center,
             badge_frame.shape,
-            after_sleep=1.0,
+            after_sleep=after_sleep,
         )
-        arrival = self._wait_for_story_sandbox(card.number)
-        if arrival.success:
-            self._entered_card_id = card.card_id
-            self._navigation_menu_open = False
-            return NavigationResult(True, arrival.state, card.card_id)
-        return arrival
+        return NavigationResult(True, ScreenState.CARD_MENU, card.card_id)
 
     @staticmethod
     def _story_badge_identity_is_stable(
