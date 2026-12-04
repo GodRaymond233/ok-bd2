@@ -22,6 +22,7 @@ from src.utils.home_confirmation import (
     home_confirmation_passes,
     home_gacha_ocr_with_fallback,
     home_left_column_hits,
+    home_left_column_p95_brightness,
     home_temporary_announcement_detected,
     modal_backdrop_point,
     modal_close_glyph,
@@ -402,6 +403,28 @@ def _board_frame(with_glyph=True):
 
 
 class HomeModalTest(unittest.TestCase):
+    def test_calendar_edge_cannot_brighten_home_or_dispatch_a_second_click(self):
+        task = home_task(AutoLoginTask)
+        labels = ["登录活动 第3天 第4天 第5天 购买"]
+        task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: labels[0])
+        panel = _popup_frame(with_glyph=False)
+        panel[:, :round(WIDTH * .03)] = 30
+        panel[265:320, 430:540] = 255
+        panel[165:320, 110:415] = 40
+        panel[993:1047, 110:205] = 45
+        self.assertLess(home_left_column_p95_brightness(panel), HOME_DIMMED_P95_THRESHOLD_DEFAULT)
+        clock = FakeClock()
+        clock.sleep(10)
+        signals = (False, 2, 45, "抽抽乐")
+        with patch("src.tasks.BaseBD2Task.monotonic", clock):
+            self.assertTrue(task.dismiss_home_announcement(panel, signals, "自动登录"))
+            self.assertEqual([(.01, .5)], task.clicks)
+            labels[0] = ""
+            clock.sleep(2)
+            with self.assertRaisesRegex(RuntimeError, "请手动检查"):
+                task.dismiss_home_announcement(panel, signals, "自动登录")
+            self.assertEqual(1, len(task.clicks))
+
     def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
         labels = "7天内不再显示 前往查看"
         for primary, alternate, gacha, margin, recognized, clicks in (

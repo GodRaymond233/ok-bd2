@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -608,7 +609,22 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
         visible[max(0, y - top):max(0, y + h - top),
                 max(0, x - left):max(0, x + w - left)] = False
         gray = gray[visible]
-    return float(np.percentile(gray, 95)) if gray.size else 0.0
+    brightness = float(np.percentile(gray, 95)) if gray.size else 0.0
+    # The right edge of the OCR strip can include bright signup artwork.
+    # Keep a wide crop for reading text, but corroborate its light level on exposed HUD.
+    exposed = crop[:, :round(crop.shape[1] * 305 / 430)]
+    _, _, gacha = relative_roi_frame(frame, HOME_GACHA_OCR_RELATIVE_ROI)
+    if exposed.size and gacha.size:
+        hud = max(np.percentile(to_gray(exposed), 95), np.percentile(to_gray(gacha), 95))
+        brightness = min(brightness, float(hud))
+    return brightness
+
+
+def login_reward_calendar(text):
+    if "登录活动" not in text:
+        return False
+    days = {int(day) for day in re.findall(r"第([0-9]{1,2})天", text)}
+    return any(day + 1 in days and day + 2 in days for day in days)
 
 
 def read_home_announcement(frame, vision, gacha):

@@ -46,6 +46,7 @@ from src.utils.home_confirmation import (
     home_left_column_hits,
     home_left_column_p95_brightness,
     home_temporary_announcement_detected,
+    login_reward_calendar,
     modal_backdrop_point,
     modal_cancel_point,
     modal_close_point,
@@ -986,12 +987,16 @@ class BaseBD2Task(BaseTask):
         return self._dismiss_home_modal_close(close, frame.shape[0], context)
 
     def _home_modal_close_target(
-        self, frame, bbox, *, dimmed_home, backdrop_only,
+        self, frame, bbox, *, dimmed_home, backdrop_only, calendar=False,
     ) -> _HomeModalClose | None:
         frame_h, frame_w = frame.shape[:2]
+        if calendar and bbox is not None:
+            x, y, w, h = bbox
+            backdrop_only = x <= 0 or y <= 0 or x + w >= frame_w or y + h >= frame_h
         point = None if backdrop_only else modal_close_point(bbox, frame_w, frame_h, frame=frame)
         action = "右上角关闭"
-        if not backdrop_only and point is None and (bbox is not None or dimmed_home):
+        if (not calendar and not backdrop_only and point is None
+                and (bbox is not None or dimmed_home)):
             boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
             point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
             action = "关闭文字"
@@ -1279,6 +1284,7 @@ class BaseBD2Task(BaseTask):
         return signals
 
     def _reset_home_modal_attempts(self):
+        self._login_calendar_clicked_at = None
         self._home_modal_retry = None
         self._home_modal_input_retry = None
         self._home_modal_before_click = None
@@ -1669,6 +1675,10 @@ class BaseBD2Task(BaseTask):
             left_hits=hits, required_left_hits=HOME_LEFT_COLUMN_REQUIRED_HITS,
             brightness=brightness, brightness_threshold=threshold, gacha_ocr_text=gacha,
         )
+        if dimmed_home and not update_notice:
+            if (login_reward_calendar(notice)
+                    or getattr(self, "_login_calendar_clicked_at", None) is not None):
+                return self._dismiss_login_calendar(frame, context)
         if dimmed_home and self.dismiss_home_modal_popup(frame, context=context, dimmed_home=True):
             return True
 
@@ -1702,6 +1712,26 @@ class BaseBD2Task(BaseTask):
             self.info_set("主页临时公告", f"{context}：发现预约公告，等待可识别的关闭控件。")
             return True
         return False
+
+    def _dismiss_login_calendar(self, frame, context):
+        clicked_at = getattr(self, "_login_calendar_clicked_at", None)
+        if clicked_at is not None:
+            if monotonic() - clicked_at < 1.0:
+                return True
+            self._save_flow_diagnostic("home_modal_stuck")
+            raise HomeModalStuck(f"{context}：签到卡点击后仍未确认返回首页，请手动检查。")
+        bbox = modal_panel_bbox(frame)
+        close = self._home_modal_close_target(
+            frame, bbox, dimmed_home=True, backdrop_only=False, calendar=True,
+        )
+        if close is None:
+            self.info_set("主页弹窗", "已识别登录签到卡，等待可确认的关闭位置。")
+            return True
+        previous = getattr(self, "_last_home_overlay_click_ns", None)
+        self._dismiss_home_modal_close(close, frame.shape[0], context)
+        if getattr(self, "_last_home_overlay_click_ns", None) != previous:
+            self._login_calendar_clicked_at = monotonic()
+        return True
 
     def _frame_confirms_home(self, frame, name: str) -> bool:
         return self._read_home_confirmation_signals(frame, name)[0]
