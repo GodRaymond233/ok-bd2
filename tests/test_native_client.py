@@ -421,6 +421,27 @@ class NativeWidgetsTest(unittest.TestCase):
             editor.update_config(10)
             saved = json.loads(Path(pvp_cfg.config_file).read_text("utf-8"))
             self.assertEqual(10, saved["竞技场战斗倍数"])
+            # Resetting 每日结算 restores visible daily keys while preserving standalone PVP keys.
+            pvp_cfg["允许使用非免费鸡尾酒"] = True
+            settle_cfg["每日结算米饭策略"] = "狩猎场 MAX"
+            tab.reset_button.click()
+            self.assertEqual("双倍图优先", settle_cfg["每日结算米饭策略"])
+            self.assertEqual(40, pvp_cfg["竞技场战斗倍数"])
+            self.assertTrue(pvp_cfg["允许使用非免费鸡尾酒"])
+            # Switching to 今日进度 tab swaps the detail page and hides reset.
+            tab.tabs.set_current("progress")
+            self.assertIs(tab.progress_scroll, tab.pages.currentWidget())
+            self.assertTrue(tab.reset_button.isHidden())
+            tab.tabs.set_current("settings")
+            self.assertIs(tab.task_page, tab.pages.currentWidget())
+            self.assertFalse(tab.reset_button.isHidden())
+            # Inline row play button and detail header Run button both launch the child task.
+            controller = Mock(starting=False)
+            app = SimpleNamespace(start_controller=controller)
+            with patch("src.ui.daily.og", SimpleNamespace(app=app, executor=executor)):
+                tab.rows["每日结算"].run_button.click()
+                tab.run_task_button.click()
+            self.assertEqual([settle, settle], [c.args[0] for c in controller.start.call_args_list])
             tab.routine_row.click()
             self.assertIsNone(tab.follow_up_form)
             self.assertIsNone(tab.follow_up_section)

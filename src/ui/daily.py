@@ -20,6 +20,7 @@ from ok.ui.qt.kit import (
 )
 from ok.ui.qt.kit.icons import icon as kit_icon
 from ok.ui.qt.kit.icons import icon_file
+from ok.ui.qt.kit.motion import AnimatedStackedWidget
 from ok.ui.qt.kit.theme import rgba, set_style_property
 from ok.ui.qt.tasks.config_form import ConfigForm
 from ok.ui.qt.widget.CustomTab import CustomTab
@@ -34,7 +35,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -48,12 +48,13 @@ from src.ui.task_dialogs import install_task_actions
 from src.ui.task_icons import DAILY_COLOR, GROUPS, TASK_ICONS, apply_task_icons, icon_path, tinted
 from src.ui.text import tr
 
-LIST_MIN_WIDTH = 280
-LIST_MAX_WIDTH = 320
-ROW_HEIGHT = 44
-ACTION_BAR_HEIGHT = 72
-ICON_SIZE = 20
-INCLUDE_WIDTH = 24
+# Matches ok.ui.qt.tasks.tasks_page geometry so 日常 and 任务 feel like one surface.
+LIST_WIDTH = 372
+ROW_HEIGHT = 58
+HEADER_HEIGHT = 46
+ICON_SIZE = 28
+HEADER_ICON_SIZE = 20
+INCLUDE_WIDTH = 22
 
 DAILY_TASKS = GROUPS["日常/周常"][2]
 # Rows show a state only when it says more than the check box and the name already do.
@@ -98,6 +99,7 @@ def _clock(timestamp):
 
 class ElidedLabel(Label):
     """A single line that can shrink to keep adjacent actions visible."""
+
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
         hint.setWidth(0)
@@ -109,18 +111,6 @@ class ElidedLabel(Label):
         painter = QPainter(self)
         self.style().drawItemText(painter, rect, Qt.AlignLeft | Qt.AlignVCenter, self.palette(),
                                   self.isEnabled(), text, self.foregroundRole())
-
-
-class _Rule(QWidget):
-    """The divider between the routine and its children, with room above and below."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(13)
-        theme.changed.connect(self.update)
-
-    def paintEvent(self, event):
-        QPainter(self).fillRect(4, self.height() // 2, self.width() - 8, 1, theme.color("border"))
 
 
 class _IncludeBox(QCheckBox):
@@ -205,10 +195,11 @@ class SubstepPanel(QWidget):
         self._group = None
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(6)
+        self._layout.setSpacing(8)
         self.preview = Label("", "caption", self, word_wrap=True)
         self.preview.hide()
         self._layout.addWidget(self.preview)
+        self._layout.addStretch(1)
         self.hide()
 
     def set_substeps(self, substeps, *, enabled: bool, busy: bool, active_name: str = ""):
@@ -245,7 +236,7 @@ class SubstepPanel(QWidget):
         self._signature = signature
 
         self._clear_group()
-        group = SettingGroup(tr("今日步骤状态"), self)
+        group = SettingGroup(None, self)
         for step in resolved:
             state = step["state"]
             pill_text, tone = SUBSTEP_PILLS.get(state, ("待执行", "neutral"))
@@ -309,47 +300,90 @@ class SubstepPanel(QWidget):
 
 
 class DailyRow(QPushButton):
-    """The routine (``key`` None) or one child: include box, icon, name and state."""
+    """The section header (``key`` None) or one task row styled after ``TaskRow``."""
 
     picked = Signal(object)
+    run_requested = Signal(object)
 
-    def __init__(self, key, name, stem, parent=None):
+    def __init__(self, key, name, stem, parent=None, *, description: str = ""):
         super().__init__(parent)
         self.key = key
         self.name = name
+        self._description = description
         self.artwork = tinted(stem, DAILY_COLOR) if stem else None
-        self.setObjectName("bd2DailyRow")
         self.setProperty("selected", False)
         self.setFlat(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.clicked.connect(lambda: self.picked.emit(self.key))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(ROW_HEIGHT)
-        self.icon = QLabel(self)
-        self.icon.setFixedSize(ICON_SIZE, ICON_SIZE)
+
         self.name_label = ElidedLabel(tr(name), "strong", self)
         self.dots = _SubstepDots(self)
         self.pill = Pill("", "neutral", self)
         self.pill.hide()
-        for widget in (self.icon, self.name_label, self.dots, self.pill):
-            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 10, 4)
-        layout.setSpacing(8)
+        self.subtitle_label = ElidedLabel(tr(description) if description else "", "caption", self)
+        self.run_button = None
+
         if key is None:
-            # The routine's icon sits in the include column, so every name starts on one line.
+            self.setObjectName("bd2DailyHeader")
+            self.setFixedHeight(HEADER_HEIGHT)
+            self._icon_size = HEADER_ICON_SIZE
+            self.icon = QLabel(self)
+            self.icon.setFixedSize(HEADER_ICON_SIZE, HEADER_ICON_SIZE)
             self.check = None
+            self.subtitle_label.hide()
+            for widget in (self.icon, self.name_label, self.dots, self.pill):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            layout = QHBoxLayout(self)
+            layout.setContentsMargins(14, 0, 14, 0)
+            layout.setSpacing(10)
             layout.addWidget(self.icon)
-            layout.addSpacing(INCLUDE_WIDTH - ICON_SIZE + 8 + ICON_SIZE)
+            layout.addWidget(self.name_label, 1)
+            layout.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
+            self.setObjectName("bd2DailyRow")
+            self.setFixedHeight(ROW_HEIGHT)
+            self._icon_size = ICON_SIZE
+            self.icon = QLabel(self)
+            self.icon.setFixedSize(ICON_SIZE, ICON_SIZE)
+            self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.check = _IncludeBox(self)
             self.check.setAccessibleName(tr("{name}加入一键日常").format(name=tr(name)))
             self.check.setToolTip(tr("加入一键日常"))
+            for label in (self.name_label, self.subtitle_label):
+                label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                label.setMinimumWidth(1)
+            for widget in (self.icon, self.name_label, self.dots, self.subtitle_label, self.pill):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+            sub_row = QHBoxLayout()
+            sub_row.setContentsMargins(0, 0, 0, 0)
+            sub_row.setSpacing(6)
+            sub_row.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
+            sub_row.addWidget(self.subtitle_label, 1)
+
+            text = QVBoxLayout()
+            text.setContentsMargins(0, 0, 0, 0)
+            text.setSpacing(2)
+            text.addStretch(1)
+            text.addWidget(self.name_label)
+            text.addLayout(sub_row)
+            text.addStretch(1)
+
+            self.run_button = Button(icon="play", variant="secondary", size="small", parent=self)
+            self.run_button.setFixedSize(32, 32)
+            self.run_button.setToolTip(tr("单独运行「{name}」").format(name=tr(name)))
+            self.run_button.clicked.connect(lambda: self.run_requested.emit(self.key))
+
+            layout = QHBoxLayout(self)
+            layout.setContentsMargins(10, 0, 10, 0)
+            layout.setSpacing(10)
             layout.addWidget(self.check)
             layout.addWidget(self.icon)
-        layout.addWidget(self.name_label, 1)
-        layout.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addLayout(text, 1)
+            layout.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addWidget(self.run_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.included = True
         self.paint_icon()
 
@@ -357,9 +391,8 @@ class DailyRow(QPushButton):
         if self.artwork is None:
             return
         mode = QIcon.Mode.Normal if self.included else QIcon.Mode.Disabled
-        self.icon.setPixmap(
-            self.artwork.pixmap(QSize(ICON_SIZE, ICON_SIZE), self.devicePixelRatioF(), mode)
-        )
+        size = QSize(self._icon_size, self._icon_size)
+        self.icon.setPixmap(self.artwork.pixmap(size, self.devicePixelRatioF(), mode))
 
     def set_included(self, included, editable):
         with QSignalBlocker(self.check):
@@ -367,6 +400,9 @@ class DailyRow(QPushButton):
         self.check.setEnabled(editable)
         self.included = included
         self.name_label.setEnabled(included)
+        self.subtitle_label.setEnabled(included)
+        if self.run_button is not None:
+            self.run_button.setEnabled(editable)
         self.paint_icon()
 
     def set_pill(self, text, tone="neutral"):
@@ -375,7 +411,13 @@ class DailyRow(QPushButton):
             self.pill.setText(text)
             self.pill.set_tone(tone)
 
-    def set_state(self, label, tone, reason, substeps=(), active_name=""):
+    def set_subtitle(self, text):
+        if self.key is None:
+            return
+        self.subtitle_label.setText(text)
+        self.subtitle_label.setVisible(bool(text) or not self.dots.isHidden())
+
+    def set_state(self, label, tone, reason, substeps=(), active_name="", subtitle=""):
         active_steps = [s for s in (substeps or ()) if s.get("state") != "off"]
         dot_states = [
             "running" if active_name and active_name in (s.get("label"), s.get("task_name"))
@@ -391,6 +433,7 @@ class DailyRow(QPushButton):
             elif label == "待执行":
                 pill_text = f"{done_count}/{len(dot_states)}"
         self.set_pill(pill_text, tone)
+        self.set_subtitle(subtitle or (tr(self._description) if self._description else ""))
         tip = f"{tr(self.name)} · {tr(label)}" + (f" · {tr(reason)}" if reason else "")
         if len(active_steps) > 1:
             parts = []
@@ -403,6 +446,7 @@ class DailyRow(QPushButton):
 
     def set_selected(self, selected):
         set_style_property(self, "selected", selected)
+
 
 class FailureNotice(QFrame):
     """Today's failures where they are fixed: the reasons, the report and the acknowledgement."""
@@ -492,67 +536,107 @@ class DailyTab(CustomTab):
         self.follow_up_form = None
         self.follow_up_section = None
         self.form_key = None
-        self.vBoxLayout.setContentsMargins(20, 18, 20, 0)
-        self.vBoxLayout.setSpacing(8)
+        self._active_tab_key = "settings"
+        self._tab_choice_for = None
 
+        self.vBoxLayout.setContentsMargins(20, 18, 20, 16)
+        self.vBoxLayout.setSpacing(16)
+
+        # Top page bar matching TasksPage: display title, live summary, and batch actions.
+        self.page_title = Label(tr("日常"), "display", self.view)
+        self.run_dot = StatusDot(parent=self.view)
+        self.run_state = ElidedLabel("", "secondary", self.view)
+        self.all = Button(tr("运行全部"), "play", parent=self.view)
+        self.all.setToolTip(tr("按顺序重新执行所有已勾选的任务，包括今日已完成的"))
+        self.remaining = Button(tr("仅运行未完成"), "play", "primary", parent=self.view)
+        self.remaining.setToolTip(tr("跳过今日已完成的任务"))
+        for button, mode in ((self.all, RUN_MODE_ALL), (self.remaining, RUN_MODE_INCOMPLETE)):
+            button.clicked.connect(partial(self.run_batch, mode))
+
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(12)
+        top_bar.addWidget(self.page_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        top_bar.addSpacing(4)
+        top_bar.addWidget(self.run_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        top_bar.addWidget(self.run_state, 1, Qt.AlignmentFlag.AlignVCenter)
+        top_bar.addWidget(self.all, 0, Qt.AlignmentFlag.AlignVCenter)
+        top_bar.addWidget(self.remaining, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.vBoxLayout.addLayout(top_bar)
+
+        # Left list card matching TaskSection geometry (372px width, 46px header, 58px rows).
         self.list_card = Card(self.view)
-        self.list_card.setMinimumWidth(LIST_MIN_WIDTH)
-        self.list_card.setMaximumWidth(LIST_MAX_WIDTH)
+        self.list_card.setFixedWidth(LIST_WIDTH)
         list_layout = QVBoxLayout(self.list_card)
-        list_layout.setContentsMargins(8, 8, 8, 8)
-        list_layout.setSpacing(2)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(0)
         self.routine_row = DailyRow(
             None, "一键完成日常", TASK_ICONS["DailyBatchTask"], self.list_card,
         )
         self.routine_row.picked.connect(self.select)
         list_layout.addWidget(self.routine_row)
-        self.rule = _Rule(self.list_card)
-        list_layout.addWidget(self.rule)
         self.list_scroll = _scroll_area()
         contents = QWidget()
         contents.setObjectName("scrollContents")
         self.list_layout = QVBoxLayout(contents)
-        self.list_layout.setContentsMargins(0, 0, 0, 0)
+        self.list_layout.setContentsMargins(6, 6, 6, 6)
         self.list_layout.setSpacing(2)
         self.list_layout.addStretch(1)
         self.list_scroll.setWidget(contents)
         list_layout.addWidget(self.list_scroll, 1)
         self.empty = Label(tr("未找到一键完成日常任务。"), "secondary", word_wrap=True)
+        self.empty.setContentsMargins(14, 14, 14, 14)
         self.empty.hide()
         list_layout.addWidget(self.empty)
 
+        # Right detail card matching TaskDetail: fixed header + underline tabs + scrolled pages.
         self.detail = Card(self.view)
         detail_layout = QVBoxLayout(self.detail)
         detail_layout.setContentsMargins(24, 22, 24, 20)
         detail_layout.setSpacing(14)
-        header = QVBoxLayout()
-        header.setSpacing(6)
+
+        text = QVBoxLayout()
+        text.setSpacing(6)
         self.title = Label("", "title", word_wrap=True)
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.description = Label("", "secondary", word_wrap=True)
         self.status = Label("", "caption", word_wrap=True)
         self.status.hide()
         for widget in (self.title, self.description, self.status):
-            header.addWidget(widget)
+            text.addWidget(widget)
+
+        self.run_task_button = Button(tr("运行任务"), "play", "primary", parent=self.detail)
+        self.run_task_button.clicked.connect(self.run_selected_child)
+        self.run_task_button.hide()
+
+        header = QHBoxLayout()
+        header.setSpacing(16)
+        header.addLayout(text, 1)
+        header.addWidget(self.run_task_button, 0, Qt.AlignmentFlag.AlignVCenter)
         detail_layout.addLayout(header)
-        self.body = _scroll_area()
-        body = QWidget()
-        body.setObjectName("scrollContents")
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(14)
-        self.notice = FailureNotice()
+
+        self.notice = FailureNotice(self.detail)
         self.notice.hide()
         self.notice.report.clicked.connect(self.open_report)
         self.notice.ignore.clicked.connect(self.ignore_failure)
-        body_layout.addWidget(self.notice)
-        self.substeps = SubstepPanel(body)
-        self.substeps.run_requested.connect(self.run_single_task)
-        body_layout.addWidget(self.substeps)
-        self.tabs = TabStrip("underline")
+        detail_layout.addWidget(self.notice)
+
+        self.tabs = TabStrip("underline", parent=self.detail)
         self.tabs.add_tab("settings", tr("设置"), icon="gear")
-        body_layout.addWidget(self.tabs)
-        self.pages = QStackedWidget()
+        self.tabs.add_tab("progress", tr("今日进度"), icon="file")
+        self.tabs.item("progress").hide()
+        self.tabs.current_changed.connect(self._on_tab_changed)
+        self.reset_button = Button(tr("重置配置"), "reset", "subtle", "small", parent=self.detail)
+        self.reset_button.clicked.connect(self.reset_selected_config)
+        self.reset_button.hide()
+        self.tabs.layout().addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        detail_layout.addWidget(self.tabs)
+
+        self.routine_scroll = _scroll_area()
+        routine_holder = QWidget()
+        routine_holder.setObjectName("scrollContents")
+        routine_holder_layout = QVBoxLayout(routine_holder)
+        routine_holder_layout.setContentsMargins(0, 0, 0, 0)
+        routine_holder_layout.setSpacing(0)
         self.routine_page = SettingGroup()
         self.batch_options = {}
         self.option_rows = {}
@@ -562,40 +646,42 @@ class DailyTab(CustomTab):
             switch.toggled.connect(partial(self.set_option, key))
             self.batch_options[key] = switch
             self.option_rows[key] = self.routine_page.add_row(SettingRow(tr(title), None, switch))
-        self.task_page = QWidget()
-        self.task_layout = QVBoxLayout(self.task_page)
+        routine_holder_layout.addWidget(self.routine_page)
+        routine_holder_layout.addStretch(1)
+        self.routine_scroll.setWidget(routine_holder)
+
+        self.task_page = _scroll_area()
+        self.task_contents = QWidget()
+        self.task_contents.setObjectName("scrollContents")
+        self.task_layout = QVBoxLayout(self.task_contents)
         self.task_layout.setContentsMargins(0, 0, 0, 0)
         self.task_layout.setSpacing(14)
-        self.pages.addWidget(self.routine_page)
+        self.task_layout.addStretch(1)
+        self.task_page.setWidget(self.task_contents)
+
+        self.progress_scroll = _scroll_area()
+        progress_holder = QWidget()
+        progress_holder.setObjectName("scrollContents")
+        progress_layout = QVBoxLayout(progress_holder)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(0)
+        self.substeps = SubstepPanel(progress_holder)
+        self.substeps.run_requested.connect(self.run_single_task)
+        progress_layout.addWidget(self.substeps)
+        progress_layout.addStretch(1)
+        self.progress_scroll.setWidget(progress_holder)
+
+        self.pages = AnimatedStackedWidget(Qt.Orientation.Horizontal, parent=self.detail)
+        self.pages.addWidget(self.routine_scroll)
         self.pages.addWidget(self.task_page)
-        body_layout.addWidget(self.pages)
-        body_layout.addStretch(1)
-        self.body.setWidget(body)
-        detail_layout.addWidget(self.body, 1)
+        self.pages.addWidget(self.progress_scroll)
+        detail_layout.addWidget(self.pages, 1)
 
         content = QHBoxLayout()
         content.setSpacing(16)
-        content.addWidget(self.list_card, 1)
-        content.addWidget(self.detail, 2)
+        content.addWidget(self.list_card)
+        content.addWidget(self.detail, 1)
         self.vBoxLayout.addLayout(content, 1)
-
-        self.action_bar = QWidget(self.view)
-        self.action_bar.setFixedHeight(ACTION_BAR_HEIGHT)
-        actions = QHBoxLayout(self.action_bar)
-        actions.setContentsMargins(4, 12, 0, 12)
-        actions.setSpacing(8)
-        self.run_dot = StatusDot()
-        self.run_state = ElidedLabel("", "secondary")
-        actions.addWidget(self.run_dot)
-        actions.addWidget(self.run_state, 1)
-        self.all = Button(tr("运行全部"), "play")
-        self.all.setToolTip(tr("按顺序重新执行所有已勾选的任务，包括今日已完成的"))
-        self.remaining = Button(tr("仅运行未完成"), "play", "primary")
-        self.remaining.setToolTip(tr("跳过今日已完成的任务"))
-        for button, mode in ((self.all, RUN_MODE_ALL), (self.remaining, RUN_MODE_INCOMPLETE)):
-            button.clicked.connect(partial(self.run_batch, mode))
-            actions.addWidget(button)
-        self.vBoxLayout.addWidget(self.action_bar)
 
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -614,9 +700,15 @@ class DailyTab(CustomTab):
     def apply_theme(self):
         accent = theme.accent()
         hover = theme.color("control_hover").name()
+        separator = theme.color("separator").name()
         self.list_card.setStyleSheet(
+            "QPushButton#bd2DailyHeader { background: transparent; border: 0;"
+            f" border-bottom: 1px solid {separator};"
+            " border-top-left-radius: 12px; border-top-right-radius: 12px; }"
+            f"QPushButton#bd2DailyHeader:hover {{ background: {hover}; }}"
+            f'QPushButton#bd2DailyHeader[selected="true"] {{ background: {rgba(accent, .10)}; }}'
             "QPushButton#bd2DailyRow { background: transparent; border: 1px solid transparent;"
-            " border-radius: 9px; }"
+            " border-radius: 10px; }"
             f"QPushButton#bd2DailyRow:hover {{ background: {hover}; }}"
             f'QPushButton#bd2DailyRow[selected="true"] {{ background: {rgba(accent, .12)};'
             f" border-color: {rgba(accent, .30)}; }}"
@@ -709,12 +801,68 @@ class DailyTab(CustomTab):
             og.app.start_controller.start(task)
         self.schedule_refresh()
 
+    def run_child_key(self, key):
+        if self.executor is None or self.busy():
+            return
+        task = self.child_task(key)
+        if task is not None:
+            og.app.start_controller.start(task)
+        self.schedule_refresh()
+
+    def run_selected_child(self, checked=False):
+        if self.selected is not None:
+            self.run_child_key(self.selected)
+
+    def reset_selected_config(self, checked=False):
+        if self.selected is None or self.busy():
+            return
+        task = self.child_task(self.selected)
+        if task is not None and hasattr(getattr(task, "config", None), "reset_to_default"):
+            task.config.reset_to_default()
+            if self.form is not None and hasattr(self.form, "update_config"):
+                self.form.update_config()
+        _, follow_up = self.follow_up_task(self.selected)
+        if follow_up is not None and self.follow_up_form is not None:
+            defaults = getattr(follow_up, "default_config", None) or {}
+            config = getattr(follow_up, "config", None)
+            if config is not None:
+                for key in self.follow_up_form.config_keys:
+                    if key in defaults:
+                        config[key] = defaults[key]
+                self.follow_up_form.update_config()
+        self.schedule_refresh()
+
+    def _on_tab_changed(self, tab_key):
+        self._active_tab_key = tab_key
+        self._tab_choice_for = self.selected
+        self._sync_detail_page()
+
+    def _sync_detail_page(self):
+        if self.selected is None:
+            self.pages.setCurrentWidget(self.routine_scroll)
+        elif self._active_tab_key == "progress" and not self.tabs.item("progress").isHidden():
+            self.pages.setCurrentWidget(self.progress_scroll)
+        else:
+            self.pages.setCurrentWidget(self.task_page)
+        self._sync_reset_visibility()
+
+    def _sync_reset_visibility(self):
+        can_reset = (
+            self.selected is not None
+            and self._active_tab_key == "settings"
+            and isinstance(self.form, ConfigForm)
+            and not self.form.is_empty
+        )
+        self.reset_button.setVisible(can_reset)
+
     def select(self, key):
         selected = key if key in self.rows else None
         if self.selected != selected:
-            self.body.verticalScrollBar().setValue(0)
+            for scroll in (self.routine_scroll, self.task_page, self.progress_scroll):
+                scroll.verticalScrollBar().setValue(0)
             if selected is None:
                 self.drop_form()
+            self._tab_choice_for = None
         self.selected = selected
         self.refresh()
 
@@ -789,7 +937,7 @@ class DailyTab(CustomTab):
                 changed = getattr(editor, "value_changed", None)
                 if changed is not None:
                     changed.connect(self.schedule_refresh)
-        self.task_layout.addWidget(form)
+        self.task_layout.insertWidget(0, form)
         self.form = form
         if editable and follow_up_editable:
             hidden_keys = FOLLOW_UP_HIDDEN_KEYS.get(follow_up_entry.task_class.__name__, ())
@@ -810,7 +958,7 @@ class DailyTab(CustomTab):
                     changed = getattr(editor, "value_changed", None)
                     if changed is not None:
                         changed.connect(self.schedule_refresh)
-                section = QWidget(self.task_page)
+                section = QWidget(self.task_contents)
                 section_layout = QVBoxLayout(section)
                 section_layout.setContentsMargins(0, 0, 0, 0)
                 section_layout.setSpacing(8)
@@ -821,7 +969,7 @@ class DailyTab(CustomTab):
                 )
                 section_layout.addWidget(heading)
                 section_layout.addWidget(follow_up_form)
-                self.task_layout.addWidget(section)
+                self.task_layout.insertWidget(1, section)
                 self.follow_up_section = section
                 self.follow_up_form = follow_up_form
             else:
@@ -829,12 +977,33 @@ class DailyTab(CustomTab):
         self.form_key = form_key
 
     def add_row(self, item, task_class):
-        row = DailyRow(item["key"], item["name"], TASK_ICONS.get(task_class.__name__),
-                       self.list_scroll.widget())
+        task = self.executor.get_task_by_class(task_class) if self.executor else None
+        description = str(getattr(task, "description", "") or "")
+        row = DailyRow(
+            item["key"],
+            item["name"],
+            TASK_ICONS.get(task_class.__name__),
+            self.list_scroll.widget(),
+            description=description,
+        )
         row.picked.connect(self.select)
         row.check.toggled.connect(partial(self.set_option, item["key"]))
+        row.run_requested.connect(self.run_child_key)
         self.list_layout.insertWidget(self.list_layout.count() - 1, row)
         self.rows[item["key"]] = row
+
+    def _row_subtitle(self, item, label, reason, task):
+        last = item.get("last") or {}
+        if label == "执行中":
+            return tr("正在执行")
+        if label == "失败" and reason:
+            return tr(reason)
+        if label == "已完成" and last.get("ok") and last.get("finished", 0) >= day_start_ts():
+            return tr("今日 {clock}").format(clock=_clock(last["finished"]))
+        if not item.get("enabled"):
+            return tr("未加入一键日常")
+        desc = str(getattr(task, "description", "") or "")
+        return tr(desc) if desc else ""
 
     def refresh(self):
         if self.executor is None:
@@ -849,7 +1018,7 @@ class DailyTab(CustomTab):
         busy = self.busy()
 
         self.empty.setVisible(batch is None)
-        for widget in (self.routine_row, self.rule, self.list_scroll):
+        for widget in (self.routine_row, self.list_scroll):
             widget.setVisible(batch is not None)
         children = {child.config_key: child for child in getattr(batch_task, "child_tasks", ())}
         for key in self.rows.keys() - children.keys():
@@ -863,11 +1032,22 @@ class DailyTab(CustomTab):
             if key not in self.rows:
                 self.add_row(item, children[key].task_class)
             row = self.rows[key]
+            task = self.executor.get_task_by_class(children[key].task_class)
+            label, tone, reason = states[key]
+            subtitle = self._row_subtitle(item, label, reason, task)
             row.set_included(item["enabled"], not busy)
-            row.set_state(*states[key], substeps=item.get("substeps"), active_name=active_name)
+            row.set_state(
+                label,
+                tone,
+                reason,
+                substeps=item.get("substeps"),
+                active_name=active_name,
+                subtitle=subtitle,
+            )
         if self.selected is not None and self.selected not in self.rows:
             self.drop_form()
             self.selected = None
+            self._tab_choice_for = None
         self.routine_row.set_selected(self.selected is None)
         for key, row in self.rows.items():
             row.set_selected(key == self.selected)
@@ -962,7 +1142,11 @@ class DailyTab(CustomTab):
             self.title.setText(tr(str(getattr(batch_task, "name", "一键完成日常"))))
             self.description.setText(tr(ROUTINE_NOTE) if batch_task is not None else "")
             self.status.hide()
+            self.run_task_button.hide()
             self.substeps.set_substeps((), enabled=True, busy=busy)
+            self.tabs.item("progress").hide()
+            self._active_tab_key = "settings"
+            self.tabs.set_current("settings")
             failed = [item for item in summary["items"] if states[item["key"]][1] == "danger"]
             lines = [
                 (tr(item["name"]), tr(states[item["key"]][2] or "任务未完成")) for item in failed
@@ -974,7 +1158,7 @@ class DailyTab(CustomTab):
                 record = records[-1]
                 lines = [("", failure_detail(record))]
                 heading = tr("{name}失败").format(name=tr(record["task_name"]))
-            self.pages.setCurrentWidget(self.routine_page)
+            self._sync_detail_page()
         else:
             item = items[key]
             task = self.child_task(key)
@@ -989,13 +1173,36 @@ class DailyTab(CustomTab):
             self.status.setText(status)
             self.status.setStyleSheet(f"color: {theme.color(status_tone).name()};")
             self.status.setVisible(bool(status))
+            self.run_task_button.setVisible(task is not None)
+            self.run_task_button.setEnabled(not busy)
+
+            substeps = list(item.get("substeps") or ())
             self.substeps.set_substeps(
-                item.get("substeps"), enabled=item["enabled"], busy=busy, active_name=active_name,
+                substeps, enabled=item["enabled"], busy=busy, active_name=active_name,
             )
+            has_progress = bool(substeps)
+            self.tabs.item("progress").setVisible(has_progress)
+            if not has_progress:
+                target_tab = "settings"
+            elif self._tab_choice_for == key:
+                target_tab = self._active_tab_key
+            else:
+                needs_attention = any(
+                    step.get("state") in ("failed", "running")
+                    or (active_name and active_name in (step.get("label"), step.get("task_name")))
+                    for step in substeps
+                )
+                target_tab = "progress" if needs_attention else "settings"
+                self._tab_choice_for = key
+            self._active_tab_key = target_tab
+            if self.tabs.current_key() != target_tab:
+                self.tabs.set_current(target_tab)
+
             lines = [("", tr(reason or "任务未完成"))] if tone == "danger" else []
             heading = tr("今日执行失败")
             self.show_form(key, busy)
-            self.pages.setCurrentWidget(self.task_page)
+            self._sync_detail_page()
+
         self.description.setVisible(bool(self.description.text()))
         self.notice.title.setText(heading)
         self.notice.set_lines(lines)
