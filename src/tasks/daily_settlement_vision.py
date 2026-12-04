@@ -167,6 +167,15 @@ def choose_least_stone(stock) -> str | None:
     return min(STONE_ORDER, key=lambda element: stock[element])
 
 
+def stone_cave_identity(label: object) -> tuple[str, str] | None:
+    text = normalize_ocr_text(label, alnum_only=True)
+    elements = [element for element in STONE_ORDER if element in text]
+    difficulties = [difficulty for difficulty in STONE_DIFFICULTIES if difficulty in text]
+    if len(elements) == len(difficulties) == 1:
+        return elements[0], difficulties[0]
+    return None
+
+
 def stone_target(strategy: str, stock) -> str | None:
     """Resolve the configured stone strategy to one of 火/水/风/光/暗."""
     if strategy == STONE_OFF:

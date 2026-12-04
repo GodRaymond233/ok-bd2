@@ -24,6 +24,7 @@ from src.tasks.daily_settlement_vision import (
     parse_stone_stock,
     pick_rice_row,
     row_name_matches,
+    stone_cave_identity,
     stone_target,
 )
 from src.tasks.DailySettlementTask import SETTLEMENT_SUBMISSION, DailySettlementTask
@@ -114,6 +115,14 @@ class StrategyTest(unittest.TestCase):
         tie = {"火": 5, "水": 5, "风": 10, "光": 10, "暗": 6}
         self.assertEqual(choose_least_stone(tie), "火")
         self.assertIsNone(choose_least_stone({"火": 5}))
+
+    def test_stone_identity_ignores_formatting_but_rejects_ambiguous_types(self):
+        for label in ("风之洞穴 · 极难", "风极难", "风之洞穴极难"):
+            with self.subTest(label=label):
+                self.assertEqual(("风", "极难"), stone_cave_identity(label))
+        for label in ("火风 极难", "风之洞穴 极难困难", "风之洞穴", "极难", None):
+            with self.subTest(label=label):
+                self.assertIsNone(stone_cave_identity(label))
 
     def test_stone_target_resolves_configured_strategies(self):
         stock = {"火": 5, "水": 5, "风": 10, "光": 10, "暗": 0}
@@ -226,7 +235,7 @@ class SettlementTorchFlowTest(unittest.TestCase):
                 names = [call.kwargs["name"] for call in task._click.call_args_list]
                 self.assertIn("每日结算 选择 风之洞穴", names)
                 self.assertEqual(clicked, "每日结算 确认" in names)
-                self.assertEqual("selected" if clicked else None, result)
+                self.assertEqual("极难" if clicked else None, result)
                 self.assertEqual(before.cave_radio_point("风之洞穴"),
                                  task._click.call_args_list[1].args[0])
 
@@ -251,7 +260,7 @@ class SettlementTorchFlowTest(unittest.TestCase):
 
     def test_torches_are_planned_even_when_rice_is_empty(self):
         page = SimpleNamespace(balances=Mock(return_value=(0, 60)))
-        for torch_plan in (("黑暗洞穴", 10), None):
+        for torch_plan in ((("暗", "极难"), 10), None):
             with self.subTest(torch_plan=torch_plan), patch(
                 "src.tasks.DailySettlementTask.run_history.read_stage", return_value={},
             ):
@@ -280,11 +289,11 @@ class SettlementTorchFlowTest(unittest.TestCase):
             _read_stone_stock=Mock(
                 return_value=({"火": 1, "水": 5, "风": 2, "光": 6, "暗": 0}, modal),
             ),
-            _select_cave=Mock(return_value="selected"), _read=Mock(return_value=view),
+            _select_cave=Mock(return_value="极难"), _read=Mock(return_value=view),
             _click=Mock(), _stop=Mock(), sleep=Mock(),
             click_relocating_unsent=lambda callback: callback(),
         )
-        self.assertEqual(("黑暗洞穴", 10), DailySettlementTask._spend_torches(task, 60))
+        self.assertEqual((("暗", "极难"), 10), DailySettlementTask._spend_torches(task, 60))
         task._select_cave.assert_called_once_with("黑暗洞穴", modal)
         task._click.assert_called_once_with((.83, .50), name="每日结算 圣石洞穴 MAX")
         view.row_action_point.assert_called_once_with(ROW_STONE, .835)
@@ -294,11 +303,11 @@ class SettlementTorchFlowTest(unittest.TestCase):
         task._click.assert_not_called()
 
     def test_submit_saves_checked_plan_and_never_uses_a_changed_cave(self):
-        for cave in ("黑暗洞穴·极难", "光明洞穴·极难"):
+        for cave in ("黑暗洞穴·极难", "光明洞穴·极难", "黑暗洞穴·困难"):
             with self.subTest(cave=cave), patch(
                 "src.tasks.DailySettlementTask.run_history",
             ) as history:
-                valid = cave.startswith("黑暗")
+                valid = cave == "黑暗洞穴·极难"
                 page = SimpleNamespace(
                     settlement_page=True, modal_page=False,
                     balances=lambda: (0, 60), row_sublabel=lambda _row: cave,
@@ -311,7 +320,7 @@ class SettlementTorchFlowTest(unittest.TestCase):
 
                 def click(*_args, **_kwargs):
                     self.assertEqual({"before": [0, 60], "counts": [0, 10],
-                                      "rice_target": None, "cave": cave}, record["evidence"])
+                                      "rice_target": None, "cave": "暗·极难"}, record["evidence"])
                     self.assertEqual("pending", record["state"])
                     raise RuntimeError("模拟点击后连接断开，结果待核对")
 
@@ -323,16 +332,49 @@ class SettlementTorchFlowTest(unittest.TestCase):
                     _rice_counts=lambda _page: {ROW_HUNT: 0, ROW_GOBLIN: 0, ROW_SLIME: 0},
                     _stop=Mock(return_value=False), click_relocating_unsent=lambda fn: fn(),
                 )
+                torch_plan = (("暗", "极难"), 10)
                 if valid:
                     with self.assertRaisesRegex(RuntimeError, "结果待核对"):
-                        DailySettlementTask._one_click(task, (0, 60), (None, 0), ("黑暗洞穴", 10))
+                        DailySettlementTask._one_click(task, (0, 60), (None, 0), torch_plan)
                     self.assertEqual("pending", record["state"])
                     task._click.assert_called_once()
                 else:
                     self.assertFalse(
-                        DailySettlementTask._one_click(task, (0, 60), (None, 0), ("黑暗洞穴", 10)),
+                        DailySettlementTask._one_click(task, (0, 60), (None, 0), torch_plan),
                     )
                     task._click.assert_not_called()
+                    history.save_stage.assert_not_called()
+
+    def test_reconciles_older_records_by_attribute_and_difficulty(self):
+        for label, count, ok in (
+            ("风之洞穴极难", 0, True),
+            ("风 极难", 0, True),
+            ("水之洞穴极难", 0, False),
+            ("风之洞穴困难", 0, False),
+            ("风之洞穴", 0, False),
+            ("风之洞穴极难", 10, False),
+            ("风之洞穴极难", None, False),
+        ):
+            with self.subTest(label=label, count=count), patch(
+                "src.tasks.DailySettlementTask.run_history",
+            ) as history:
+                history.day_start_ts.return_value = 1.0
+                task = SimpleNamespace(_stop=Mock(return_value=False), info_set=Mock())
+                page = SimpleNamespace(
+                    settlement_page=True, modal_page=False, balances=lambda: (0, 0),
+                    row_sublabel=lambda _row: label, row_count=lambda _row: count,
+                )
+                record = {
+                    "scope": "1.0",
+                    "evidence": {"cave": "风之洞穴·极难", "before": [0, 60], "counts": [0, 10]},
+                }
+                self.assertEqual(ok, DailySettlementTask._reconcile_settlement(task, record, page))
+                if ok:
+                    history.save_stage.assert_called_once_with(
+                        task, SETTLEMENT_SUBMISSION, "done", scope="1.0",
+                        evidence=record["evidence"],
+                    )
+                else:
                     history.save_stage.assert_not_called()
 
     def test_existing_pending_is_reconciled_before_any_new_submission(self):

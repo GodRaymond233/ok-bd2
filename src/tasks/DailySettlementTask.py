@@ -40,6 +40,7 @@ from src.tasks.daily_settlement_vision import (
     double_badge_present,
     parse_stone_stock,
     pick_rice_row,
+    stone_cave_identity,
     stone_target,
 )
 from src.tasks.task_vision_mixin import TaskVisionMixin
@@ -359,18 +360,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         cave = STONE_CAVES[element]
         self.info_set("每日结算目标圣石", f"{element} · {cave}")
 
-        selected = self._select_cave(cave, modal)
-        if selected != "selected":
-            if selected == "skipped":
-                self._stop(f"未能选中 {cave}，未提交每日结算")
+        difficulty = self._select_cave(cave, modal)
+        if difficulty is None:
             return None
+        target = (element, difficulty)
 
         def select_max():
             view = self._read()
             point = view.row_action_point(ROW_STONE, MAX_X)
             if not view.settlement_page or view.modal_page or point is None:
                 return False
-            if cave not in view.row_sublabel(ROW_STONE):
+            if stone_cave_identity(view.row_sublabel(ROW_STONE)) != target:
                 return False
             self._click(point, name="每日结算 圣石洞穴 MAX")
             return True
@@ -386,10 +386,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             self._stop("圣石洞穴点 MAX 后次数仍为 0")
             return None
         sublabel = view.row_sublabel(ROW_STONE)
-        if cave not in sublabel:
-            self._stop(f"圣石洞穴行显示「{sublabel}」，与所选 {cave} 不一致")
+        if stone_cave_identity(sublabel) != target:
+            self._stop(f"圣石洞穴行显示「{sublabel}」，与所选 {element} · {difficulty} 不一致")
             return None
-        return cave, count
+        return target, count
 
     def _read_stone_stock(self, view):
         left, top, right, bottom = STONE_STOCK_ROI
@@ -441,7 +441,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return None
 
     def _select_cave(self, cave: str, view) -> str | None:
-        """Return "selected", "skipped" (all locked) or None (stop the task)."""
+        """Return the confirmed difficulty, or None if selection cannot be verified."""
         for difficulty in STONE_DIFFICULTIES:
             _, tab = view.modal_tab(difficulty)
             if tab is None:
@@ -490,25 +490,25 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if not self.click_relocating_unsent(confirm_selected):
                 self._stop(f"确认前未能复核 {cave} 与确认按钮，未提交每日结算")
                 return None
+            target = stone_cave_identity(cave + difficulty)
             closed = self._wait_page(
                 lambda page: not page.modal_page and page.settlement_page
-                and cave in page.row_sublabel(ROW_STONE)
-                and difficulty in page.row_sublabel(ROW_STONE),
+                and stone_cave_identity(page.row_sublabel(ROW_STONE)) == target,
                 5.0,
             )
             if closed is None:
                 self._stop(f"返回后未确认 {cave} · {difficulty}，未提交每日结算")
                 return None
             self.info_set("每日结算圣石难度", difficulty)
-            return "selected"
+            return difficulty
 
         self._click(MODAL_CANCEL_POINT, after_sleep=0.8, name="每日结算 取消")
         closed = self._wait_page(lambda page: not page.modal_page, 4.0)
         if closed is None:
             self._stop("全部难度不可用时，取消没有关闭圣石洞穴弹窗")
             return None
-        self.info_set("每日结算圣石难度", "三档均未解锁，已取消")
-        return "skipped"
+        self._stop(f"未能选中 {cave}，未提交每日结算")
+        return None
 
     def _find_cave(self, view, cave: str):
         """Return ``(view, point)`` from the frame the row was found in."""
@@ -542,7 +542,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     def _one_click(self, balances, rice_plan, torch_plan) -> bool:
         rice_target, rice_count = rice_plan
-        cave, torch_count = torch_plan
+        planned_stone, torch_count = torch_plan
         scope = str(run_history.day_start_ts())
         expected_rice = {row: rice_count if row == rice_target else 0 for row in RICE_ROWS}
         pending = None
@@ -550,11 +550,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         def submit():
             nonlocal pending
             ready = self._read()
-            stone_label = ready.row_sublabel(ROW_STONE)
+            stone = stone_cave_identity(ready.row_sublabel(ROW_STONE)) if torch_count else None
             if (not ready.settlement_page or ready.modal_page
                     or ready.balances() != balances or self._rice_counts(ready) != expected_rice
                     or ready.row_count(ROW_STONE) != torch_count
-                    or (torch_count and cave not in stone_label)
+                    or (torch_count and (stone is None or stone != planned_stone))
                     or str(run_history.day_start_ts()) != scope):
                 return False
             if rice_count or torch_count:
@@ -562,7 +562,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     "before": list(balances),
                     "counts": [rice_count, torch_count],
                     "rice_target": rice_target,
-                    "cave": stone_label if torch_count else "",
+                    "cave": "·".join(stone) if stone else "",
                 }
                 record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
                 if pending is None and record.get("state") != "pending":
@@ -654,9 +654,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         rice_target = evidence.get("rice_target")
         if counts[0] and (rice_target not in RICE_ROWS or view.row_count(rice_target) != 0):
             return self._stop("结算后的米饭次数尚未清零，未重复提交")
-        if counts[1] and (view.row_count(ROW_STONE) != 0
-                          or evidence.get("cave") != view.row_sublabel(ROW_STONE)):
-            return self._stop("结算后的圣石洞穴与待核对记录不符，未重复提交")
+        if counts[1]:
+            expected = stone_cave_identity(evidence.get("cave"))
+            actual = stone_cave_identity(view.row_sublabel(ROW_STONE))
+            if expected is None or actual != expected or view.row_count(ROW_STONE) != 0:
+                return self._stop("结算后的圣石属性、难度或次数未通过核对，未重复提交")
         self.info_set("每日结算米饭", f"{before[0]}→{after[0]}")
         self.info_set("每日结算火把", f"{before[1]}→{after[1]}")
         run_history.save_stage(
