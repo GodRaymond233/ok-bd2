@@ -10,7 +10,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade import event_card_art
 from src.tasks.map_trade.card_status import (
     CardActionState,
@@ -351,8 +351,10 @@ class StoryCardNavigationMixin:
         return best if accepted else None
 
     def _click_quick_switch(self, timeout: float, after_sleep: float) -> bool:
+        return retry_unsent_step(self.task, self._click_quick_switch_once, timeout, after_sleep)
+
+    def _click_quick_switch_once(self, timeout: float, after_sleep: float) -> bool:
         end_at = monotonic() + max(0.0, timeout)
-        retried_unsent = False
         while monotonic() <= end_at:
             frame = self.vision.capture()
             result = self._find_quick_switch_button(frame)
@@ -385,18 +387,7 @@ class StoryCardNavigationMixin:
                 f"center={consensus.center}; hits={consensus.hit_count}/"
                 f"{consensus.sample_count}; spread={consensus.center_spread:.1f}",
             )
-            try:
-                self.vision.click_client(consensus.center, shape, after_sleep=after_sleep)
-            except InputTargetChanged as exc:
-                if not exc.input_not_dispatched:
-                    raise
-                if retried_unsent:
-                    return False
-                retried_unsent = True
-                end_at = monotonic() + max(0.0, timeout)
-                self._status("快速切换按钮", "点击未发送，重新识别入口")
-                self.task.sleep(0.35)
-                continue
+            self.vision.click_client(consensus.center, shape, after_sleep=after_sleep)
             return True
         return False
 
@@ -487,7 +478,8 @@ class StoryCardNavigationMixin:
         label, point, region = self._card_category(category)
         self._menu_confirmed = None
         self._status("导航状态", f"选择{label}")
-        for _attempt in range(2):
+
+        def click_category():
             frame = self.vision.capture()
             boxes = self.vision.ocr_boxes(frame, f"{label}类别")
             if category != "story" and not Vision.evaluate_frame_geometry(frame).accepted:
@@ -523,15 +515,15 @@ class StoryCardNavigationMixin:
                 return False
             # 合并OCR框不能定位单个标签；已确认完整菜单时使用本项目标定点。
             target = (targets[0][0] / width, targets[0][1] / height) if targets else point
-            try:
-                self.task.operate_click(*target, after_sleep=0.5)
-            except InputTargetChanged as exc:
-                if not exc.input_not_dispatched:
-                    raise
-                self._status("卡带类别选择", "点击未发送，重新识别类别")
-                self.task.sleep(0.35)
-                continue
-            if self._wait_for_cartridge_category(category=category, warn=False):
+            self.task.operate_click(*target, after_sleep=0.5)
+            return True
+
+        for _ in range(2):
+            if not retry_unsent_step(self.task, click_category):
+                return False
+            if self._menu_confirmed is not None or self._wait_for_cartridge_category(
+                category=category, warn=False,
+            ):
                 return True
         self._status("卡带类别选择", f"两次点击后仍未确认{label}")
         return False

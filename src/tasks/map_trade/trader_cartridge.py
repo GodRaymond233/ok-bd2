@@ -6,7 +6,7 @@ from time import monotonic
 
 import numpy as np
 
-from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
+from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade.data import (
     SHOP_CARTRIDGE_BRIGHTNESS,
     SHOP_CARTRIDGE_PAGE_INDEX,
@@ -544,20 +544,20 @@ class ShopCartridgeNavigationMixin:
         return None
 
     def _select_purchase_cartridge(self, shop_id: str) -> bool:
-        # 点击可能被游戏吞掉（已实测点击后亮度仍停留在未选中基准），确认窗耗尽后重试一次。
-        for _attempt in range(2):
+        def select():
             found = self._wait_for_cartridge_match(shop_id)
             if found is None:
+                return None
+            frame, _, result = found
+            self.vision.click_client(result.center, frame.shape, after_sleep=0.5)
+            return found
+
+        # 点击可能被游戏吞掉；确认窗耗尽后重新定位一次。
+        for _ in range(2):
+            found = retry_unsent_step(self.task, select)
+            if found is None:
                 continue
-            frame, spec, result = found
-            try:
-                self.vision.click_client(result.center, frame.shape, after_sleep=0.5)
-            except InputTargetChanged as exc:
-                if not exc.input_not_dispatched:
-                    raise
-                self._status("商店卡带", f"{shop_id} 点击未发送，重新识别")
-                self.task.sleep(0.35)
-                continue
+            _, spec, _ = found
 
             end_at = monotonic() + SHOP_CARTRIDGE_SELECT_CONFIRM_TIMEOUT
             while monotonic() <= end_at:
