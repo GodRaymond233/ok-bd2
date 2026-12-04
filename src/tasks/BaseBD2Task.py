@@ -22,7 +22,13 @@ from src.diagnostics.runtime import (
     task_error,
     task_stopped,
 )
-from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
+from src.interaction.BD2Interaction import (
+    BD2Interaction,
+    InputTargetChanged,
+    PointerInputInterrupted,
+    UnsentInputRetry,
+    retry_unsent_step,
+)
 from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.task_notifications import log_task_completion
@@ -476,10 +482,12 @@ class BaseBD2Task(BaseTask):
         scene_clicks = 0
         self._scene_home_point = None
         activity_clicks = {}
-        not_sent_retries = 0
+        input_retry = UnsentInputRetry()
         failure_reason = "未能确认主页或返回控件。"
 
-        for step in range(1, step_limit + 1):
+        step = 0
+        while step < step_limit:
+            step += 1
             try:
                 frame = self.capture_frame()
             except (TaskDisabledException, FinishedException):
@@ -608,7 +616,8 @@ class BaseBD2Task(BaseTask):
                     f"点击{detail}。"
                 )
                 try:
-                    self.operate_click(
+                    input_retry.call(
+                        self.operate_click,
                         x,
                         y,
                         name="自动返回主页-房子",
@@ -617,15 +626,15 @@ class BaseBD2Task(BaseTask):
                 except (TaskDisabledException, FinishedException):
                     raise
                 except Exception as exc:
-                    if getattr(exc, "input_not_dispatched", False) and not_sent_retries < 1:
-                        # Nothing was pressed; re-locate on the next step instead of giving up.
-                        not_sent_retries += 1
-                        self.info_set("自动返回主页", "点击未发送，重新识别后补点（1/1）")
+                    if input_retry.allow(exc):
+                        step -= 1
+                        self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
                         self.sleep(0.5)
                         continue
                     failure_reason = f"点击房子按钮失败：{exc}"
                     break
                 acted = True
+                input_retry = UnsentInputRetry()
                 if is_scene_point:
                     scene_clicks += 1
                 continue
@@ -938,11 +947,17 @@ class BaseBD2Task(BaseTask):
             return True
         self.info_set("主页弹窗", f"{context}：面板 {bbox}，点击{action} {point}")
         self.log_info(f"{context}：点击{action} {point}，等待下一帧确认弹窗关闭。")
+        input_retry = getattr(self, "_home_modal_input_retry", None)
+        if input_retry is None:
+            input_retry = self._home_modal_input_retry = UnsentInputRetry()
         try:
-            dispatched = self.operate_click(
-                *point, name="主页弹窗关闭", after_sleep=0.6, require_fresh_target=True,
+            dispatched = input_retry.call(
+                self.operate_click, *point, name="主页弹窗关闭", after_sleep=0.6,
+                require_fresh_target=True,
             )
-        except InputTargetChanged:
+        except InputTargetChanged as error:
+            if not input_retry.allow(error):
+                raise
             self.sleep(0.2)
             return True
         if dispatched is False:
@@ -951,6 +966,7 @@ class BaseBD2Task(BaseTask):
         self._home_modal_before_click = sample
         self._home_modal_clicks = total + 1
         self._home_modal_edge_clicks = edges + int(backdrop)
+        self._home_modal_input_retry = None
         retry.dispatched(key)
         return True
 
@@ -1170,6 +1186,7 @@ class BaseBD2Task(BaseTask):
 
     def _reset_home_modal_attempts(self):
         self._home_modal_retry = None
+        self._home_modal_input_retry = None
         self._home_modal_before_click = None
         self._home_modal_clicks = 0
         self._home_modal_edge_clicks = 0
@@ -1246,6 +1263,52 @@ class BaseBD2Task(BaseTask):
             self.log_warning(f"自动返回主页：左上角返回点击失败：{exc}")
             return False
 
+    def _operate_pointer_action(
+        self, action, *, block, restore_cursor, revalidate=None, on_retry=None,
+    ):
+        """Retry a single action only when the physical mouse event did not begin."""
+        interaction = getattr(self.executor, "interaction", None)
+        if not block or not isinstance(interaction, BD2Interaction):
+            return self.operate(action, block=block, restore_cursor=restore_cursor)
+
+        origin = self._input_target_context()
+        read_frame = getattr(self.executor, "nullable_frame", None)
+        reference = read_frame() if read_frame is not None else None
+        if reference is None:
+            reference = getattr(self.executor, "_last_frame", None)
+        interrupted = False
+
+        def guarded_action():
+            current = self._input_target_context()
+            if interrupted or current[0] != origin[0]:
+                if current[1] != origin[1]:
+                    raise InputTargetChanged("等待期间游戏窗口已变化，本次操作尚未发送")
+                if revalidate is not None:
+                    revalidate()
+                elif reference is None or not np.array_equal(reference, self.capture_frame()):
+                    raise InputTargetChanged("等待期间游戏画面已变化，本次操作尚未发送")
+                if self._input_target_context()[1] != origin[1]:
+                    raise InputTargetChanged("重新核对时游戏窗口已变化，本次操作尚未发送")
+                if on_retry is not None:
+                    on_retry()
+            return action()
+
+        input_retry = UnsentInputRetry()
+        while True:
+            try:
+                return input_retry.call(
+                    self.operate, guarded_action, block=block, restore_cursor=restore_cursor,
+                )
+            except InputTargetChanged as error:
+                if not input_retry.allow(
+                    error, eligible=isinstance(error, PointerInputInterrupted),
+                ):
+                    raise
+                if not interrupted:
+                    self.info_set("输入状态", "鼠标或焦点变化，等待稳定后重新核对目标")
+                interrupted = True
+                interaction.wait_for_pointer_settle(self._wait_for_input)
+
     def operate_click(
         self,
         x: int | float | Box | list[Box] = -1,
@@ -1260,20 +1323,12 @@ class BaseBD2Task(BaseTask):
         vcenter=False,
         action_name=None,
         require_fresh_target=False,
+        retry_target=None,
+        retry_guard=None,
     ) -> Any:
         action_name = action_name or "operate_click"
         if not self._check_action_interval(action_name, interval):
             return False
-        try:
-            click_log = self._click_log_message(
-                x,
-                y,
-                int(self.width),
-                int(self.height),
-                str(name or action_name),
-            )
-        except Exception:
-            click_log = f"{name or action_name}: target={x!r},{y!r}"
         interaction = getattr(self.executor, "interaction", None)
         background_click = bool(
             interaction is not None
@@ -1281,6 +1336,19 @@ class BaseBD2Task(BaseTask):
             and interaction.background_click_enabled()
         )
         expected_context = getattr(self, "_frame_input_context", self._input_target_context())
+
+        def reread_target():
+            nonlocal x, y
+            point = retry_target()
+            if point is None:
+                raise InputTargetChanged("重新识别未确认原点击目标，本次点击尚未发送")
+            x, y = point
+
+        def refresh_context():
+            nonlocal expected_context
+            if retry_guard is not None and not retry_guard():
+                raise InputTargetChanged("等待期间提交条件已变化，本次点击尚未发送")
+            expected_context = self._input_target_context()
 
         def send():
             if require_fresh_target:
@@ -1302,11 +1370,19 @@ class BaseBD2Task(BaseTask):
                 vcenter=vcenter,
             )
 
-        result = self.operate(
+        result = self._operate_pointer_action(
             send,
             block=not background_click,
             restore_cursor=restore_cursor and not background_click,
+            revalidate=reread_target if retry_target is not None else None,
+            on_retry=refresh_context,
         )
+        try:
+            click_log = self._click_log_message(
+                x, y, int(self.width), int(self.height), str(name or action_name),
+            )
+        except Exception:
+            click_log = f"{name or action_name}: target={x!r},{y!r}"
         self.info_set("鼠标点击", click_log)
         if require_fresh_target:
             self.info_set("输入投递", f"{click_log}；调用已返回，等待游戏结果确认")
@@ -1349,6 +1425,7 @@ class BaseBD2Task(BaseTask):
         def action():
             import win32api
             import win32con
+            import win32gui
 
             steps = max(6, round(duration / 0.03))
             if background:
@@ -1379,20 +1456,39 @@ class BaseBD2Task(BaseTask):
 
             start_abs = to_screen(start)
             end_abs = to_screen(end)
-            win32api.SetCursorPos(start_abs)
+            desktop = isinstance(interaction, BD2Interaction)
+            place_cursor = interaction.place_cursor if desktop else win32api.SetCursorPos
+            if desktop:
+                interaction.require_pointer_idle()
+                hit = win32gui.WindowFromPoint(start_abs)
+                window = interaction.hwnd_window
+                target = window.top_hwnd or window.hwnd
+                if not hit or win32gui.GetAncestor(hit, win32con.GA_ROOT) != target:
+                    raise PointerInputInterrupted("游戏拖动起点被遮挡，本次拖动尚未发送")
+                foreground = win32gui.GetForegroundWindow()
+            place_cursor(start_abs)
             time.sleep(0.03)
+            if desktop:
+                interaction.require_pointer_idle(start_abs, foreground)
+                hit = win32gui.WindowFromPoint(start_abs)
+                if not hit or win32gui.GetAncestor(hit, win32con.GA_ROOT) != target:
+                    raise PointerInputInterrupted("游戏拖动起点被遮挡，本次拖动尚未发送")
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
             try:
+                previous = start_abs
                 for index in range(1, steps + 1):
+                    if desktop and win32api.GetCursorPos() != previous:
+                        raise RuntimeError("拖动期间用户移动了指针，已结束本次拖动")
                     ratio = index / steps
                     x = round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio)
                     y = round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio)
-                    win32api.SetCursorPos((x, y))
+                    previous = (x, y)
+                    place_cursor(previous)
                     time.sleep(duration / steps)
             finally:
                 win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
-        self.operate(action, block=not background, restore_cursor=not background)
+        self._operate_pointer_action(action, block=not background, restore_cursor=not background)
         self.sleep(after_sleep)
 
     def scroll_client(
@@ -1421,6 +1517,7 @@ class BaseBD2Task(BaseTask):
 
         def action():
             import win32api
+            import win32gui
 
             if hasattr(interaction, "force_activate"):
                 interaction.force_activate()
@@ -1428,13 +1525,20 @@ class BaseBD2Task(BaseTask):
                 interaction.try_activate()
             capture = getattr(interaction, "capture", None)
             if not background and capture is not None and hasattr(capture, "get_abs_cords"):
-                win32api.SetCursorPos(capture.get_abs_cords(x, y))
+                point = capture.get_abs_cords(x, y)
+                if isinstance(interaction, BD2Interaction):
+                    interaction.require_pointer_idle()
+                    foreground = win32gui.GetForegroundWindow()
+                    interaction.place_cursor(point)
+                    interaction.require_pointer_idle(point, foreground)
+                else:
+                    win32api.SetCursorPos(point)
             for index in range(wheel_count):
                 interaction.scroll(x, y, int(scroll_amount))
                 if index + 1 < wheel_count:
                     time.sleep(wheel_interval)
 
-        self.operate(action, block=not background, restore_cursor=not background)
+        self._operate_pointer_action(action, block=not background, restore_cursor=not background)
         self.sleep(after_sleep)
 
     def _sleep_after_recognition(self) -> None:
@@ -1535,13 +1639,13 @@ class BaseBD2Task(BaseTask):
             return self.recover_daily_home()
         return False
 
-    def click_relocating_unsent(self, click: Callable[[], Any], attempts: int = 2):
+    def click_relocating_unsent(self, click: Callable[[], Any]):
         """Click, and when the input layer proved nothing was sent, re-locate and retry.
 
         The retry re-runs the whole locate step on a fresh frame, so a window that lost
         the foreground (or moved) is found again instead of replaying old coordinates.
         """
-        return retry_unsent_step(self, click, attempts=attempts)
+        return retry_unsent_step(self, click)
 
     def _click_recent_cartridge_entry(self):
         """Click the fixed recent-cartridge entry, retrying only an unsent input.

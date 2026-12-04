@@ -129,6 +129,7 @@ class SkillExecutionResult:
     pending_actions: tuple[str, ...] = ()
     press_again: bool = False
     review_required: bool = False
+    unsent_error: RuntimeError | None = None
 
 
 @dataclass(frozen=True)

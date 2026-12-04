@@ -10,7 +10,7 @@ import numpy as np
 from ok.task.exceptions import TaskDisabledException
 from ok.util.config import Config
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import MAX_UNSENT_RETRIES, InputTargetChanged
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.quick_hunt import (
@@ -1199,7 +1199,7 @@ class QuickHuntRecoveryTest(StageHistoryTestCase):
                 fresh = replace(first, pool=84, start_point=(1100, 780))
                 task._quick_hunt_prepare_dialog.side_effect = [first] + [
                     None if case == "invalid_dialog" else fresh
-                ] * 2
+                ] * MAX_UNSENT_RETRIES
                 click = task._quick_vision().click_client
                 sent = False
 
@@ -1232,7 +1232,7 @@ class QuickHuntRecoveryTest(StageHistoryTestCase):
                 record = store.stage("QuickHuntTask", "狩猎提交:米饭:金币 MIN")
                 with open(self.history.path, encoding="utf-8") as stream:
                     retired = json.load(stream).get("retired_stages", [])
-                expected_retired = 3 if case == "exhausted" else int(
+                expected_retired = 6 if case == "exhausted" else int(
                     case not in {"uncertain", "record_changed"}
                 )
                 self.assertEqual(expected_retired, len(retired))
@@ -1258,8 +1258,8 @@ class QuickHuntRecoveryTest(StageHistoryTestCase):
                     self.assertFalse(record)
                     self.assertIsNone(task._hunt_checkpoint)
                     task._quick_hunt_cancel_dialog.assert_called_once()
-                    self.assertEqual(3 if case == "exhausted" else 1, click.call_count)
-                self.assertEqual(3 if case == "exhausted" else
+                    self.assertEqual(6 if case == "exhausted" else 1, click.call_count)
+                self.assertEqual(6 if case == "exhausted" else
                                  1 if case in {"uncertain", "record_changed"} else 2,
                                  task._quick_hunt_prepare_dialog.call_count)
 

@@ -11,7 +11,7 @@ from time import monotonic
 import cv2
 import numpy as np
 
-from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry, retry_unsent_step
 from src.tasks.map_trade.action_icons import (
     ABSORB_ICON,
     SEARCH_ICON,
@@ -912,11 +912,15 @@ class SkillExecutionMixin:
                 execute = partial(self._use_action, action, recovery_only=True)
             preparations_left = 2
             supplement_left = 1
+            retry = UnsentInputRetry()
             while True:
-                result = execute(card_id=card_id, map_role=map_role)
+                result = retry.call(execute, card_id=card_id, map_role=map_role)
                 if not result.press_again:
                     break
-                if result.review_required:
+                if result.unsent_error is not None:
+                    if not retry.allow(result.unsent_error):
+                        break
+                elif result.review_required:
                     if recovery_only or not supplement_left:
                         break
                     supplement_left -= 1
@@ -1128,6 +1132,7 @@ class SkillExecutionMixin:
             summon_result.pending_actions + suppress_result.pending_actions,
             press_again=summon_result.press_again or suppress_result.press_again,
             review_required=summon_result.review_required or suppress_result.review_required,
+            unsent_error=summon_result.unsent_error or suppress_result.unsent_error,
         )
 
     def _prepare_action(self, action, *, card_id, map_role):
@@ -1316,6 +1321,7 @@ class SkillExecutionMixin:
             if isinstance(error, InputTargetChanged) and error.input_not_dispatched:
                 return SkillExecutionResult(
                     False, message="输入等待后重新定位技能，消费尚未发送", press_again=True,
+                    unsent_error=error,
                 )
             raise
         if action is SUMMON_ACTION:

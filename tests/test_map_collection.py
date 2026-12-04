@@ -283,7 +283,7 @@ class CollectionRunTest(unittest.TestCase):
                     progress,
                 )
                 collector._run_collection = Mock(side_effect=(
-                    [InputTargetChanged("held mouse")] * 4 if scenario == "repeat"
+                    [InputTargetChanged("held mouse") for _ in range(6)] if scenario == "repeat"
                     else [InputTargetChanged("held mouse"), CollectionResult(True)]
                 ))
                 if scenario == "held_at_home":
@@ -291,10 +291,10 @@ class CollectionRunTest(unittest.TestCase):
                 result = collector.run((CARD_BY_ID["Q_sp1"],))
                 self.assertEqual(scenario == "recover", result.success)
                 self.assertEqual(
-                    {"unsafe_home": 1, "held_at_home": 1, "recover": 2, "repeat": 4}[scenario],
+                    {"unsafe_home": 1, "held_at_home": 1, "recover": 2, "repeat": 6}[scenario],
                     collector._run_collection.call_count,
                 )
-                self.assertEqual(3 if scenario in {"repeat", "held_at_home"} else 1,
+                self.assertEqual({"repeat": 5, "held_at_home": 6}.get(scenario, 1),
                                  collector.navigator.return_home.call_count)
                 progress.load()
                 self.assertTrue(progress.weekly_action_complete("Q_sp1", "main_area", "吸收"))

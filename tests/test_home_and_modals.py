@@ -435,8 +435,12 @@ class HomeModalTest(unittest.TestCase):
                 return_value=False,
             )
             with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
-                for _ in range(8):
+                for _ in range(5 if interrupted else 8):
                     self.assertEqual(interrupted, task.dismiss_home_modal_popup(_popup_frame()))
+                if interrupted:
+                    with self.assertRaises(InputTargetChanged):
+                        task.dismiss_home_modal_popup(_popup_frame())
+                    self.assertEqual(6, task.operate_click.call_count)
             task._save_flow_diagnostic.assert_not_called()
 
     def test_panel_less_return_prompt_is_supported_but_not_other_buttons(self):
