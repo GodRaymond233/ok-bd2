@@ -21,7 +21,7 @@ class TaskIconsTest(unittest.TestCase):
         base = {key: deepcopy(config[key]) for key in ("onetime_tasks", "trigger_tasks")}
         self.assertEqual([], release_guard(base))
         debug = install_debug_tasks(deepcopy(base))
-        self.assertEqual(20, len(release_guard(debug)))
+        self.assertEqual(19, len(release_guard(debug)))
         self.assertEqual(set(TASK_ICONS), {cls for key in base for _, cls in debug[key]})
         for cls, stem in TASK_ICONS.items():
             if cls != "LauncherTask":

@@ -10,6 +10,12 @@ from ok.util.windows_schedule import extract_task_target
 
 LEGACY_LAUNCHER = "src.tasks.LauncherTask.LauncherTask"
 LEGACY_LOGIN_TIMEOUT = 300
+LEGACY_V226_TASKS = (
+    "DailyBatchTask", "DailyTask", "FreeGachaTask", "QuickHuntTask",
+    "BargainLevelTask", "QuickSuppressionTask", "SquareGoddessTask", "MapCollectionTask",
+    "MapTradeTask", "PVPTask", "EquipmentDailyTask", "ActivityDailyTask",
+    "MissionRewardTask", "MailRewardTask", "MainStoryFarmTask", "GlutalkTask",
+)
 
 
 def numeric_target(index, task_ids):
@@ -18,8 +24,11 @@ def numeric_target(index, task_ids):
         raise ValueError(f"旧计划任务编号 {index} 已无法安全识别，请重新选择任务。")
     if index == 19 and LEGACY_LAUNCHER in task_ids:
         return LEGACY_LAUNCHER
-    if 1 <= index <= min(len(task_ids), 16):
-        return task_ids[index - 1]
+    if 1 <= index <= len(LEGACY_V226_TASKS):
+        name = LEGACY_V226_TASKS[index - 1]
+        target = f"src.tasks.{name}.{name}"
+        if target in task_ids:
+            return target
     raise ValueError(f"无效的计划任务编号 {index}，请重新选择任务。")
 
 

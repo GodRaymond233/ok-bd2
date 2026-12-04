@@ -176,7 +176,9 @@ class StartApplicationTest(unittest.TestCase):
 
                 def config():
                     events.append("load_config")
-                    return {"debug": False, "onetime_tasks": [["example", "Task"]]}
+                    return {"debug": False, "onetime_tasks": [
+                        ["src.tasks.DailyBatchTask", "DailyBatchTask"],
+                    ]}
 
                 with patch.dict(sys.modules, {"ok": self.fake_ok(events)}):
                     if acquired:
@@ -188,7 +190,8 @@ class StartApplicationTest(unittest.TestCase):
                         )
                         self.assertEqual(
                             events[-4:],
-                            ["mcp", ("run_task", "example.Task", True), "quit", "released"],
+                            ["mcp", ("run_task", "src.tasks.DailyBatchTask.DailyBatchTask", True),
+                             "quit", "released"],
                         )
                         startup.open_crash_log.return_value.close.assert_called_once()
                     else:
@@ -207,6 +210,13 @@ class StartApplicationTest(unittest.TestCase):
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         settings = {**config, "config_folder": str(root)}
+        for index, name in enumerate((
+            "DailyBatchTask", "DailyTask", "FreeGachaTask", "QuickHuntTask",
+            "BargainLevelTask", "QuickSuppressionTask", "SquareGoddessTask", "MapCollectionTask",
+            "MapTradeTask", "PVPTask", "EquipmentDailyTask", "ActivityDailyTask",
+            "MissionRewardTask", "MailRewardTask", "MainStoryFarmTask", "GlutalkTask",
+        ), start=1):
+            self.assertEqual(f"src.tasks.{name}.{name}", resolve_schedule(str(index), settings))
         self.assertEqual(resolve_schedule("19", settings), LEGACY_LAUNCHER)
         self.assertEqual(resolve_schedule(LEGACY_LAUNCHER, settings), LEGACY_LAUNCHER)
         for selector in ("17", "18"):

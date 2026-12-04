@@ -222,17 +222,65 @@ msgstr "Quick Hunt resource preference"
 msgid "忽视双倍"
 msgstr "Ignore bonus stages"
 
-msgid "打开经营管理弹窗并执行一键获得。"
-msgstr "Open the management window and use Claim All."
+msgid "每日结算"
+msgstr "Daily Settlement"
 
-msgid "执行一键收菜"
-msgstr "Run Claim All"
+msgid "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，再点一键进行并核对消耗。"
+msgstr "Open Daily Settlement, allocate rice to bonus stages and torches to the least-stocked crystal, then submit and verify the balances."
+
+msgid "每日结算米饭策略"
+msgstr "Settlement rice strategy"
+
+msgid "每日结算双倍优先"
+msgstr "Preferred bonus stage"
+
+msgid "每日结算圣石目标"
+msgstr "Settlement crystal target"
+
+msgid "每日结算界面等待秒数"
+msgstr "Settlement page timeout (seconds)"
+
+msgid "每日结算执行等待秒数"
+msgstr "Settlement completion timeout (seconds)"
+
+msgid "每日结算 OCR 阈值"
+msgstr "Settlement OCR threshold"
+
+msgid "已人工核对的结算记录号"
+msgstr "Manually verified settlement record ID"
+
+msgid "是否执行每日结算。"
+msgstr "Enable Daily Settlement."
+
+msgid "双倍图优先会先看哥布林遗迹/史莱姆王国的 UP 角标，没有角标时刷狩猎场；也可以固定某一行或不动米饭。"
+msgstr "Prefer a bonus stage in Goblin Ruins or Slime Kingdom, then fall back to the hunting ground. You can also select a fixed stage or keep your rice."
+
+msgid "两张图同时有 UP 角标时优先刷哪一张。"
+msgstr "Choose which stage to run when both have a bonus."
+
+msgid "火把给数量最少的属性，或指定属性；不打圣石洞穴会保留火把。"
+msgstr "Use torches for the least-stocked or selected element. Skip crystal caves to keep your torches."
+
+msgid "点击入口后等待每日结算页面出现的最长时间。"
+msgstr "Maximum wait for the settlement page to open."
+
+msgid "点击一键进行后等待奖励弹窗和结算完成的最长时间。"
+msgstr "Maximum wait for rewards and settlement after submitting."
+
+msgid "每日结算界面文字识别的最低置信度。"
+msgstr "Minimum OCR confidence on the settlement page."
+
+msgid "在游戏内核对消耗后，填写错误提示中的记录号以归档该笔结算。"
+msgstr "After checking the cost in the game, enter the record ID from the error message to archive that settlement."
+
+msgid "是否在一键完成日常中执行每日结算。"
+msgstr "Run Daily Settlement as part of Complete Dailies."
 
 msgid "执行公会签到"
 msgstr "Run guild check-in"
 
-msgid "执行公会签到、小屋签到和酒馆一键收菜。"
-msgstr "Run the guild check-in, home check-in, and pub Claim All tasks."
+msgid "执行公会签到和小屋签到。"
+msgstr "Run guild and home check-ins."
 
 msgid "执行地图采集"
 msgstr "Run map collection"
@@ -252,8 +300,8 @@ msgstr "Use the daily 08:00 inventory batch to enter Q_sp6, complete Bargain, an
 msgid "按每日23:00刷新后的有效日期出售最高价商品。"
 msgstr "Sell highest-price items using the effective date after the daily 23:00 refresh."
 
-msgid "按顺序执行已开启的公会、小屋、酒馆、快速狩猎、抽抽乐、广场、PVP和跑商。"
-msgstr "Run enabled guild, home, pub, Quick Hunt, free draw, square, PVP, and trading tasks in order."
+msgid "按顺序执行已开启的公会、小屋、抽抽乐、快速狩猎、每日结算、广场、跑图、跑商、PVP和每日活动，最后领取每日及每周奖励。"
+msgstr "Run the enabled daily tasks in order, including Daily Settlement, then claim daily and weekly rewards."
 
 msgid "收藏重建周期"
 msgstr "Favorites rebuild cycle"

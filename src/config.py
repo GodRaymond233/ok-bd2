@@ -214,6 +214,7 @@ config = {
         ["src.tasks.DailyTask", "DailyTask"],
         ["src.tasks.FreeGachaTask", "FreeGachaTask"],
         ["src.tasks.QuickHuntTask", "QuickHuntTask"],
+        ["src.tasks.DailySettlementTask", "DailySettlementTask"],
         ["src.tasks.BargainLevelTask", "BargainLevelTask"],
         ["src.tasks.QuickSuppressionTask", "QuickSuppressionTask"],
         ["src.tasks.SquareGoddessTask", "SquareGoddessTask"],

@@ -83,6 +83,7 @@ class SchedulePolicy:
 TASK_POLICIES: dict[str, SchedulePolicy] = {
     "公会、小屋、酒馆": SchedulePolicy("daily"),
     "快速狩猎": SchedulePolicy("daily"),
+    "每日结算": SchedulePolicy("daily"),
     "白嫖抽抽乐": SchedulePolicy("daily"),
     "广场女神像": SchedulePolicy("daily"),
     "镜中之战": SchedulePolicy("daily"),

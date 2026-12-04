@@ -14,7 +14,7 @@ GROUPS = {
         "SquareGoddessTask": "square-goddess", "MapCollectionTask": "map-collection",
         "MapTradeTask": "map-trade", "PVPTask": "mirror-war",
         "EquipmentDailyTask": "equipment-refine", "ActivityDailyTask": "activity-daily",
-        "MissionRewardTask": "mission-reward",
+        "MissionRewardTask": "mission-reward", "DailySettlementTask": "mission-reward",
     }),
     "领奖与互动": ("group-claim", {"light": "#0A7287", "dark": "#4CC6DC"}, {
         "MailRewardTask": "mail-reward", "GlutalkTask": "glutalk",
@@ -40,7 +40,7 @@ GROUPS = {
         "BD2ClickModeSelectorTask": "group-test-input", "BD2ProbeTask": "group-test-probe",
         "BD2MapCollectionProbeTask": "group-test-probe",
         "BD2MapTradeSellTestTask": "group-test-probe",
-        "BD2BusinessCollectTestTask": "group-test-probe", "BD2OneTimeTask": "group-test-probe",
+        "BD2OneTimeTask": "group-test-probe",
         "BD2DiagnosisTask": "dev-diagnosis",
     }),
 }
