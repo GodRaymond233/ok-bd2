@@ -156,7 +156,7 @@ class Collector(SkillExecutionMixin):
                 labels = "、".join(item.label for item in self.missing_cards)
                 self._status("未找到的活动卡带", labels)
                 self.task.log_warning(
-                    f"地图采集：{card.label}未在活动游戏卡页找到，可能未持有，已跳过。"
+                    f"地图采集：{card.label}未在角色游戏卡页找到，可能未持有，已跳过。"
                 )
                 continue
             if outcome.success and outcome.depleted:
@@ -240,7 +240,7 @@ class Collector(SkillExecutionMixin):
         if not self.missing_cards:
             return ""
         labels = "、".join(card.label for card in self.missing_cards)
-        return f"；{labels}未在活动游戏卡页找到，已跳过"
+        return f"；{labels}未在角色游戏卡页找到，已跳过"
 
     def collect_card(
         self,
@@ -311,11 +311,14 @@ class Collector(SkillExecutionMixin):
                 break
             if selected.message and selected.message not in selection_errors:
                 selection_errors.append(selected.message)
+            if not selected.navigation.retryable:
+                break
         if selected is None or not selected.success:
             return CollectionResult(
                 False,
                 completed_submaps=self._completed_this_run,
                 message=f"未能进入卡带 {card.card_id}：{'；'.join(selection_errors) or '-'}",
+                retryable=selected.navigation.retryable if selected is not None else True,
                 card_missing=(
                     card.category == "event"
                     and selected is not None
@@ -528,6 +531,25 @@ class Collector(SkillExecutionMixin):
 
     def _verify_collection_card(self, card, required_actions) -> CollectionResult | None:
         if set(required_actions) == COLLECTION_ACTION_NAMES:
+            if (card.category == "event"
+                    and getattr(self.navigator, "_entered_card_id", None) != card.card_id):
+                # Persisted target actions can precede this run's account-specific identity binding.
+                selected = retry_unsent_step(
+                    self.task, self.navigator.select_collection_card, card.card_id,
+                    enter_visually_complete=True,
+                )
+                navigation = selected.navigation
+                if navigation.success:
+                    navigation = retry_unsent_step(
+                        self.task, self.navigator.open_cartridge_quick_switcher_from_sandbox,
+                        category=card.category,
+                    )
+                if not navigation.success:
+                    return CollectionResult(
+                        False, completed_submaps=self._completed_this_run,
+                        message=f"{card.card_id}回读前入场身份核对失败：{navigation.message}",
+                        retryable=navigation.retryable,
+                    )
             verified = retry_unsent_step(
                 self.task, self.navigator.inspect_collection_card_completion, card.card_id,
             )

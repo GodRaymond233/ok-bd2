@@ -1,5 +1,6 @@
 """Map navigation, field recovery and cartridge recognition."""
 
+import hashlib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +12,7 @@ import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.interaction.BD2Interaction import InputTargetChanged
+from src.tasks.map_trade import character_row_badges, event_card_art
 from src.tasks.map_trade.event_card_art import find_card
 from src.tasks.map_trade.models import (
     CARD_BY_ID,
@@ -44,6 +46,7 @@ from src.tasks.map_trade.navigator import (
     StoryBadgeDetection,
 )
 from src.tasks.map_trade.navigator_constants import (
+    EVENT_ROW_BADGE_SPECS,
     TELEPORT_MAP_BACKWARD_TEMPLATE,
     TELEPORT_MAP_FORWARD_TEMPLATE,
     TELEPORT_MAP_TRAVEL_SETTLE_SECONDS,
@@ -234,6 +237,126 @@ class NavigationImageTest(unittest.TestCase):
         navigator._cartridge_category_confirmed = Mock(return_value=True)
         self.assertTrue(navigator._select_cartridge_category("event"))
         panel.select.assert_called_once_with("角色游戏卡")
+
+    def test_character_badges_discriminate_full_row_with_playing_overlays(self):
+        hashes = (
+            "25dbb57ef0d356dc8410c76badfc4078c6fd9f5e073e76499213fe4ab18b20db",
+            "cd1112478339fdd71edf2aad809b2b42010e9b0e1fcaba1cdd747560f76f6e7b",
+            "a8cbca712c3b7996150582947ebcfef01b156847f594c7db7ecaedfe011f5b86",
+            "47ceb5eb18d3f2a4eade1caac0a98995230cba7ffbf9a9b93d6e492d00265d6d",
+            "43cee709acab02035c9d99e1d8a01962b740c841fe106625f74dfe4a29b5e65f",
+            "392fa0a76b6b51a6a2139b554e482c830b03a8e9f0441008c3f4fc5d681fd5d1",
+            "a593f61ac5a7e34b33a6e0bbff4ef808afd291ab5eee6e674c6edac5418e959b",
+            "085028d3a762b820284434a5643e0c5eb5891db9c2d2ff2a55af2798dc64f667",
+            "56eb4f754cc4e6276b72fe7b230ff6f1a51100f61ae9f0b381d6178e3cd71254",
+        )
+        for number, digest in zip(range(11, 20), hashes):
+            path = ROOT / ("recognition-assets/template-assets/quick_switch_cartridges/"
+                           f"character_cartridge_badge_{number:02d}.png")
+            self.assertEqual((29, 29, 3), load_bgr(path).shape)
+            self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        cases = (
+            ("character_events_all_20261204_fhd.png", range(10, 20), None),
+            ("character_events_playing_20261205_fhd.png", range(10, 20), 13),
+            ("character_events_playing_video_20261205.png", range(10, 20), 13),
+            ("character_events_20261204_fhd.png", range(7, 18), 7),
+            ("panel_story_20261204_fhd.png", (), None),
+            ("battle_gameplay_selected_fhd.png", (), None),
+        )
+        row = CartridgeRow(833 / 1080)
+        for filename, numbers, expected_playing in cases:
+            source = load_bgr(ROOT / "tests/fixtures/quick_switch" / filename)
+            for width, height in ((1280, 720), (1440, 812), (1600, 900),
+                                  (1920, 1080), (2560, 1440)):
+                with self.subTest(source=filename, size=(width, height)):
+                    frame = cv2.resize(source, (width, height))
+                    found = character_row_badges.badges_in_row(frame, row)
+                    identities = [badge.best.number for badge in found]
+                    self.assertEqual(list(numbers), identities if numbers
+                                     else [number for number in identities if 13 <= number <= 17])
+                    for badge in found:
+                        self.assertGreaterEqual(badge.best.result.score, 0.85)
+                        self.assertGreaterEqual(badge.margin, 0.08)
+                    playing, _ = character_row_badges.playing_badges(frame, row, found)
+                    self.assertEqual([] if expected_playing is None else [expected_playing],
+                                     [badge.best.number for badge in playing])
+        before = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_all_20261204_fhd.png",
+        )
+        without_ten = tuple(item for item in EVENT_ROW_BADGE_SPECS if item[0] != 10)
+        self.assertIsNone(character_row_badges.rank_badges_at(before, (154, 896), row, without_ten))
+        self.assertIsNotNone(character_row_badges.find_badge_in_row(before, 13, row))
+        duplicate = before.copy()
+        duplicate[882:911, 858:887] = duplicate[882:911, 678:707]
+        self.assertIsNone(character_row_badges.find_badge_in_row(duplicate, 13, row))
+
+    def test_event_playing_identity_requires_calibration_unique_bar_and_consistent_binding(self):
+        row = CartridgeRow(833 / 1080)
+        frame = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_playing_20261205_fhd.png",
+        )
+        navigator = frame_navigator(frame)
+        navigator._badge_category = "event"
+        found, reason = navigator._find_story_badge(frame, 1)
+        self.assertIsNotNone(found, reason)
+        self.assertEqual(("event_static", 13), (found.recovery_mode, found.ocr_number))
+        with patch.object(event_card_art, "visible_cards", return_value={}):
+            empty = frame_navigator(frame)
+            empty._badge_category = "event"
+            found, reason = empty._find_story_badge(frame, 1)
+            self.assertIsNone(found)
+            self.assertFalse(event_card_art.is_absent_reason(reason))
+
+        for case in ("conflicting_calibration", "idle", "other_playing", "two_playing"):
+            with self.subTest(case=case):
+                sample = frame.copy()
+                nav = frame_navigator(sample)
+                nav._badge_category = "event"
+                nav._event_badge_bindings = {1: 13}
+                event = 1
+                if case == "conflicting_calibration":
+                    nav._event_badge_bindings.clear()
+                    sample[882:911, 858:887] = sample[882:911, 1578:1607]
+                elif case == "idle":
+                    sample[972:980, 700:800] = 0
+                elif case == "other_playing":
+                    event = 2
+                else:
+                    sample[972:979, 884:972] = (0, 210, 230)
+                with patch.object(event_card_art, "find_card", wraps=find_card) as matcher:
+                    # Force target-cover rejection so these cases exercise the guarded tier.
+                    matcher.side_effect = lambda f, n, r, **kw: (
+                        event_card_art.EventCardDetection(
+                            None, reason=f"未持有或未识别活动卡{n}：0.500",
+                        )
+                        if n == event else find_card(f, n, r, **kw)
+                    )
+                    found, reason = nav._find_story_badge(sample, event)
+                self.assertIsNone(found)
+                self.assertFalse(event_card_art.is_absent_reason(reason))
+        nav = frame_navigator(frame)
+        self.assertTrue(nav._bind_event_badge(1, 13))
+        self.assertFalse(nav._bind_event_badge(1, 11))
+        self.assertNotIn(1, nav._event_badge_bindings)
+        self.assertFalse(nav._bind_event_badge(1, 13))
+        self.assertEqual("playing", character_row_badges.playing_state(frame, (692, 896), row))
+
+        # Account-specific numbering is learned from the cover before entering.
+        before = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_all_20261204_fhd.png",
+        )
+        shifted_playing = frame.copy()
+        for sample in (before, shifted_playing):
+            eleven = sample[882:911, 318:347].copy()
+            sample[882:911, 318:347] = sample[882:911, 678:707]
+            sample[882:911, 678:707] = eleven
+        nav = frame_navigator(before)
+        nav._badge_category = "event"
+        self.assertIsNotNone(nav._find_story_badge(before, 1)[0])
+        self.assertEqual(11, nav._event_badge_bindings[1])
+        found, reason = nav._find_story_badge(shifted_playing, 1)
+        self.assertIsNotNone(found, reason)
+        self.assertEqual(("event_bound", 11), (found.recovery_mode, found.ocr_number))
 
     def test_real_map_page_fixtures_are_mutually_exclusive_across_resolutions(self):
         fixtures = ROOT / "tests/fixtures/map_trade/map_pages"

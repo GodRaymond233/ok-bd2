@@ -29,6 +29,12 @@ def is_absent_reason(reason: str) -> bool:
     return reason.startswith(ABSENT_REASON_PREFIX)
 
 
+def visible_cards(frame, row=DEFAULT_ROW):
+    """Read all event identities in one view for account-specific badge calibration."""
+    return {number: check for number in EVENT_CARD_NAMES
+            if (check := find_card(frame, number, row, compact=True)).result is not None}
+
+
 @dataclass(frozen=True)
 class EventCardDetection:
     result: MatchResult | None

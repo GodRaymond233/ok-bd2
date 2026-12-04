@@ -185,6 +185,10 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         self._navigation_failure = ""
         self._teleport_skill_origin = None
         self._navigation_menu_open = False
+        self._event_badge_bindings = {}
+        self._event_binding_conflicts = set()
+        self._event_scan_calibration = {}
+        self._event_calibration_conflict = False
 
     def _map_page_template_signal(
         self,

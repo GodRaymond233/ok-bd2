@@ -378,13 +378,130 @@ class MapCollectionTaskScopeTest(unittest.TestCase):
 
 
 def _event_bar_frame(*, held=True):
-    """A 1080p quick-switch frame whose event row holds every cover, or lacks Q_ep1."""
+    """Current character row with all event covers, or without Q_ep1."""
 
-    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    frame[895:1050] = load_bgr(ROOT / "tests/fixtures/quick_switch/event_bar_video_1080.png")
+    frame = load_bgr(ROOT / "tests/fixtures/quick_switch/character_events_all_20261204_fhd.png")
     if not held:
-        frame[:, 90:250] = 0
+        frame[:, 660:840] = 0
     return frame
+
+
+class PlayingEventCollectionTest(unittest.TestCase):
+    def make_navigator(self, current):
+        task = SimpleNamespace(
+            config={}, info_set=Mock(), log_warning=Mock(), sleep=Mock(), operate_click=Mock(),
+            capture_frame=lambda: current[0],
+        )
+        navigator = Navigator(task, Vision(task))
+        navigator._badge_category = "event"
+        navigator.classify = Mock(return_value=ScreenState.CARD_MENU)
+        navigator._wait_for_quick_switch_page = Mock(return_value=True)
+        navigator._wait_for_cartridge_category = Mock(return_value=True)
+        navigator._cartridge_category_confirmed = Mock(return_value=True)
+        navigator._observe_layout = Mock(return_value=SimpleNamespace(reward_switch=True))
+        navigator._wait_for_story_sandbox = Mock(
+            return_value=NavigationResult(True, ScreenState.SANDBOX),
+        )
+        navigator._collection_field_title = Mock(return_value="安全泳池派对场普通")
+
+        def edge(*args, **kwargs):
+            navigator._cartridge_bar_at_edge = True
+            return not kwargs.get("require_movement", True)
+
+        navigator._scroll_cartridge_bar = Mock(side_effect=edge)
+        return navigator
+
+    def test_event_entry_to_playing_completion_and_cold_start_title_guard(self):
+        before = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_all_20261204_fhd.png",
+        )
+        playing = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_playing_20261205_fhd.png",
+        )
+        for cold in (False, True):
+            with self.subTest(cold=cold):
+                current = [playing if cold else before]
+                nav = self.make_navigator(current)
+                result = nav.select_collection_card("Q_ep1")
+                self.assertEqual(CollectionCardSelectionOutcome.ENTERED, result.outcome)
+                self.assertEqual(13, nav._event_badge_bindings[1])
+                self.assertEqual("Q_ep1", nav._entered_card_id)
+                self.assertEqual(int(cold), nav._collection_field_title.call_count)
+                nav.task.operate_click.assert_called_once()
+                current[0] = playing
+                nav.task.operate_click.reset_mock()
+                result = nav.inspect_collection_card_completion("Q_ep1")
+                self.assertEqual(CollectionCardSelectionOutcome.VISUALLY_COMPLETE, result.outcome)
+                self.assertEqual(CardActionState.COMPLETED, result.completion.absorb.state)
+                self.assertEqual(CardActionState.COMPLETED, result.completion.suppress.state)
+                nav.task.operate_click.assert_not_called()
+
+        nav = self.make_navigator([playing])
+        self.assertFalse(nav.inspect_collection_card_completion("Q_ep1").success)
+        nav._event_badge_bindings[1] = 13
+        self.assertFalse(nav.inspect_collection_card_completion("Q_ep1").success)
+        nav.task.operate_click.assert_not_called()
+
+        # Resume the actual post-failure ledger: targets recorded, card not yet verified.
+        nav = self.make_navigator([playing])
+        nav.open_cartridge_quick_switcher_from_sandbox = Mock(
+            return_value=NavigationResult(True, ScreenState.CARD_MENU),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            progress = ProgressStore(Path(directory) / "progress.json", lambda: NOW)
+            progress.load()
+            card = CARD_BY_ID["Q_ep1"]
+            for target in card.targets:
+                _seed_action_records(progress, card.card_id, target.key)
+                progress.mark_target(card.card_id, target.key)
+            collector = Collector(nav.task, nav.vision, nav, progress)
+            collector._collect_card_targets = Mock(
+                side_effect=AssertionError("actions already done"),
+            )
+            self.assertIsNone(collector.collect_card(card))
+            self.assertTrue(progress.state.card_verified(card.card_id))
+            collector._collect_card_targets.assert_not_called()
+            nav.task.operate_click.assert_called_once()
+
+        # Map identity is validated before any action or visual-completion ledger record.
+        nav = self.make_navigator([playing])
+        nav._collection_field_title.return_value = "其他卡带的地图"
+        nav.select_collection_card = Mock(wraps=nav.select_collection_card)
+        with tempfile.TemporaryDirectory() as directory:
+            progress = ProgressStore(Path(directory) / "progress.json", lambda: NOW)
+            progress.load()
+            task = SimpleNamespace(config={}, info_set=Mock(), log_warning=Mock(), log_info=Mock())
+            collector = Collector(task, nav.vision, nav, progress)
+            ledger_before = progress.path.read_bytes() if progress.path.exists() else None
+            result = collector.collect_card(CARD_BY_ID["Q_ep1"], card_retries=3)
+            self.assertFalse(result.success)
+            self.assertFalse(result.retryable)
+            nav.select_collection_card.assert_called_once()
+            nav.task.operate_click.assert_called_once()
+            self.assertNotIn(1, nav._event_badge_bindings)
+            self.assertIsNone(nav._entered_card_id)
+            ledger_after = progress.path.read_bytes() if progress.path.exists() else None
+            self.assertEqual(ledger_before, ledger_after)
+
+    def test_playing_card_absence_distinguishes_unassigned_and_known_other_cards(self):
+        playing = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_playing_20261205_fhd.png",
+        )
+        nav = self.make_navigator([playing])
+        with patch.object(navigator_story.event_card_art, "visible_cards", return_value={}):
+            result = nav._locate_story_card("Q_ep1")
+            self.assertFalse(result.card_not_found)
+
+        # Synthetic missing E3 with E2 playing: E2 has independently bound identity.
+        missing = playing.copy()
+        missing[:, 1020:1200] = 0
+        missing[972:981, 700:810] = 0
+        missing[973:979, 885:972] = (0, 210, 230)
+        nav = self.make_navigator([missing])
+        nav._event_badge_bindings[2] = 14
+        result = nav._locate_story_card("Q_ep3")
+        self.assertFalse(result.success)
+        self.assertTrue(result.card_not_found)
 
 
 class EventCardAbsenceTest(unittest.TestCase):
@@ -402,7 +519,7 @@ class EventCardAbsenceTest(unittest.TestCase):
         navigator = Navigator(task, vision)
         from src.utils.cartridge_quick_switch import CartridgeRow
 
-        navigator._panel_row = ((1080, 1920), CartridgeRow(873 / 1080))
+        navigator._panel_row = ((1080, 1920), CartridgeRow(833 / 1080))
         navigator.classify = Mock(return_value=ScreenState.CARD_MENU)
         navigator._wait_for_quick_switch_page = Mock(side_effect=[True, page_after])
         navigator._wait_for_cartridge_category = Mock(side_effect=[True, tab_after])

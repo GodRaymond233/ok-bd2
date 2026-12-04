@@ -751,6 +751,21 @@ CHARACTER_BADGE_SPECS = tuple(
     for number in range(1, 11)
 )
 
+EVENT_ROW_BADGE_SPECS = CHARACTER_BADGE_SPECS + tuple(
+    (number, TemplateSpec(
+        name=f"角色游戏卡{number}角标",
+        file_name=f"quick_switch_cartridges/character_cartridge_badge_{number:02d}.png",
+        threshold=CHARACTER_BADGE_MIN_SCORE,
+        scale_ratios=(0.97, 1.0, 1.03),
+    ))
+    for number in range(11, 20)
+)
+EVENT_CARD_STATIC_BADGE = {1: 13, 2: 14, 3: 15, 5: 16, 7: 17}
+# 客户区1080p标定，底部黄色状态条独立于封面插画与资源完成标记。
+EVENT_PLAYING_BAR_OFFSET = (12, 76, 100, 82)
+EVENT_PLAYING_MIN_RATIO = 0.08
+EVENT_IDLE_MAX_RATIO = 0.02
+
 FIELD_EXTRA_KEYCAP_TEMPLATES = (
     TemplateSpec(
         "箱庭按键M", "field/field_keycap_M.png", 0.80,

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from src.interaction.BD2Interaction import retry_unsent_step
-from src.tasks.map_trade import event_card_art
+from src.tasks.map_trade import character_row_badges, event_card_art
 from src.tasks.map_trade.card_status import (
     CardActionState,
     CollectionCardSelectionOutcome,
@@ -33,6 +33,7 @@ from src.tasks.map_trade.navigator_constants import (
     CHARACTER_BADGE_MIN_SCORE,
     CHARACTER_BADGE_SPECS,
     CHARACTER_BADGE_WINDOW,
+    EVENT_CARD_STATIC_BADGE,
     FIRST_CARD_CONFIRM_REGION,
     FIRST_CARD_INSERT_REGION,
     FIRST_CARD_SKIP_TEMPLATE,
@@ -1045,21 +1046,7 @@ class StoryCardNavigationMixin:
         if getattr(self, "_badge_category", "story") == "character":
             return self._find_character_badge(frame, target_number)
         if getattr(self, "_badge_category", "story") == "event":
-            check = event_card_art.find_card(frame, target_number, self._row(frame), compact=True)
-            self._status(
-                "活动卡带封面", check.reason or f"{target_number}: margin={check.margin:.3f}",
-            )
-            if check.result is None:
-                return None, check.reason
-            best = StoryBadgeCandidate(target_number, check.result)
-            runner = StoryBadgeCandidate(
-                check.competitor,
-                replace(
-                    check.result, score=check.result.score - check.margin,
-                    zncc_score=check.result.score - check.margin,
-                ),
-            )
-            return StoryBadgeDetection(best, runner, recovery_mode="event_cover"), ""
+            return self._find_event_badge(frame, target_number)
         detections = self._story_badge_detections(frame)
         detection, reason = self._find_story_badge_from_detections(
             frame,
@@ -1412,6 +1399,90 @@ class StoryCardNavigationMixin:
             )
         return detection, ""
 
+    def _bind_event_badge(self, event, number):
+        previous = self._event_badge_bindings.get(event)
+        duplicated = {key for key, value in self._event_badge_bindings.items()
+                      if key != event and value == number}
+        if event in self._event_binding_conflicts or duplicated or (
+            previous is not None and previous != number
+        ):
+            self._event_badge_bindings.pop(event, None)
+            self._event_binding_conflicts.update({event, *duplicated})
+            for other in duplicated:
+                self._event_badge_bindings.pop(other, None)
+            self._event_calibration_conflict = True
+            self._status("活动角标绑定", f"活动卡{event}角标冲突，停止遮挡身份确认")
+            return False
+        self._event_badge_bindings[event] = number
+        self._status("活动角标绑定", f"活动卡{event} → 角色角标{number}")
+        return True
+
+    def _calibrate_event_badge(self, frame, event, check):
+        badge = character_row_badges.rank_badges_at(
+            frame, check.result.center, self._row(frame),
+        )
+        if badge is None:
+            return
+        number = badge.best.number
+        self._bind_event_badge(event, number)
+        self._event_scan_calibration[event] = number
+        if number != EVENT_CARD_STATIC_BADGE[event]:
+            self._event_calibration_conflict = True
+
+    def _find_event_badge(self, frame, event):
+        row = self._row(frame)
+        check = event_card_art.find_card(frame, event, row, compact=True)
+        self._status("活动卡带封面", check.reason or f"{event}: margin={check.margin:.3f}")
+        if check.result is not None:
+            self._calibrate_event_badge(frame, event, check)
+            best = StoryBadgeCandidate(event, check.result)
+            runner = StoryBadgeCandidate(check.competitor, replace(
+                check.result, score=check.result.score - check.margin,
+                zncc_score=check.result.score - check.margin,
+            ))
+            return StoryBadgeDetection(best, runner, recovery_mode="event_cover"), ""
+        if not event_card_art.is_absent_reason(check.reason):
+            return None, check.reason
+
+        for other, cover in event_card_art.visible_cards(frame, row).items():
+            self._calibrate_event_badge(frame, other, cover)
+        badges = character_row_badges.badges_in_row(frame, row)
+        if badges is None:
+            return None, "角色栏角标竞争素材不完整，无法确认活动卡身份"
+        playing, uncertain = character_row_badges.playing_badges(frame, row, badges)
+        bound = self._event_badge_bindings.get(event)
+        expected = bound if bound is not None else EVENT_CARD_STATIC_BADGE[event]
+        candidates = [badge for badge in badges if badge.best.number == expected]
+        calibrated = (not self._event_calibration_conflict and any(
+            other != event and number == EVENT_CARD_STATIC_BADGE[other]
+            for other, number in self._event_scan_calibration.items()
+        ))
+        if (event not in self._event_binding_conflicts
+                and (bound is not None or calibrated)
+                and len(candidates) == 1 and len(playing) == 1 and not uncertain
+                and playing[0].best.number == expected):
+            found = candidates[0]
+            detection = replace(
+                found, best=replace(found.best, number=event),
+                recovery_mode="event_bound" if bound is not None else "event_static",
+                ocr_number=expected,
+            )
+            if self._story_card_target_visible(frame, detection):
+                self._status("活动卡带身份", f"{detection.recovery_mode}: {event} → {expected}")
+                return detection, ""
+
+        known_others = {number for other, number in self._event_badge_bindings.items()
+                        if other != event and other not in self._event_binding_conflicts}
+        if calibrated:
+            known_others.update(number for other, number in EVENT_CARD_STATIC_BADGE.items()
+                                if other != event)
+        unassigned = any(badge.best.number not in known_others
+                         and badge.best.number not in range(1, 8) for badge in playing)
+        if (candidates or uncertain or unassigned or self._event_calibration_conflict
+                or event in self._event_binding_conflicts):
+            return None, "活动卡遮挡身份未确认或角标校准冲突，保留卡带待核验"
+        return None, check.reason
+
     @staticmethod
     def _badge_identity_margins(detection: StoryBadgeDetection) -> tuple[float, ...]:
         """Return the ambiguity margins for every structural tier the badge passes."""
@@ -1488,6 +1559,7 @@ class StoryCardNavigationMixin:
         """Locate a confirmed card in its category's quick-switch row."""
 
         self._event_card_scan_absent = False
+        self._event_scan_calibration = {}
         if getattr(self, "_badge_category", "story") == "story":
             return self._locate_story_badge_in_viewport(
                 target_number,
@@ -2021,12 +2093,29 @@ class StoryCardNavigationMixin:
         return self._click_located_story_card(LocatedStoryCard(card, badge_frame, badge))
 
     def _click_located_story_card(self, located: LocatedStoryCard) -> NavigationResult:
+        if located.card.number in self._event_binding_conflicts and (
+            located.badge.recovery_mode == "event_static"
+        ):
+            return NavigationResult(
+                False, ScreenState.CARD_MENU, "活动卡进场身份已被拒绝", retryable=False,
+            )
         result = self.click_confirmed_story_card(located)
         if not result.success:
             return result
         card = located.card
         arrival = self._wait_for_story_sandbox(card.number)
         if arrival.success:
+            if located.badge.recovery_mode == "event_static":
+                if self.current_collection_target(card) is None:
+                    self._event_binding_conflicts.add(card.number)
+                    self._status("活动卡带身份", f"{card.card_id}进场地图标题不符，停止本卡")
+                    return NavigationResult(
+                        False, arrival.state, "活动卡进场地图标题不符", retryable=False,
+                    )
+                if not self._bind_event_badge(card.number, located.badge.ocr_number):
+                    return NavigationResult(
+                        False, arrival.state, "活动卡进场角标绑定冲突", retryable=False,
+                    )
             self._entered_card_id = card.card_id
             self._navigation_menu_open = False
             return NavigationResult(True, arrival.state, card.card_id)
@@ -2170,6 +2259,12 @@ class StoryCardNavigationMixin:
             if callable(warning):
                 warning(f"跑图跑商：剧情游戏卡点击前{reason}，已停止点击。")
             return None
+        if detection.recovery_mode in ("event_bound", "event_static") and (
+            detection.recovery_mode != confirmed.recovery_mode
+            or detection.ocr_number != confirmed.ocr_number
+        ):
+            self._status("剧情角标点击复核", "活动卡遮挡身份层级或角标绑定已变化")
+            return None
         if not self._story_card_target_visible(confirmed_frame, confirmed):
             reason = "点击前复核的卡带框架被客户区边缘截断"
             self._status("剧情角标点击复核", reason)
@@ -2280,7 +2375,8 @@ class StoryCardNavigationMixin:
             "卡带压制状态", f"{completion.suppress.state.value}: {completion.suppress.reason}",
         )
         self._status("卡带完成度", completion.state.value)
-        if done and not enter_visually_complete:
+        if (done and not enter_visually_complete
+                and confirmed.located.badge.recovery_mode != "event_static"):
             return CollectionCardSelectionResult(
                 CollectionCardSelectionOutcome.VISUALLY_COMPLETE,
                 NavigationResult(True, ScreenState.CARD_MENU, f"{card_id}视觉确认已启用动作完成"),
@@ -2345,6 +2441,14 @@ class StoryCardNavigationMixin:
                     NavigationResult(False, ScreenState.CARD_MENU, f"{card_id}完成状态复核失败"),
                 )
             completion = confirmed.completion
+        if confirmed.located.badge.recovery_mode in ("event_bound", "event_static") and (
+            confirmed.located.badge.recovery_mode != "event_bound"
+            or getattr(self, "_entered_card_id", None) != card_id
+        ):
+            return CollectionCardSelectionResult(
+                CollectionCardSelectionOutcome.FAILED,
+                NavigationResult(False, ScreenState.CARD_MENU, "活动卡回读身份未与实际入场一致"),
+            )
         self._status(
             "卡带吸取状态",
             f"{completion.absorb.state.value}: {completion.absorb.reason}",

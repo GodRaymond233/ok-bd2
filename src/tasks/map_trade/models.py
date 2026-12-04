@@ -163,6 +163,7 @@ class NavigationResult:
     # cover below threshold, and the quick switch page and event tab were
     # reconfirmed after the scan.
     card_not_found: bool = False
+    retryable: bool = True
 
 
 @dataclass(frozen=True)
