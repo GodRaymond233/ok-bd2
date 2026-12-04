@@ -9,6 +9,7 @@ from src.utils.ocr_utils import normalize_ocr_text
 FREE = "仅使用免费鲜血鸡尾酒"
 SKIP = "自动跳过战斗"
 BACKGROUND = "后台模式"
+START_BUTTON = r"(?:(\d{1,2})倍)?(?:战斗开始|开始战斗)(?:[^\d]{0,2}(\d{1,4}))?"
 
 
 class BattleMenu(SettlementScreen):
@@ -87,9 +88,9 @@ class BattleMenu(SettlementScreen):
         return int(match[1]) if match else None
 
     def start_point(self, multiplier):
-        _, point = self.find(
-            r"(?:战斗开始|开始战斗)(?:[^\d]{0,2}\d{1,2})?", (0.46, 0.71, 0.63, 0.80)
-        )
+        match, point = self.find(START_BUTTON, (0.46, 0.71, 0.63, 0.80))
+        if not match or any(int(n) != multiplier for n in match.groups() if n is not None):
+            return None
         if not self.find(rf"☆?{multiplier}倍", (0.63, 0.29, 0.69, 0.35))[1]:
             return None
         return point

@@ -27,7 +27,7 @@ from src.tasks.challenge_page import (
     return_from_challenge,
 )
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
-from src.tasks.pvp_battle_menu import BACKGROUND, FREE, BattleMenu, is_pvp_formation
+from src.tasks.pvp_battle_menu import BACKGROUND, FREE, START_BUTTON, BattleMenu, is_pvp_formation
 from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080, HD_720, QHD_1440
@@ -248,7 +248,7 @@ class PVPTask(BaseBD2Task):
 
         record = run_history.read_stage(self, BACKGROUND_STAGE)
         if record.get("state") == "pending":
-            if not self._observe_background_balance(record, allow_restart=True):
+            if not self._observe_background_balance(record):
                 return False
             if self.background_pvp_pending():
                 return self._finish_background_run()
@@ -384,7 +384,7 @@ class PVPTask(BaseBD2Task):
                 and count == record["evidence"].get("count")):
             self._save_background(record, "done")
 
-    def _observe_background_balance(self, record, *, allow_restart=False):
+    def _observe_background_balance(self, record):
         if record["scope"] != str(run_history.day_start_ts()):
             # Refresh can replenish cocktails. Only a result or the lobby indicator is evidence.
             return self.prepare_home("PVP 后台核对")
@@ -396,9 +396,6 @@ class PVPTask(BaseBD2Task):
             before = evidence["balance"]
             if row.balance == before - evidence["count"] * evidence["multiplier"]:
                 self._save_background(record, "done")
-            elif (allow_restart and row.balance == before
-                  and time() - evidence["started"] >= 15 * 60):
-                self._save_background(record, "not_started")
         return True
 
     def _finish_background_run(self):
@@ -825,29 +822,32 @@ class PVPTask(BaseBD2Task):
                                            evidence={"phase": "armed", "count": count,
                                                      "multiplier": multiplier, "balance": balance,
                                                      "started": time()})
-            sent = self.operate_click(*point, after_sleep=.8, require_fresh_target=True)
+                    record = run_history.read_stage(self, BACKGROUND_STAGE)
+            try:
+                sent = self.operate_click(*point, after_sleep=.8, require_fresh_target=True)
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched:
+                    raise
+                if background:
+                    self._save_background(record, "not_started")
+                if not attempt and (not free_only or self._confirm_free_ap_balance() == balance):
+                    self.info_set("输入恢复", "开战点击未发送，重新核对设置")
+                    continue
+                return self._skip_cocktail_battle("开战点击未发送"), multiplier
             if sent is False:
                 if background:
-                    record = run_history.read_stage(self, BACKGROUND_STAGE)
                     self._save_background(record, "not_started")
                 return "failed", multiplier
             if background:
                 if not self.prepare_home("PVP 后台开战", recover=False, timeout=15):
                     return "failed", multiplier
-                record = run_history.read_stage(self, BACKGROUND_STAGE)
-                if record.get("state") == "pending":
-                    self._save_background(record, "running")
+                self._save_background(record, "running")
                 return "background", multiplier
 
             state = self._wait_battle_start_or_ap_shortage(multiplier)
             if state not in ("popup_stuck", "formation"):
                 return state, multiplier
-            if attempt or not free_only:
-                break
-            if state == "formation" and not self._open_battle_menu():
-                break
-            if self._confirm_free_ap_balance() != balance:
-                break
+            break
         self._save_flow_diagnostic("pvp_battle_start_uncertain")
         return "failed", multiplier
 
@@ -917,7 +917,7 @@ class PVPTask(BaseBD2Task):
                             frame, name="PVP 开战按钮复核",
                             roi=self._screen_reference_roi_to_reference_roi(PVP_BATTLE_START_SCREEN_ROI),
                         )
-                        if self._matches_any(button, [r"^(战斗开始|开始战斗)$"]):
+                        if re.fullmatch(START_BUTTON, normalize_ocr_text(button)):
                             state = "popup_stuck"
                     elif "自动战斗" in ap_text and self._formation_return_arrow(frame) is not None:
                         state = "formation"

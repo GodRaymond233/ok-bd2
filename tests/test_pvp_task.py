@@ -628,20 +628,56 @@ class PVPTaskTest(unittest.TestCase):
                 )
                 task._wait_battle_start_or_ap_shortage.assert_not_called()
 
-    def test_start_retry_requires_matching_free_balance_and_verified_menu(self):
-        for state, balances, paid, clicks in (
-            ("formation", [40, 40], False, 2), ("popup_stuck", [40, 40], False, 2),
-            ("popup_stuck", [40, 39], False, 1), ("formation", [40, None], False, 1),
-            ("failed", [40], False, 1), ("popup_stuck", [], True, 1),
+    def test_delivered_start_is_not_repeated_on_uncertain_result(self):
+        for state in ("formation", "popup_stuck", "failed"):
+            task = auto_battle_harness()
+            task._wait_battle_start_or_ap_shortage.return_value = state
+            self.assertEqual(("failed", 40), task._submit_auto_battle(40))
+            task.operate_click.assert_called_once()
+
+    def test_unsent_start_rechecks_menu_and_retires_only_its_armed_record(self):
+        for background in (False, True):
+            for second_unsent in (True, False):
+                with self.subTest(background=background, second_unsent=second_unsent):
+                    task = auto_battle_harness(**{"PVP 后台模式": background})
+                    task.prepare_home = Mock(return_value=True)
+                    task.operate_click.side_effect = [
+                        InputTargetChanged(), InputTargetChanged() if second_unsent else True,
+                    ]
+                    expected = "free_ap_unavailable" if second_unsent else (
+                        "background" if background else "started")
+                    self.assertEqual((expected, 40), task._submit_auto_battle(40))
+                    self.assertEqual(2, task._select_max_battle_count.call_count)
+                    self.assertEqual(2, task._read_battle_menu.call_count)
+                    self.assertEqual(2, task.operate_click.call_count)
+                    if background:
+                        record = run_history.read_stage(task, BACKGROUND_STAGE)
+                        self.assertEqual("not_started" if second_unsent else "running",
+                                         record["evidence"]["phase"])
+
+    def test_button_multiplier_and_cost_match_the_selected_multiplier(self):
+        frame = np.zeros((100, 100, 3), np.uint8)
+        for multiplier, label, valid in (
+            (40, "40倍战斗开始40", True), (40, "战斗开始40", True),
+            (40, "20倍战斗开始20", False), (40, "40倍战斗开始1", False),
+            (40, "20倍开始战斗40", False), (1, "战斗开始1", True), (1, "战斗开始 1", True),
         ):
-            with self.subTest(state=state, balances=balances, paid=paid):
-                task = auto_battle_harness(**{"允许使用非免费鸡尾酒": paid})
-                task._open_battle_menu = Mock(return_value=True)
-                task._confirm_free_ap_balance = Mock(side_effect=balances)
-                task._wait_battle_start_or_ap_shortage.side_effect = [state, state]
-                self.assertEqual(("failed", 40), task._submit_auto_battle(40))
-                self.assertEqual(clicks, task._wait_battle_start_or_ap_shortage.call_count)
-                self.assertEqual(1 + int(state == "formation"), task._open_battle_menu.call_count)
+            with self.subTest(label=label):
+                start, selected = boxes(label, f"{multiplier}倍")
+                start.x, start.y, start.width, start.height = 50, 74, 6, 2
+                selected.x, selected.y, selected.width, selected.height = 64, 31, 4, 2
+                self.assertEqual((.53, .75) if valid else None,
+                                 BattleMenu(frame, [start, selected]).start_point(multiplier))
+
+    def test_uncertain_input_keeps_background_record_for_reconciliation(self):
+        task = auto_battle_harness(**{"PVP 后台模式": True})
+        error = InputTargetChanged()
+        error.input_not_dispatched = False
+        task.operate_click.side_effect = error
+        with self.assertRaises(InputTargetChanged):
+            task._submit_auto_battle(40)
+        self.assertTrue(task.background_pvp_pending())
+        task.operate_click.assert_called_once()
 
     def test_auto_battle_uses_only_confirmed_free_balance_unless_paid_is_enabled(self):
         for paid, readings, switch_ok, state, multiplier, enable, skip in (
@@ -855,11 +891,10 @@ class PVPTaskTest(unittest.TestCase):
         self.assertFalse(task.background_pvp_pending())
         self.assertEqual(1, task.operate_click.call_count)
 
-    def test_balance_reconciliation_requires_exact_delta_or_aged_unchanged_stock(self):
+    def test_balance_reconciliation_requires_exact_delta_even_after_restart(self):
         task = pvp_task()
-        for age, remaining, recovery, phase in (
-            (5, 30, False, "done"), (1000, 39, True, "running"),
-            (899, 40, True, "running"), (901, 40, False, "running"), (901, 40, True, "not_started"),
+        for age, remaining, phase in (
+            (5, 30, "done"), (1000, 39, "running"), (901, 40, "running"),
         ):
             evidence = dict(phase="running", count=2, multiplier=5, balance=40, started=2000-age)
             run_history.save_stage(task, BACKGROUND_STAGE, "pending",
@@ -868,8 +903,7 @@ class PVPTaskTest(unittest.TestCase):
             with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
                  patch("src.tasks.PVPTask.return_from_challenge", return_value=True), \
                  patch("src.tasks.PVPTask.time", return_value=2000):
-                task._observe_background_balance(run_history.read_stage(task, BACKGROUND_STAGE),
-                                                 allow_restart=recovery)
+                task._observe_background_balance(run_history.read_stage(task, BACKGROUND_STAGE))
             record = run_history.read_stage(task, BACKGROUND_STAGE)
             self.assertEqual(phase, record["evidence"]["phase"])
 
