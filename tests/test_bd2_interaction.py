@@ -16,8 +16,11 @@ from src.interaction import BD2Interaction as win_input
 from src.interaction.BD2Interaction import (
     CLICK_MODE_BACKGROUND,
     CLICK_MODE_STANDARD,
+    MAX_UNSENT_RETRIES,
     BD2Interaction,
     InputTargetChanged,
+    PointerInputInterrupted,
+    retry_unsent_step,
 )
 from src.tasks.BaseBD2Task import BaseBD2Task, task_info_snapshot
 from src.tasks.BD2InputTestTask import (
@@ -84,6 +87,33 @@ def make_interaction():
 
 
 class InputTest(unittest.TestCase):
+    def test_unsent_retry_uses_one_budget_across_nested_actions(self):
+        task = SimpleNamespace(info_set=Mock(), sleep=Mock())
+        dispatched = []
+
+        def blocked():
+            dispatched.append(False)
+            raise InputTargetChanged("未发送")
+
+        def attempt():
+            if not dispatched:
+                blocked()
+            return retry_unsent_step(task, blocked)
+
+        with self.assertRaises(InputTargetChanged):
+            retry_unsent_step(task, attempt)
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, len(dispatched))
+        self.assertEqual(MAX_UNSENT_RETRIES, task.sleep.call_count)
+
+        task.sleep.reset_mock()
+        uncertain = InputTargetChanged("结果未知")
+        uncertain.input_not_dispatched = False
+        click = Mock(side_effect=uncertain)
+        with self.assertRaises(InputTargetChanged):
+            retry_unsent_step(task, click)
+        click.assert_called_once_with()
+        task.sleep.assert_not_called()
+
     def setUp(self):
         self.enterContext(patch.object(win_input.logger, "error"))
         self.get_cursor = self.enterContext(
@@ -341,10 +371,86 @@ class InputTest(unittest.TestCase):
         interaction.post.assert_not_called()
         self.assertEqual([call((1, 2)), call((10, 20))], self.set_cursor.call_args_list)
 
+    def test_pointer_retry_keeps_waiting_and_checks_the_same_game_frame(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                interaction, _ = make_interaction()
+                interaction.target_context = Mock(return_value=(123,))
+                interaction.wait_for_pointer_settle = Mock()
+                original = np.full((32, 32, 3), 100, np.uint8)
+                task = object.__new__(BaseBD2Task)
+                task._executor = SimpleNamespace(interaction=interaction, _last_frame=original)
+                task._wait_for_input = Mock()
+                task.info_set = Mock()
+                task.capture_frame = Mock(return_value=original + 1 if changed else original.copy())
+                action = Mock(side_effect=[PointerInputInterrupted()] * 3 + [True])
+                if changed:
+                    with self.assertRaisesRegex(InputTargetChanged, "画面已变化"):
+                        task._operate_pointer_action(action, block=True, restore_cursor=True)
+                    action.assert_called_once()
+                    interaction.wait_for_pointer_settle.assert_called_once()
+                else:
+                    self.assertTrue(task._operate_pointer_action(
+                        action, block=True, restore_cursor=True,
+                    ))
+                    self.assertEqual(4, action.call_count)
+                    self.assertEqual(3, interaction.wait_for_pointer_settle.call_count)
+                    self.assertEqual(3, task.capture_frame.call_count)
+
+    def test_held_modifier_times_out_before_dispatch_and_during_settle(self):
+        for settling in (False, True):
+            with self.subTest(settling=settling):
+                interaction, calls = make_interaction()
+                interaction._user_pointer_input_active = lambda: True
+                clock = [0.0]
+
+                def wait(seconds):
+                    clock[0] += seconds
+
+                with patch.object(win_input.time, "monotonic", side_effect=lambda: clock[0]):
+                    with self.assertRaises(TimeoutError) as caught:
+                        if settling:
+                            interaction.wait_for_pointer_settle(wait)
+                        else:
+                            interaction.operate(
+                                lambda: calls.append("sent"), block=True, input_wait=wait,
+                            )
+                self.assertEqual(win_input.INPUT_WAIT_TIMEOUT, clock[0])
+                self.assertTrue(caught.exception.input_not_dispatched)
+                self.assertNotIn("sent", calls)
+
+    def test_pointer_wait_does_not_finish_until_position_and_focus_are_stable(self):
+        interaction, _ = make_interaction()
+        self.get_cursor.side_effect = [(1, 2), (3, 4), (3, 4), (3, 4)]
+        wait = Mock()
+        with patch.object(
+            win_input.win32gui, "GetForegroundWindow", side_effect=[100, 100, 200, 200],
+        ):
+            interaction.wait_for_pointer_settle(wait)
+        self.assertEqual(3, wait.call_count)
+
+    def test_click_retry_uses_the_newly_recognized_target(self):
+        interaction, _ = make_interaction()
+        interaction.target_context = Mock(return_value=(123,))
+        interaction.wait_for_pointer_settle = Mock()
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task._wait_for_input = Mock()
+        task._check_action_interval = Mock(return_value=True)
+        task.info_set = Mock()
+        task.sleep = Mock()
+        task.click = Mock(side_effect=[PointerInputInterrupted(), True])
+        retry_target = Mock(return_value=(30, 40))
+        self.assertTrue(task.operate_click(10, 20, retry_target=retry_target))
+        self.assertEqual([(10, 20), (30, 40)], [entry.args for entry in task.click.call_args_list])
+        retry_target.assert_called_once()
+
     def test_native_drag_rejects_occlusion_and_releases_after_user_moves_pointer(self):
         for covered in (True, False):
             with self.subTest(covered=covered):
                 interaction, _ = make_interaction()
+                interaction.target_context = Mock(return_value=(123,))
+                interaction.wait_for_pointer_settle = Mock()
                 interaction.hwnd_window = SimpleNamespace(top_hwnd=123, hwnd=123)
                 interaction.capture = SimpleNamespace(get_abs_cords=lambda x, y: (x, y))
                 interaction.try_activate = Mock()

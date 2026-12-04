@@ -440,7 +440,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         self._record_step(
             DISMANTLE_STEP, cycle, "pending", {"inventory": list(before)}, attempt=attempt
         )
-        self.operate_click(*confirm, name="分解一件装备", after_sleep=0.8)
+        self._submit_equipment_click(DISMANTLE_STEP, cycle, dialog, confirm, "分解一件装备")
         expected = (before[0] - 1, before[1])
         return self._close_dismantle_result(expected_inventory=expected) is not None
 
@@ -450,7 +450,18 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             check = dismantle_check_point(screen.frame)
             if check is None:
                 break
-            self.operate_click(*check, name="核对分解选择", after_sleep=0.5)
+
+            def recheck_selection():
+                fresh = self._read_equipment()
+                if (fresh.inventory == before and fresh.selection_count == 1
+                        and np.array_equal(self._grid_sample(fresh.frame),
+                                           self._grid_sample(screen.frame))):
+                    return dismantle_check_point(fresh.frame)
+                return None
+
+            self.operate_click(
+                *check, name="核对分解选择", after_sleep=0.5, retry_target=recheck_selection,
+            )
             dialog = self._wait_equipment(lambda view: view.dismantle_dialog is not None)
             if dialog is not None:
                 return dialog
@@ -472,11 +483,20 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return inventory
         before = inventory.inventory
         screen = inventory
+
+        def recheck_entry():
+            fresh = self._read_equipment()
+            if fresh.inventory == before and fresh.selection_page is None:
+                return fresh.dismantle_entry
+            return None
+
         for attempt in range(2):
             entry = screen.dismantle_entry
             if entry is None or screen.inventory != before:
                 return None
-            self.operate_click(*entry, name="进入装备分解选择", after_sleep=0.6)
+            self.operate_click(
+                *entry, name="进入装备分解选择", after_sleep=0.6, retry_target=recheck_entry,
+            )
             selecting = self._wait_equipment(lambda view: view.selection_count == 0)
             if selecting is not None:
                 return selecting
@@ -629,7 +649,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.info_set(REFINE_STEP, "精炼粉末或金币不足")
             return False
         self._record_step(REFINE_STEP, cycle, "pending", {"remaining": remaining}, attempt=attempt)
-        self.operate_click(*point, name="精炼一次", after_sleep=0.8)
+        self._submit_equipment_click(REFINE_STEP, cycle, refine, point, "精炼一次")
         return self._confirm_refinement(remaining)
 
     def _wait_gear_detail(self):
@@ -664,6 +684,37 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     self.info_set(REFINE_STEP, "原格装备分数未确认，未补点")
                     return None
         return view
+
+    def _submit_equipment_click(self, step, cycle, screen, point, name):
+        store = run_history.default_store()
+        pending = store.stage(EQUIPMENT_DAILY_OWNER, step)
+        attempted = False
+
+        def recheck_submission():
+            if (equipment_daily_cycle() == cycle
+                    and store.stage(EQUIPMENT_DAILY_OWNER, step) == pending
+                    and np.array_equal(self.capture_frame(), screen.frame)):
+                return point
+            return None
+
+        def submit():
+            nonlocal attempted
+            if attempted and recheck_submission() is None:
+                return False
+            attempted = True
+            self.operate_click(*point, name=name, after_sleep=0.8, retry_target=recheck_submission)
+            return True
+
+        try:
+            if not self.click_relocating_unsent(submit):
+                raise InputTargetChanged("装备确认画面或待提交记录变化，本次点击尚未发送")
+        except InputTargetChanged as error:
+            if (error.input_not_dispatched and pending.get("state") == "pending"
+                    and pending.get("scope") == cycle):
+                store.retire_stages(
+                    EQUIPMENT_DAILY_OWNER, {step: pending}, "输入保护确认未发送装备提交",
+                )
+            raise
 
     def _apply_refinement_filter(self, inventory, under_17_only):
         if not inventory.equipment_grid_visible:

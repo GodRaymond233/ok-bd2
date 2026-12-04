@@ -16,6 +16,7 @@ from src.tasks.equipment_daily import (
     DISMANTLE_GRADE_FILES,
     DISMANTLE_SKIPPED,
     DISMANTLE_STEP,
+    EQUIPMENT_DAILY_OWNER,
     REFINE_MODE_KEY,
     REFINE_MODE_UNDER_17,
     REFINE_SKIPPED,
@@ -146,6 +147,50 @@ def activity_dialog(mode, stage, runs, cost, free, ap):
 
 
 class EquipmentFlowTest(unittest.TestCase):
+    def test_equipment_retry_requires_same_confirmation_and_retires_only_unsent_submission(self):
+        task = self.task()
+        frame = np.full((16, 16, 3), 90, dtype=np.uint8)
+        screen = SimpleNamespace(frame=frame)
+        point = (.5, .5)
+        pending = {"state": "pending", "scope": "cycle", "evidence": {"inventory": [10, 30]}}
+        for retry_frame, error in (
+            (frame.copy(), None),
+            (frame + 1, InputTargetChanged()),
+            (frame.copy(), RuntimeError("delivery unknown")),
+        ):
+            with self.subTest(error=type(error).__name__):
+                store = Mock()
+                store.stage.return_value = pending
+                task.capture_frame = Mock(return_value=retry_frame)
+
+                def click(*_, retry_target, **_kwargs):
+                    result = retry_target()
+                    self.assertEqual(point if np.array_equal(frame, retry_frame) else None, result)
+                    if error is not None:
+                        raise error
+
+                task.operate_click.side_effect = click
+                with (
+                    patch.object(run_history, "default_store", return_value=store),
+                    patch(
+                        "src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value="cycle",
+                    ),
+                ):
+                    if error is None:
+                        task._submit_equipment_click(DISMANTLE_STEP, "cycle", screen, point, "分解")
+                    else:
+                        with self.assertRaises(type(error)):
+                            task._submit_equipment_click(
+                                DISMANTLE_STEP, "cycle", screen, point, "分解",
+                            )
+                if isinstance(error, InputTargetChanged):
+                    store.retire_stages.assert_called_once_with(
+                        EQUIPMENT_DAILY_OWNER, {DISMANTLE_STEP: pending},
+                        "输入保护确认未发送装备提交",
+                    )
+                else:
+                    store.retire_stages.assert_not_called()
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -1004,8 +1049,17 @@ class ActivityFlowTest(unittest.TestCase):
             dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)
             task._wait_activity = Mock(side_effect=lambda pred: dialog if pred(dialog) else None)
             task._confirm_spend = Mock()
-            task.operate_click.side_effect = [None, None, InputTargetChanged("focus changed")]
+            task.sleep = Mock()
+
+            def click(*args, name, **kwargs):
+                if name == "快速战斗 5 次":
+                    raise InputTargetChanged("focus changed")
+
+            task.operate_click.side_effect = click
             self.assertFalse(task._fight(activity_battle(NORMAL, 15, 5), (.58, .92), (5, 5), CYCLE))
+            submits = [item for item in task.operate_click.call_args_list
+                       if item.kwargs["name"] == "快速战斗 5 次"]
+            self.assertEqual(6, len(submits))
             self.assertEqual({}, run_history.read_stage(task, QUICK_BATTLE_STEP))
             task._confirm_spend.assert_not_called()
 

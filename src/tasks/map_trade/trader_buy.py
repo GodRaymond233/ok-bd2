@@ -5,6 +5,7 @@ from time import monotonic
 
 import numpy as np
 
+from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade.calendar import (
     PURCHASE_STOCK_REFRESH_HOUR,
     UTC_PLUS_8,
@@ -242,15 +243,24 @@ class BuyFlowMixin:
         from src.tasks import run_history
 
         armed = run_history.read_stage(self.task, "购买全部收藏")
+        attempted = False
+
+        def same_stock():
+            return purchase_stock_date(self._current_market_time()) == stock_date
 
         def submit_current_stock():
-            if purchase_stock_date(self._current_market_time()) != stock_date:
+            nonlocal attempted
+            if attempted and (run_history.read_stage(self.task, "购买全部收藏") != armed
+                              or not self._wait_for_purchase_confirmation()):
                 return False
-            self.task.operate_click(*BUY_CONFIRM_POINT, after_sleep=0)
+            if not same_stock():
+                return False
+            attempted = True
+            self.task.operate_click(*BUY_CONFIRM_POINT, after_sleep=0, retry_guard=same_stock)
             return True
 
         try:
-            submitted = self.task.operate(submit_current_stock)
+            submitted = retry_unsent_step(self.task, self.task.operate, submit_current_stock)
         except Exception as error:
             if getattr(error, "input_not_dispatched", False):
                 run_history.default_store().retire_stages(
@@ -262,9 +272,9 @@ class BuyFlowMixin:
         if not submitted:
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self.task), {"购买全部收藏": armed},
-                "等待输入期间库存刷新，购买确认未发送",
+                "输入恢复时未复核购买确认，点击未发送",
             )
-            self.task.log_warning("买：输入恢复时库存批次已刷新，未提交购买。")
+            self.task.log_warning("买：输入恢复时未确认相同的库存批次与购买弹窗，未提交购买。")
             return False
         self._save_purchase_stage(
             "pending", stock_date, target="全部收藏", submission="sent",

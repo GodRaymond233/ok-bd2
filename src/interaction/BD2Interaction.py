@@ -1,6 +1,7 @@
 import ctypes
 import threading
 import time
+from contextvars import ContextVar
 from typing import Callable
 
 import win32api
@@ -23,28 +24,60 @@ INPUT_WAIT_INTERVAL = 0.25
 INPUT_DESKTOP_WINERRORS = frozenset({0, ERROR_ACCESS_DENIED})
 MOUSE_PRESS_MIN_SECONDS = 0.05
 MOUSE_RELEASE_SETTLE_SECONDS = 0.05
+MAX_UNSENT_RETRIES = 5
+_unsent_retry_offset = ContextVar("unsent_retry_offset", default=0)
 
 
 class InputTargetChanged(RuntimeError):
     input_not_dispatched = True
 
 
-def retry_unsent_step(task, observe_and_act, *args, attempts=3, **kwargs):
-    """Retry only steps that reacquire their target from the current screen."""
-    attempts = max(1, int(attempts))
-    for attempt in range(attempts):
+class PointerInputInterrupted(InputTargetChanged):
+    """Transient user input interrupted an action before its first mouse event."""
+
+
+class UnsentInputRetry:
+    """Keep the retry budget when an unsent error propagates to a higher layer."""
+
+    def __init__(self):
+        self.used = _unsent_retry_offset.get()
+
+    def call(self, action, *args, **kwargs):
+        offset = _unsent_retry_offset.set(self.used)
         try:
-            return observe_and_act(*args, **kwargs)
+            return action(*args, **kwargs)
+        finally:
+            _unsent_retry_offset.reset(offset)
+
+    def allow(self, error, *, eligible=True):
+        if not getattr(error, "input_not_dispatched", False):
+            return False
+        self.used = max(self.used, getattr(error, "unsent_retries", 0))
+        error.unsent_retries = self.used
+        if not eligible or self.used >= MAX_UNSENT_RETRIES:
+            return False
+        self.used += 1
+        return True
+
+
+def retry_unsent_step(task, observe_and_act, *args, **kwargs):
+    """Retry only steps that reacquire their target from the current screen."""
+    retry = UnsentInputRetry()
+    while True:
+        try:
+            return retry.call(observe_and_act, *args, **kwargs)
         except InputTargetChanged as error:
-            if not error.input_not_dispatched or attempt + 1 >= attempts:
+            if not retry.allow(error):
                 raise
-            task.info_set("输入恢复", f"原地重新识别（{attempt + 1}/{attempts - 1}）")
-            task.sleep(.3)
+        task.info_set("输入恢复", f"原地重新识别（{retry.used}/{MAX_UNSENT_RETRIES}）")
+        task.sleep(.3)
 
 
 class BD2Interaction(PostMessageInteraction):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if getattr(self.hwnd_window, "is_child_session", False):
+            raise ValueError("宿主鼠标输入不能操作子会话窗口")
         self.cursor_position = None
         self._cursor_target = None
         self._operating = False
@@ -148,9 +181,10 @@ class BD2Interaction(PostMessageInteraction):
                 if should_restore:
                     self.cursor_position = GetCursorPos()
                 abs_x, abs_y = self.capture.get_abs_cords(x, y)
+                foreground = win32gui.GetForegroundWindow()
                 self.place_cursor((abs_x, abs_y))
                 time.sleep(0.025)
-                self.require_pointer_idle((abs_x, abs_y))
+                self.require_pointer_idle((abs_x, abs_y), foreground)
 
             click_pos = win32api.MAKELONG(x, y)
             if key == "left":
@@ -190,7 +224,7 @@ class BD2Interaction(PostMessageInteraction):
             logger.error("read click mode exception", error)
             return False
 
-    def wait_for_input(self, wait=time.sleep, status=None):
+    def wait_for_input(self, wait=time.sleep, status=None, *, deadline=None):
         """Wait until the input desktop accepts cursor control.
 
         Reading the cursor is not enough: on the lock screen (or the UAC secure
@@ -201,7 +235,8 @@ class BD2Interaction(PostMessageInteraction):
         to come back the same way the old ``GetCursorPos`` probe did.
         """
 
-        deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
+        if deadline is None:
+            deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
         interrupted = False
         while True:
             try:
@@ -219,7 +254,9 @@ class BD2Interaction(PostMessageInteraction):
                         status(message)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError("等待输入桌面恢复超时，本次操作尚未执行") from error
+                    error_timeout = TimeoutError("等待输入桌面恢复超时，本次操作尚未执行")
+                    error_timeout.input_not_dispatched = True
+                    raise error_timeout from error
                 wait(min(INPUT_WAIT_INTERVAL, remaining))
             else:
                 if interrupted:
@@ -239,23 +276,22 @@ class BD2Interaction(PostMessageInteraction):
             is_outer_operate = False
             dispatched = False
             try:
+                deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
                 if not self._operating:
-                    self.cursor_position = self.wait_for_input(input_wait, input_status)
+                    self.cursor_position = self.wait_for_input(
+                        input_wait, input_status, deadline=deadline,
+                    )
                     self._cursor_target = None
                     self._operating = True
                     is_outer_operate = True
                 if block:
-                    deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
                     waited = False
                     # BlockInput also discards physical keyboard releases.
                     while self._user_pointer_input_active():
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise TimeoutError("等待鼠标和修饰键松开超时，本次操作尚未执行")
                         if not waited and input_status is not None:
                             input_status("等待鼠标按键和修饰键松开")
                         waited = True
-                        input_wait(min(INPUT_WAIT_INTERVAL, remaining))
+                        self._wait_pointer_interval(input_wait, deadline)
                     if waited and is_outer_operate:
                         self.cursor_position = GetCursorPos()
                         if input_status is not None:
@@ -264,7 +300,8 @@ class BD2Interaction(PostMessageInteraction):
                 return fun()
             except Exception as e:
                 e.input_not_dispatched = not dispatched or getattr(e, "input_not_dispatched", False)
-                logger.error("operate exception", e)
+                if not isinstance(e, PointerInputInterrupted):
+                    logger.error("operate exception", e)
                 raise
             finally:
                 if is_outer_operate:
@@ -338,11 +375,43 @@ class BD2Interaction(PostMessageInteraction):
         finally:
             self._cursor_target = None
 
-    def require_pointer_idle(self, position=None):
+    @staticmethod
+    def _wait_pointer_interval(wait, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            error = TimeoutError("等待鼠标或修饰键稳定超时，本次操作尚未发送")
+            error.input_not_dispatched = True
+            raise error
+        wait(min(INPUT_WAIT_INTERVAL, remaining))
+
+    def wait_for_pointer_settle(self, wait):
+        deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
+        previous = None
+        while True:
+            if self._user_pointer_input_active():
+                previous = None
+            else:
+                try:
+                    current = (GetCursorPos(), win32gui.GetForegroundWindow())
+                except win32api.error as error:
+                    if error.winerror not in INPUT_DESKTOP_WINERRORS:
+                        raise
+                    self._wait_pointer_interval(wait, deadline)
+                    self.wait_for_input(wait, deadline=deadline)
+                    previous = None
+                    continue
+                if current == previous:
+                    return
+                previous = current
+            self._wait_pointer_interval(wait, deadline)
+
+    def require_pointer_idle(self, position=None, foreground=None):
         if self._user_pointer_input_active() or (
             position is not None and GetCursorPos() != position
+        ) or (
+            foreground is not None and win32gui.GetForegroundWindow() != foreground
         ):
-            raise InputTargetChanged("用户输入或指针位置已变化，本次操作尚未发送")
+            raise PointerInputInterrupted("用户输入、指针位置或前台已变化，本次操作尚未发送")
 
     def _user_pointer_input_active(self):
         return self._mouse_buttons_down() or any(

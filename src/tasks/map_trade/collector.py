@@ -4,7 +4,7 @@ from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 
-from src.interaction.BD2Interaction import InputTargetChanged, retry_unsent_step
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry, retry_unsent_step
 from src.tasks.map_trade.action_icons import ActionIconDetector
 from src.tasks.map_trade.card_status import CardActionState, CollectionCardSelectionOutcome
 from src.tasks.map_trade.collector_constants import (
@@ -84,13 +84,14 @@ class Collector(SkillExecutionMixin):
         self._scope_cards = tuple(COLLECTABLE_CARDS if cards is None else cards)
         self._scope_actions = collection_action_policy(battle_actions)
         self.missing_cards = []
-        for attempt in range(4):
+        retry = UnsentInputRetry()
+        while True:
             try:
                 return self._run_collection(battle_actions, only_once=only_once)
             except InputTargetChanged as exc:
                 self._forget_skill_evidence()
                 self.task.log_warning(f"地图采集：{exc}，重新确认页面。")
-                if attempt < 3 and exc.input_not_dispatched:
+                if retry.allow(exc):
                     try:
                         returned = retry_unsent_step(self.task, self.navigator.return_home)
                     except RuntimeError as error:
