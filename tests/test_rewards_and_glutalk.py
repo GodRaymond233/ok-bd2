@@ -8,6 +8,7 @@ from unittest.mock import Mock, call, patch
 import cv2
 import numpy as np
 
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.glutalk_vision import (
     AVAILABLE_TASK_DEFAULT_KEYWORDS,
@@ -260,6 +261,34 @@ class MissionRewardFlowTest(unittest.TestCase):
         with patch.object(MODULE, "monotonic", self.clock):
             return task._claim_section(SECTIONS[0])
 
+    def test_leaves_the_confirmed_mission_page_via_its_own_back_arrow(self):
+        frame, labels = fixture("weekly")
+        template = cv2.imread(str(DISABLED_BUTTON_FILE))
+        weekly = mission_reward_view(frame, labels, template)
+        self.assertEqual(("empty", SECTIONS[1]), (weekly.state, weekly.section))
+        task = self.make_task([], 领取赛季通行证奖励=True, 领取邮件=False)
+        task.log_info = Mock()
+        task.log_warning = Mock()
+        task.log_completion = Mock()
+        task._claim_missions = Mock(return_value=True)
+        task._claim_season_passes = Mock(return_value=True)
+        task._return_from_pass = Mock(return_value=True)
+        task.auto_return_main_home = Mock(side_effect=AssertionError("不能点击任务页右上角"))
+        task._read_view.side_effect = [(RewardView("popup"), [], None), (weekly, labels, frame),
+                                       (RewardView(), [], None)]
+        task._frame_confirms_home = Mock(return_value=True)
+
+        with patch.object(MODULE, "monotonic", self.clock):
+            self.assertTrue(task.run())
+
+        task.operate_click.assert_called_once()
+        x, y = task.operate_click.call_args.args
+        self.assertLess(x, .12)
+        self.assertLess(y, .10)
+        task._frame_confirms_home.assert_called_once()
+        task._claim_season_passes.assert_called_once()
+
+
     def test_mail_only_claims_both_tabs_and_requires_home_before_completion(self):
         fixtures = FIXTURES.parent / "scene_home_button"
         templates = DISABLED_BUTTON_FILE.parent.parent
@@ -269,13 +298,14 @@ class MissionRewardFlowTest(unittest.TestCase):
         self.assertGreaterEqual(found.score, MAIL_ICON.threshold)
         self.assertEqual(found.center, (1071, 39))
         self.assertLess(match_template(house, MAIL_ICON, {}, templates).score, MAIL_ICON.threshold)
-        for start, products, ignore_switch, reaches_home, expected_claims in (
-            (0, True, False, True, [0, 1]),
-            (1, True, False, False, [0, 1]),
-            (1, False, False, True, [0]),
-            (1, False, True, True, []),
+        for start, products, ignore_switch, reaches_home, interrupt, expected_claims in (
+            (0, True, False, True, False, [0, 1]),
+            (0, True, False, True, True, [0, 1]),
+            (1, True, False, False, False, [0, 1]),
+            (1, False, False, True, False, [0]),
+            (1, False, True, True, False, []),
         ):
-            with self.subTest(start=start, products=products, ignored=ignore_switch):
+            with self.subTest(start=start, products=products, interrupt=interrupt):
                 task = self.make_task([], 领取每日奖励=False, 领取每周奖励=False)
                 if not products:
                     task = object.__new__(MailRewardTask)
@@ -287,6 +317,7 @@ class MissionRewardFlowTest(unittest.TestCase):
                 task.log_completion = Mock()
                 selected = start
                 claimed = []
+                interrupted = False
 
                 def capture():
                     frame = np.full((100, 200, 3), 100, np.uint8)
@@ -297,8 +328,11 @@ class MissionRewardFlowTest(unittest.TestCase):
                     return frame
 
                 def click(center_x, center_y, **_):
-                    nonlocal selected
+                    nonlocal selected, interrupted
                     if (center_x, center_y) == (0.8, 0.87):
+                        if interrupt and selected == 1 and not interrupted:
+                            interrupted = True
+                            raise InputTargetChanged("等待期间游戏画面已变化，本次操作尚未发送")
                         claimed.append(selected)
                     elif not ignore_switch:
                         selected = [(0.10, 0.16), (0.10, 0.26)].index((center_x, center_y))
@@ -322,10 +356,38 @@ class MissionRewardFlowTest(unittest.TestCase):
                 with patch("src.tasks.MailRewardTask.monotonic", self.clock):
                     self.assertIs(task.run(), reaches_home and not ignore_switch)
                 self.assertEqual(expected_claims, claimed)
+                self.assertEqual(interrupt, interrupted)
                 self.assertEqual(int(not ignore_switch), task.auto_return_main_home.call_count)
                 self.assertEqual(
                     int(reaches_home and not ignore_switch), task.log_completion.call_count
                 )
+
+    def test_mail_tab_retry_relocates_only_on_a_confirmed_mailbox(self):
+        frame = np.full((100, 200, 3), 100, np.uint8)
+
+        def mailbox(title, shifted_x):
+            rows = (
+                (title, 12, 3),
+                ("普通邮箱", 16, 13),
+                ("商品邮箱", shifted_x, 23),
+            )
+            labels = [(name, (x + 4) / 200, (y + 3) / 100, box(name, x, y, 8, 6))
+                      for name, x, y in rows]
+            return frame, labels
+
+        for title, clicked in (("普通邮箱", True), ("任务", False)):
+            with self.subTest(title=title):
+                task = self.make_task([])
+                task._read_mailbox = Mock(side_effect=[
+                    mailbox("普通邮箱", 16), mailbox(title, 30),
+                ])
+                task.operate_click.side_effect = [
+                    InputTargetChanged("第一次未发送"), None,
+                ]
+                result = task._click_mail_tab(1, frame.shape)
+                expected = [(0.10, 0.26)] + ([(0.17, 0.26)] if clicked else [])
+                self.assertEqual(expected, [c.args for c in task.operate_click.call_args_list])
+                self.assertEqual(clicked, result is not None)
 
     def test_claim_section_requires_consecutive_empty_frames_and_limits_clicks(self):
         section = SECTIONS[0]
@@ -436,24 +498,57 @@ class SeasonPassViewTest(unittest.TestCase):
         task._frame_confirms_home.assert_called_once()
 
 
-    def test_only_first_two_pass_tabs_are_claimed_and_extra_third_is_ignored(self):
+    def test_top_three_pass_tabs_are_claimed_in_screen_order(self):
         task = object.__new__(MissionRewardTask)
+        special = "35周年特别赛季通行证"
+        anniversary = "35周年纪念赛季通行证"
+        holiday = "honestclause赛季通行证"
         tabs = (
+            (holiday, (.22, .59)),
             ("额外角色通行证", (.22, .69)),
-            (SPECIAL, (.22, .39)),
-            (REGULAR, (.22, .54)),
+            (special, (.22, .39)),
+            (anniversary, (.22, .49)),
         )
-        view = RewardView("claim", SPECIAL, (.75, .71), tabs)
+        view = RewardView("claim", special, (.75, .71), tabs)
         task._read_pass_view = Mock(return_value=(view, [], None))
         task._wait_pass_page = Mock(return_value=view)
         task._claim_section = Mock(return_value=True)
         task.operate_click = Mock()
         self.assertTrue(task._claim_season_passes())
         self.assertEqual(
-            [call(SPECIAL, season_pass=True), call(REGULAR, season_pass=True)],
+            [call(section, season_pass=True) for section in (special, anniversary, holiday)],
             task._claim_section.call_args_list,
         )
-        task.operate_click.assert_called_once_with(.22, .54, name=REGULAR, after_sleep=.6)
+        self.assertEqual(
+            [call(.22, .49, name=anniversary, after_sleep=.6),
+             call(.22, .59, name=holiday, after_sleep=.6)],
+            task.operate_click.call_args_list,
+        )
+
+    def test_pass_tab_relocates_only_when_the_click_was_proven_unsent(self):
+        section = "honestclause赛季通行证"
+        status = "35周年纪念赛季通行证"
+        original = RewardView("empty", status, tabs=((section, (.22, .59)),))
+        moved = RewardView("empty", status, tabs=((section, (.22, .62)),))
+        for error, fresh, success, points in (
+            (InputTargetChanged(), moved, True, [(.22, .59), (.22, .62)]),
+            (InputTargetChanged(), RewardView("empty", section), True, [(.22, .59)]),
+            (InputTargetChanged(), None, False, [(.22, .59)]),
+            (RuntimeError("结果未知"), moved, None, [(.22, .59)]),
+        ):
+            with self.subTest(error=type(error).__name__, fresh=fresh):
+                task = object.__new__(MissionRewardTask)
+                task.operate_click = Mock(side_effect=[error, None])
+                task._wait_pass_page = Mock(return_value=fresh)
+                task.info_set = Mock()
+                task.sleep = Mock()
+                if success is None:
+                    with self.assertRaises(RuntimeError):
+                        task._select_pass_tab(section, original)
+                else:
+                    self.assertIs(success, task._select_pass_tab(section, original))
+                self.assertEqual(points, [item.args for item in task.operate_click.call_args_list])
+                self.assertEqual(int(success is not None), task._wait_pass_page.call_count)
 
 
 class GlutalkTest(unittest.TestCase):
