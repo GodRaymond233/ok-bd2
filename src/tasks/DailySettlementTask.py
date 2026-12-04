@@ -24,7 +24,6 @@ from src.tasks.daily_settlement_vision import (
     MODAL_CANCEL_POINT,
     MODAL_CONFIRM_FILL_ROI,
     MODAL_CONFIRM_POINT,
-    MODAL_RADIO_X,
     ONE_CLICK_POINT,
     REWARD_DISMISS_POINT,
     RICE_ROWS,
@@ -395,7 +394,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
     def _read_stone_stock(self, view):
         left, top, right, bottom = STONE_STOCK_ROI
         previous = None
-        for attempt in range(4):
+        expanded = False
+        for attempt in range(5):
             if not view.modal_page:
                 return None, view
             boxes = self.ocr(
@@ -407,7 +407,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if stock is not None and stock == previous:
                 return stock, view
             previous = stock
-            if attempt < 3:
+            if stock is None and not expanded and view.stone_stock_expand_point():
+                def expand():
+                    fresh = self._read()
+                    point = fresh.stone_stock_expand_point() if fresh.modal_page else None
+                    if point is None:
+                        return False
+                    self._click(point, after_sleep=0.5, name="每日结算 展开圣石库存")
+                    return True
+
+                expanded = self.click_relocating_unsent(expand)
+            if attempt < 4:
                 self.sleep(0.35)
                 view = self._read()
         return None, view
@@ -447,19 +457,47 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if view.lock_at(row[1]):
                 self.info_set("每日结算圣石难度", f"{difficulty} · 未解锁")
                 continue
-            self._click(
-                (MODAL_RADIO_X, row[1]),
-                after_sleep=0.5,
-                name=f"每日结算 {cave} 单选框",
+            for _ in range(2):
+                if view.cave_selected(cave):
+                    break
+
+                def select_current_row():
+                    fresh = self._read()
+                    if not fresh.modal_page:
+                        return False
+                    point = fresh.cave_radio_point(cave)
+                    if point is None or fresh.lock_at(point[1]):
+                        return False
+                    if not fresh.cave_selected(cave):
+                        self._click(point, after_sleep=0.5, name=f"每日结算 选择 {cave}")
+                    return True
+
+                if not self.click_relocating_unsent(select_current_row):
+                    break
+                view = self._read()
+            if not view.modal_page or not view.cave_selected(cave):
+                self._stop(f"未能确认已选中 {cave}，未提交每日结算")
+                return None
+
+            def confirm_selected():
+                fresh = self._read()
+                if (not fresh.modal_page or not fresh.cave_selected(cave)
+                        or not self._confirm_enabled(fresh.frame)):
+                    return False
+                self._click(MODAL_CONFIRM_POINT, after_sleep=1.0, name="每日结算 确认")
+                return True
+
+            if not self.click_relocating_unsent(confirm_selected):
+                self._stop(f"确认前未能复核 {cave} 与确认按钮，未提交每日结算")
+                return None
+            closed = self._wait_page(
+                lambda page: not page.modal_page and page.settlement_page
+                and cave in page.row_sublabel(ROW_STONE)
+                and difficulty in page.row_sublabel(ROW_STONE),
+                5.0,
             )
-            view = self._read()
-            if not self._confirm_enabled(view.frame):
-                self.info_set("每日结算圣石难度", f"{difficulty} · 确认不可点")
-                continue
-            self._click(MODAL_CONFIRM_POINT, after_sleep=1.0, name="每日结算 确认")
-            closed = self._wait_page(lambda page: not page.modal_page, 5.0)
             if closed is None:
-                self._stop("点确认后圣石洞穴弹窗没有关闭")
+                self._stop(f"返回后未确认 {cave} · {difficulty}，未提交每日结算")
                 return None
             self.info_set("每日结算圣石难度", difficulty)
             return "selected"
@@ -474,17 +512,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     def _find_cave(self, view, cave: str):
         """Return ``(view, point)`` from the frame the row was found in."""
-        for attempt in range(4):
-            found = view.cave_row(cave)
-            if found is not None and found[1] is not None:
-                return view, found[1]
-            if attempt == 0:
-                self.scroll_client((0.5, 0.55), 3, count=1, after_sleep=0.5)
-            elif attempt == 1:
-                self.scroll_client((0.5, 0.55), -6, count=1, after_sleep=0.5)
-            elif attempt == 2:
-                self.scroll_client((0.5, 0.55), -3, count=1, after_sleep=0.5)
-            view = self._read()
+        for amount in (0, 2, 2, -2, -2, -2):
+            if not view.modal_page:
+                return None
+            if amount:
+                self.scroll_client((0.5, 0.55), amount, count=1, after_sleep=0.5)
+                view = self._read()
+                if not view.modal_page:
+                    return None
+            _, point = view.cave_row(cave)
+            if point is not None:
+                return view, point
         return None
 
     @staticmethod

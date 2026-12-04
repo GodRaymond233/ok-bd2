@@ -65,7 +65,7 @@ MODAL_LIST_ROI = (0.29, 0.35, 0.71, 0.74)
 MODAL_CANCEL_POINT = (0.428, 0.761)
 MODAL_CONFIRM_POINT = (0.547, 0.761)
 MODAL_CONFIRM_FILL_ROI = (0.535, 0.747, 0.560, 0.756)
-MODAL_RADIO_X = 0.302
+MODAL_CAVE_NAME_ROI = (0.30, 0.35, 0.43, 0.715)
 STONE_DIFFICULTIES = ("极难", "困难", "中游")
 LOCK_PHRASE = "消灭该难度的首领后即可进行"
 LOCK_KEYWORD = "消灭该难度"
@@ -341,7 +341,53 @@ class SettlementScreen:
         return self.find(re.escape(difficulty), MODAL_TABS_ROI)
 
     def cave_row(self, cave: str):
-        return self.find(re.escape(cave), MODAL_LIST_ROI)
+        return self.find(re.escape(cave), MODAL_CAVE_NAME_ROI)
+
+    def cave_radio_point(self, cave: str):
+        left, top, right, bottom = MODAL_CAVE_NAME_ROI
+        names = []
+        for box in self.boxes:
+            if normalize_ocr_text(box.name) != cave:
+                continue
+            x = (box.x + box.width / 2) / self.width
+            y = (box.y + box.height / 2) / self.height
+            if left < x < right and top < y < bottom:
+                # The radio follows the OCR label when the list moves.
+                names.append(((box.x - 0.022 * self.height) / self.width, y))
+        return names[0] if len(names) == 1 else None
+
+    def cave_selected(self, cave: str) -> bool:
+        point = self.cave_radio_point(cave)
+        if point is None:
+            return False
+        x, y = round(point[0] * self.width), round(point[1] * self.height)
+        radius = max(1, round(0.005 * self.height))
+        fill = self.frame[y - radius:y + radius + 1, x - radius:x + radius + 1]
+        return bool(fill.size and np.median(fill) >= 145)
+
+    def stone_stock_expand_point(self):
+        """Locate the bright downward chevron on the collapsed inventory control."""
+        x = round(0.886 * self.width)
+        y = round(0.095 * self.height)
+        roi = self.frame[y:round(0.123 * self.height), x:round(0.907 * self.width)]
+        mask = cv2.inRange(roi[:, :, :3], (190, 190, 190), (255, 255, 255))
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        matches = []
+        for index, (left, top, width, height, _) in enumerate(stats[1:], start=1):
+            if not (0.010 <= width / self.width <= 0.017
+                    and 0.010 <= height / self.height <= 0.021):
+                continue
+            shape = labels[top:top + height, left:left + width] == index
+            third = width // 3
+            wings = (np.where(shape[:, :third])[0], np.where(shape[:, -third:])[0])
+            center = np.where(shape[:, third:-third])[0]
+            if center.size and all(
+                wing.size and np.median(center) - np.median(wing) >= height * 0.20
+                for wing in wings
+            ):
+                matches.append(((x + left + width / 2) / self.width,
+                                (y + top + height / 2) / self.height))
+        return matches[0] if len(matches) == 1 else None
 
     def lock_at(self, y: float, tolerance: float = 0.030) -> bool:
         for text, _, label_y in self.labels_in(MODAL_LIST_ROI):

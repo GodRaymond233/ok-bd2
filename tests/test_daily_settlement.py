@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from src.tasks.daily_settlement_vision import (
@@ -144,7 +145,10 @@ class StoneStockTest(unittest.TestCase):
                 self.assertIsNone(parse_stone_stock(boxes, FRAME_W, FRAME_H))
 
     def test_retries_a_missed_read_and_requires_two_matching_modal_frames(self):
-        page = SimpleNamespace(modal_page=True, frame=object(), width=FRAME_W, height=FRAME_H)
+        page = SimpleNamespace(
+            modal_page=True, frame=object(), width=FRAME_W, height=FRAME_H,
+            stone_stock_expand_point=lambda: None,
+        )
         boxes = stock_boxes([10, 9, 8, 7, 0])
         task = SimpleNamespace(
             _ocr_threshold=lambda: .5, ocr=Mock(side_effect=[[], boxes, boxes]),
@@ -155,6 +159,25 @@ class StoneStockTest(unittest.TestCase):
         self.assertIs(page, final)
         self.assertEqual(3, task.ocr.call_count)
 
+    def test_expands_collapsed_inventory_once_then_reads_all_rows(self):
+        frame = np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
+        cv2.polylines(frame, [np.array([(1712, 111), (1722, 121), (1732, 111)])],
+                      False, (255, 255, 255), thickness=4)
+        collapsed = SettlementScreen(frame, [box("圣石洞穴设置"), box("取消")])
+        opened = screen(box("圣石洞穴设置"), box("取消"))
+        point = collapsed.stone_stock_expand_point()
+        self.assertIsNotNone(point)
+        self.assertIsNone(opened.stone_stock_expand_point())
+        numbers = stock_boxes([14047, 13841, 11320, 14363, 15267])
+        task = SimpleNamespace(
+            _read=Mock(side_effect=[collapsed, opened, opened]),
+            _ocr_threshold=lambda: .5, ocr=Mock(side_effect=[[], numbers, numbers]),
+            _click=Mock(), sleep=Mock(), click_relocating_unsent=lambda fn: fn(),
+        )
+        stock, _ = DailySettlementTask._read_stone_stock(task, collapsed)
+        self.assertEqual(11320, stock["风"])
+        task._click.assert_called_once_with(point, after_sleep=0.5, name="每日结算 展开圣石库存")
+
     def test_closed_modal_never_reads_background_amounts(self):
         page = SimpleNamespace(modal_page=False)
         task = SimpleNamespace(ocr=Mock())
@@ -163,6 +186,69 @@ class StoneStockTest(unittest.TestCase):
 
 
 class SettlementTorchFlowTest(unittest.TestCase):
+    def test_selects_radio_from_current_name_and_requires_it_to_light_up(self):
+        old_cave = box("黑暗洞穴", x=.35, y=.67, width=.04)
+        desired_cave = box("风之洞穴", x=.35, y=.48, width=.04)
+
+        def make_page(selected):
+            page = screen(box("圣石洞穴设置"), box("取消"), box("极难", x=.64, y=.30),
+                          old_cave, desired_cave)
+            point = page.cave_radio_point(selected)
+            x, y = round(point[0] * FRAME_W), round(point[1] * FRAME_H)
+            page.frame[y - 7:y + 8, x - 7:x + 8] = 230
+            return page
+
+        before, after = make_page("黑暗洞穴"), make_page("风之洞穴")
+        self.assertFalse(before.cave_selected("风之洞穴"))
+        self.assertTrue(after.cave_selected("风之洞穴"))
+        for clicked in (False, True):
+            with self.subTest(clicked=clicked):
+                current = [before]
+
+                def click(_point, *, name, **_kwargs):
+                    if name == "每日结算 选择 风之洞穴" and clicked:
+                        current[0] = after
+
+                closed = SimpleNamespace(
+                    modal_page=False, settlement_page=True,
+                    row_sublabel=lambda _row: "风之洞穴·极难",
+                )
+                task = SimpleNamespace(
+                    _read=lambda: current[0], _find_cave=lambda view, name: (
+                        view, view.cave_row(name)[1],
+                    ),
+                    _click=Mock(side_effect=click), _stop=Mock(), info_set=Mock(),
+                    _confirm_enabled=Mock(return_value=True),
+                    _wait_page=lambda predicate, _timeout: closed if predicate(closed) else None,
+                    click_relocating_unsent=lambda fn: fn(),
+                )
+                result = DailySettlementTask._select_cave(task, "风之洞穴", before)
+                names = [call.kwargs["name"] for call in task._click.call_args_list]
+                self.assertIn("每日结算 选择 风之洞穴", names)
+                self.assertEqual(clicked, "每日结算 确认" in names)
+                self.assertEqual("selected" if clicked else None, result)
+                self.assertEqual(before.cave_radio_point("风之洞穴"),
+                                 task._click.call_args_list[1].args[0])
+
+    def test_searches_cave_list_in_both_directions(self):
+        def modal(*names):
+            return screen(box("圣石洞穴设置"), box("取消"),
+                          *(box(name, x=.35, y=.39 + idx * .09)
+                            for idx, name in enumerate(names)))
+
+        upper = modal("火之洞穴", "水之洞穴", "风之洞穴", "光明洞穴")
+        lower = modal("水之洞穴", "风之洞穴", "光明洞穴", "黑暗洞穴")
+        for start, sequence, target, expected in (
+            (lower, [upper], "火之洞穴", [2]),
+            (upper, [upper, upper, lower], "黑暗洞穴", [2, 2, -2]),
+        ):
+            with self.subTest(target=target):
+                task = SimpleNamespace(_read=Mock(side_effect=sequence), scroll_client=Mock())
+                found = DailySettlementTask._find_cave(task, start, target)
+                self.assertEqual(sequence[-1].cave_row(target)[1], found[1])
+                offsets = [call.args[1] for call in task.scroll_client.call_args_list]
+                self.assertEqual(expected, offsets)
+
     def test_torches_are_planned_even_when_rice_is_empty(self):
         page = SimpleNamespace(balances=Mock(return_value=(0, 60)))
         for torch_plan in (("黑暗洞穴", 10), None):
