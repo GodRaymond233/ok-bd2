@@ -158,7 +158,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         super().__init__(*args, **kwargs)
         self.name = "公会、小屋、酒馆"
         self.daily_display_name = "公会签到"
-        self.description = "执行公会签到，也可开启小屋签到。"
+        self.description = "执行公会签到和小屋签到。"
         self.icon = FluentIcon.CAR
         self.group_name = "日常/周常"
         self.group_icon = FluentIcon.CALENDAR
@@ -169,7 +169,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
             {
                 '启用': True,
                 '执行公会签到': True,
-                '执行小屋签到': False,
+                '执行小屋签到': True,
                 '小屋进入最大点击次数': 3,
                 '公会进入最大点击次数': 3,
                 '公会入口阈值': 0.78,
@@ -214,7 +214,7 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         scope = run_history.stage_scope(self)
         self.info_set("日常周期", float(scope.partition(":")[0]))
         for name, config_key, func in steps:
-            if not bool(self.config.get(config_key, config_key == "执行公会签到")):
+            if not bool(self.config.get(config_key, True)):
                 skipped.append(name)
                 continue
             if stop_remaining:

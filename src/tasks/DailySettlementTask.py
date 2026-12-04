@@ -104,8 +104,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self._init_vision_state()
         self.name = SETTLEMENT_NAME
         self.description = (
-            "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，"
-            "再点一键进行并核对消耗。一键日常会接着使用免费鸡尾酒进行镜中之战。"
+            "每日结算默认刷当前狩猎场一次，剩余米饭刷金币，火把补数量最少的圣石。"
+            "一键日常会接着使用免费鸡尾酒进行镜中之战。"
         )
         self.icon = TaskIcon.COMPLETED
         self.group_name = "日常/周常"
@@ -115,7 +115,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self.default_config.update(
             {
                 "启用": True,
-                "每日结算米饭策略": RICE_STRATEGY_DOUBLE,
+                "每日结算米饭策略": "自定义刷取方案",
                 "每日结算双倍优先": "哥布林遗迹",
                 "每日结算圣石目标": STONE_LEAST,
                 "每日结算火把分配": "用完可用火把",
@@ -396,12 +396,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             count = expected
         return True
 
-    def _spend_rice(self, rice_before):
-        view = self._read()
-        strategy = self.config.get("每日结算米饭策略", RICE_STRATEGY_DOUBLE)
-        counts = dict.fromkeys(RICE_ROWS, 0)
-        if strategy == "不动米饭" or rice_before < plans.RICE_PER_HUNT:
-            return counts
+    def _read_rice_badges(self, view):
         badges = {}
         for attempt in range(3):
             if not view.settlement_page:
@@ -435,19 +430,43 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if not double:
             self.log_warning("每日结算：两个资源行均无 UP 角标，按当前方案分配")
             self.screenshot("每日结算_无双倍角标", frame=view.frame)
-        targets = {"hunt": ROW_HUNT, "gold": ROW_GOBLIN, "exp": ROW_SLIME}
-        reserve = 0
+        return view, badges
+
+    def _spend_rice(self, rice_before):
+        view = self._read()
+        strategy = self.config.get("每日结算米饭策略", "自定义刷取方案")
+        counts = dict.fromkeys(RICE_ROWS, 0)
+        if strategy == "不动米饭" or rice_before < plans.RICE_PER_HUNT:
+            return counts
+        if not view.settlement_page:
+            return self._plan_error("未确认米饭行")
+        plan = None
         if strategy == "自定义刷取方案":
             try:
-                book = plans.load_book(self.config)
+                book = plans.load_book(self.config, settlement=True)
                 plan = book["plans"][book["active"]]
+            except ValueError as error:
+                return self._plan_error(str(error))
+        badges = {}
+        if strategy == RICE_STRATEGY_DOUBLE or (
+            plan and any(rule["condition"] != "always" for rule in plan["rules"])
+        ):
+            observed = self._read_rice_badges(view)
+            if observed is None:
+                return None
+            view, badges = observed
+        targets = {"hunt": ROW_HUNT, "gold": ROW_GOBLIN, "exp": ROW_SLIME}
+        reserve = 0
+        if plan is not None:
+            try:
                 rule, steps = plans.select_steps(
-                    plan, {"金币": badges[ROW_GOBLIN], "经验": badges[ROW_SLIME]}
+                    plan, {"金币": badges.get(ROW_GOBLIN), "经验": badges.get(ROW_SLIME)}
                 )
                 reserve = plan.get("reserve", 0)
             except ValueError as error:
                 return self._plan_error(str(error))
         elif strategy in RICE_STRATEGIES:
+            double = [row for row, enabled in badges.items() if enabled]
             row = pick_rice_row(strategy, double, self.config.get("每日结算双倍优先", ROW_GOBLIN))
             steps = [plans.step(next(key for key, value in targets.items() if value == row))]
             rule = strategy

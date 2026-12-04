@@ -225,8 +225,8 @@ msgstr "Ignore bonus stages"
 msgid "每日结算"
 msgstr "Daily Settlement"
 
-msgid "从主页进入每日结算，米饭优先刷带双倍角标的副本，火把补数量最少的圣石，再点一键进行并核对消耗。一键日常会接着使用免费鸡尾酒进行镜中之战。"
-msgstr "Open Daily Settlement, allocate rice and torches, then submit and verify the balances. In Complete Dailies, Mirror Wars follows using free cocktails."
+msgid "每日结算默认刷当前狩猎场一次，剩余米饭刷金币，火把补数量最少的圣石。一键日常会接着使用免费鸡尾酒进行镜中之战。"
+msgstr "By default, run the current hunting stage once, spend the remaining rice on gold and use torches for the least-stocked crystal. In Complete Dailies, Mirror Wars follows using free cocktails."
 
 msgid "每日结算米饭策略"
 msgstr "Settlement rice strategy"
@@ -279,8 +279,8 @@ msgstr "Run Daily Settlement as part of Complete Dailies."
 msgid "执行公会签到"
 msgstr "Run guild check-in"
 
-msgid "执行公会签到，也可开启小屋签到。"
-msgstr "Check in at the guild. Home check-in is optional."
+msgid "执行公会签到和小屋签到。"
+msgstr "Check in at the guild and at home."
 
 msgid "执行地图采集"
 msgstr "Run map collection"

@@ -1,8 +1,10 @@
 import json
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from src.tasks import quick_hunt_plan as plans
@@ -162,6 +164,30 @@ class StoneStockTest(unittest.TestCase):
 
 
 class SettlementFlowTest(unittest.TestCase):
+    def test_default_plan_uses_one_hunt_and_gold_regardless_of_badges(self):
+        view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                      box(ROW_HUNT, .18, .15), box(ROW_GOBLIN, .18, .29))
+        self.task._read.return_value = view
+        self.task._configure_rice_row = Mock(return_value=True)
+        self.task._set_count = Mock(return_value=True)
+        self.task._read_rice_badges = Mock(side_effect=AssertionError("固定方案不读取 UP"))
+        self.assertEqual(self.task._spend_rice(90), {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: 0})
+        book = plans.load_book({"每日结算米饭策略": "自定义刷取方案"})
+        self.assertIn(book["plans"][book["active"]], plans.preset_plans())
+
+    def test_three_currency_footer_separates_blue_rice_bowl_from_material(self):
+        path = Path(__file__).parent / "fixtures/daily_settlement/three_costs.png"
+        frame = cv2.imread(str(path))
+        labels = [box("每日结算", .18, .04), box(ROW_STONE, .18, .457),
+                  box("-键进行", .787, .948, .051)]
+        view = SettlementScreen(frame, labels)
+        reader = Mock(side_effect=[[("30", .99)], [("180", .99)], [("6", .99)]])
+        self.assertEqual(footer_costs(view, reader), {"base": 30, "rice": 180, "torch": 6})
+        frame[25:70, 1365:1415] = 0
+        reader.reset_mock()
+        self.assertIsNone(footer_costs(view, reader))
+        reader.assert_not_called()
+
     def setUp(self):
         class Task(DailySettlementTask):
             config = {}

@@ -66,7 +66,8 @@ class DailyBatchTaskTest(unittest.TestCase):
                     self.assertEqual("不打圣石洞穴", settings["每日结算圣石目标"])
                     if hunt:
                         self.assertEqual("只刷一次", settings["每日结算火把分配"])
-                        self.assertEqual(load_book(old), json.loads(settings[PLAN_KEY]))
+                        self.assertEqual(load_book(old, settlement=True),
+                                         json.loads(settings[PLAN_KEY]))
                     else:
                         self.assertEqual("不动米饭", settings["每日结算米饭策略"])
                     dest.write_text("{}", encoding="utf8")

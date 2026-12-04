@@ -4,7 +4,7 @@ import json
 import logging
 from pathlib import Path
 
-from src.tasks.quick_hunt_plan import PLAN_KEY, load_book
+from src.tasks.quick_hunt_plan import LEGACY_KEYS, PLAN_KEY, load_book
 from src.ui.config_store import write_config
 
 VERSION_KEY = "_日常编排版本"
@@ -34,7 +34,7 @@ def migrate_daily_config(folder):
         if hunt:
             old = _read(folder / "QuickHuntTask.json")
             try:
-                book = load_book(old)
+                book = load_book(old, settlement=not any(key in old for key in LEGACY_KEYS))
             except ValueError:
                 settings["每日结算米饭策略"] = "不动米饭"
                 logging.warning("旧快速狩猎方案无法读取，已保留米饭，请检查每日结算设置。")

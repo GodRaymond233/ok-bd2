@@ -30,6 +30,16 @@ def step(target="hunt", mode="all", count=1):
     return {"target": target, "mode": mode, "count": count}
 
 
+def settlement_default_plan():
+    steps = [step("hunt", "count"), step("gold", "all")]
+    return {
+        "name": "狩猎场一次，其余刷金币",
+        "reserve": 0,
+        "rules": [{"condition": "always", "steps": steps}],
+        "fallback": deepcopy(steps),
+    }
+
+
 def preset_plans():
     return [
         {
@@ -51,6 +61,7 @@ def preset_plans():
             "fallback": [step()],
         },
         {"name": "只刷狩猎场", "rules": [], "fallback": [step()]},
+        settlement_default_plan(),
     ]
 
 
@@ -115,10 +126,12 @@ def validate_plan(plan):
                 raise ValueError("次数或米饭预算应为 1 至 999 的整数。")
 
 
-def load_book(config):
+def load_book(config, *, settlement=False):
     raw = config.get(PLAN_KEY, "")
     if not raw:
-        return {"version": 1, "active": 0, "plans": [legacy_plan(config)]}
+        is_settlement = settlement or "每日结算米饭策略" in config
+        plan = settlement_default_plan() if is_settlement else legacy_plan(config)
+        return {"version": 1, "active": 0, "plans": [plan]}
     try:
         book = json.loads(raw)
         if not isinstance(book, dict) or book.get("version") != 1:

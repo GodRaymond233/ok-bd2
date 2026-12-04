@@ -236,7 +236,7 @@ class SettlementScreen:
             x = (box.x + box.width / 2) / width
             y = (box.y + box.height / 2) / height
             self.labels.append((text, x, y))
-            if text in ("一键进行", "键进行") and 0.70 < x < 0.96 and 0.90 < y < 0.99:
+            if text in ("一键进行", "键进行", "-键进行") and 0.70 < x < 0.96 and 0.90 < y < 0.99:
                 buttons.append(box)
         self.button_box = buttons[0] if len(buttons) == 1 else None
 

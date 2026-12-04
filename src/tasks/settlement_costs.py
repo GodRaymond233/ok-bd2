@@ -6,6 +6,17 @@ import numpy as np
 from src.tasks.daily_settlement_vision import ROW_STONE, parse_amount
 
 
+def _icon_score(frame, candidate, cx, cy):
+    reference = frame[cy - 5 : cy + 6, cx - 5 : cx + 6]
+    if reference.shape[:2] != (11, 11) or np.ptp(reference) < 32:
+        return 0.0
+    return max(
+        float(cv2.matchTemplate(candidate, cv2.resize(reference, (size, size)),
+                                cv2.TM_CCOEFF_NORMED).max())
+        for size in (7, 9, 11)
+    )
+
+
 def footer_costs(view, recognize):
     if not view.settlement_page or view.button_enabled is not True:
         return None
@@ -36,11 +47,6 @@ def footer_costs(view, recognize):
             hue = hsv[:, :, 0]
             if (colored & (hue < 35)).sum() >= 5:
                 key = "torch"
-            elif (colored & (hue >= 65) & (hue <= 125)).sum() >= 4:
-                key = "base"
-            else:
-                key = "rice"
-            if key == "torch":
                 row = view.row(ROW_STONE)
                 if not row:
                     return None
@@ -54,17 +60,17 @@ def footer_costs(view, recognize):
                 if len(xx) < 5:
                     return None
                 cx, cy = row_x + round(xx.mean()), row_y - 8 + round(yy.mean())
+                score = _icon_score(frame, candidate, cx, cy)
             else:
-                cx, cy = round((0.6472 if key == "base" else 0.7236) * 1440), round(0.0456 * 812)
-            ref = frame[cy - 5 : cy + 6, cx - 5 : cx + 6]
-            score = max(
-                float(
-                    cv2.matchTemplate(
-                        candidate, cv2.resize(ref, (size, size)), cv2.TM_CCOEFF_NORMED
-                    ).max()
-                )
-                for size in (7, 9, 11)
-            )
+                # The dispatch material has a turquoise center. The rice bowl has a blue rim.
+                turquoise = ((hue >= 55) & (hue <= 100) & (hsv[:, :, 1] >= 65)
+                             & (hsv[:, :, 2] >= 90)).sum()
+                if 0 < turquoise < 4:
+                    return None
+                key = "base" if turquoise >= 4 else "rice"
+                cy = round(0.0456 * 812)
+                cx = round((0.6472 if key == "base" else 0.7236) * 1440)
+                score = _icon_score(frame, candidate, cx, cy)
             if score < 0.58:
                 return None
             groups.append((key, []))
