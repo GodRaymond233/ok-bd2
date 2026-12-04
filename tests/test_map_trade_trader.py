@@ -1024,6 +1024,70 @@ class ShopSelectionTest(unittest.TestCase):
                         trader.vision.ocr_boxes.call_args.kwargs,
                     )
 
+    def test_character_cartridge_13_to_17_map_to_event_shop_ids_and_handle_shifted_numbers(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        trader = create_trader()
+        trader.task.log_warning = Mock()
+        trader.vision.ocr_boxes = Mock(
+            return_value=[
+                text_box("角色游戏卡 13", 318, 120, 140, 23),
+                text_box("夏日骑士", 318, 149, 90, 24),
+                text_box("角色游戏卡 14", 318, 214, 140, 23),
+                text_box("恶梦之冬", 318, 243, 90, 24),
+                text_box("角色游戏卡 15", 318, 308, 140, 23),
+                text_box("海滨天使", 318, 337, 90, 24),
+                text_box("角色游戏卡 16", 318, 402, 140, 23),
+                text_box("记忆边缘", 318, 431, 90, 24),
+                text_box("角色游戏卡 17", 318, 496, 140, 23),
+                text_box("戏水女王", 318, 525, 90, 24),
+                text_box("活动游戏卡 1", 318, 590, 140, 23),
+                text_box("夏日骑士", 318, 619, 90, 24),
+                text_box("角色游戏卡 8", 318, 684, 140, 23),
+                text_box("海滨天使", 318, 713, 90, 24),
+                text_box("角色游戏卡 9", 318, 778, 140, 23),
+                text_box("未知章节", 318, 807, 90, 24),
+            ]
+        )
+        rows = trader._shop_cartridge_ocr_rows(frame)
+        self.assertEqual(
+            ["E1", "E2", "E3", "E5", "E7", "E1", "E3"],
+            [row.shop_id for row in rows],
+        )
+        self.assertTrue(all(row.name_similarity == 1.0 for row in rows))
+
+        # Confirm competition + OCR pairing for E5 (character_cartridge_16.png).
+        trader.vision.threshold_for = Mock(return_value=0.72)
+        trader.vision.match_all = lambda _frame, spec, **_: (
+            (MatchResult(0.96, (222, 396), (232, 76), pixel_score=0.95),)
+            if spec.file_name == "shop/cartridges/character_cartridge_16.png"
+            else (
+                (MatchResult(0.75, (222, 396), (232, 76), pixel_score=0.80),)
+                if spec.file_name == "shop/cartridges/character_cartridge_07.png"
+                else ()
+            )
+        )
+        confirmed = trader._confirmed_shop_cartridge_detections(frame)
+        self.assertEqual({"E5"}, set(confirmed))
+        self.assertEqual("E5", confirmed["E5"].ocr.shop_id)
+        self.assertEqual("R7", confirmed["E5"].runner_up.shop_id)
+
+    def test_dimmed_primary_cartridge_selection_requires_brightened_row(self):
+        trader = create_trader()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        matched = MatchResult(0.99, (222, 618), (232, 76))
+        spec = trader._cartridge_spec("E1")
+        trader._wait_for_cartridge_match = Mock(return_value=(frame, spec, matched))
+        trader.vision.click_client = Mock()
+        trader.vision.capture = Mock(return_value=frame)
+        trader._confirmed_shop_cartridge_detections = Mock(
+            return_value={"E1": SimpleNamespace(best=SimpleNamespace(result=matched))}
+        )
+        # 1.00 is an unselected row matching a dimmed crop; only 1.90 (~0.95 normalized) passes.
+        trader.vision.template_brightness_ratio = Mock(side_effect=[1.00, 1.02, 1.90])
+        self.assertTrue(trader._select_purchase_cartridge("E1"))
+        self.assertEqual(3, trader.vision.template_brightness_ratio.call_count)
+        self.assertEqual(1, trader.vision.click_client.call_count)
+
 
 class TradeNavigationTest(unittest.TestCase):
     def test_trade_card_retry_requires_an_unsent_click_or_confirmed_selector(self):

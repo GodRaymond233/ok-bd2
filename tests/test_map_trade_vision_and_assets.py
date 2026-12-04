@@ -30,7 +30,11 @@ from src.tasks.map_trade.card_status import (
     StoryCardCompletion,
     card_icon_region,
 )
-from src.tasks.map_trade.data import SHOP_CARTRIDGE_BRIGHTNESS
+from src.tasks.map_trade.data import (
+    SHOP_CARTRIDGE_BRIGHTNESS,
+    SHOP_EVENT_CHARACTER_NUMBERS,
+    SHOP_PURCHASE_REFERENCES,
+)
 from src.tasks.map_trade.models import (
     MatchResult,
     NavigationResult,
@@ -96,6 +100,37 @@ class VisionTest(unittest.TestCase):
         )
         self.assertTrue(SHOP_CARTRIDGE_BRIGHTNESS.is_selected(normal_ratio))
         self.assertFalse(SHOP_CARTRIDGE_BRIGHTNESS.is_selected(unselected_ratio))
+
+        reversed_selected_ratio = Vision.foreground_brightness_ratio(
+            aligned_unselected,
+            normal,
+            minimum_reference_gray=SHOP_CARTRIDGE_BRIGHTNESS.foreground_min_gray,
+        )
+        self.assertFalse(
+            SHOP_CARTRIDGE_BRIGHTNESS.is_selected(1.0, dimmed_template=True)
+        )
+        self.assertTrue(
+            SHOP_CARTRIDGE_BRIGHTNESS.is_selected(
+                reversed_selected_ratio,
+                dimmed_template=True,
+            )
+        )
+
+    def test_shop_cartridge_templates_exist_and_mark_character_event_crops_dimmed(self):
+        template_root = ROOT / "recognition-assets" / "template-assets"
+        for shop_id, reference in SHOP_PURCHASE_REFERENCES.items():
+            for file_name in reference.cartridge_templates:
+                image = load_bgr(template_root / file_name)
+                self.assertIsNotNone(image, f"missing template for {shop_id}: {file_name}")
+            if shop_id in SHOP_EVENT_CHARACTER_NUMBERS:
+                expected_num = SHOP_EVENT_CHARACTER_NUMBERS[shop_id]
+                self.assertEqual(
+                    (f"shop/cartridges/character_cartridge_{expected_num:02d}.png",),
+                    reference.cartridge_templates,
+                )
+                self.assertTrue(reference.dimmed_primary_template)
+            else:
+                self.assertFalse(reference.dimmed_primary_template)
 
     def test_alpha_mask_preserves_opaque_green_in_color_measurements(self):
         template = np.zeros((2, 2, 4), dtype=np.uint8)

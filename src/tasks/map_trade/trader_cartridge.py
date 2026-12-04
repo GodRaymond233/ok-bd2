@@ -12,6 +12,8 @@ from src.tasks.map_trade.data import (
     SHOP_CARTRIDGE_PAGE_INDEX,
     SHOP_CARTRIDGE_PAGES,
     SHOP_CARTRIDGE_ROW_INDEX,
+    SHOP_CHARACTER_EVENT_IDS,
+    SHOP_EVENT_CHARACTER_NUMBERS,
     SHOP_FAVORITE_POINTS,
     SHOP_PURCHASE_REFERENCES,
     ShopCartridgePage,
@@ -26,6 +28,7 @@ from src.tasks.map_trade.trader_constants import (
     SHOP_CARTRIDGE_CATEGORY_PATTERN,
     SHOP_CARTRIDGE_CATEGORY_PREFIX,
     SHOP_CARTRIDGE_CONFIRM_SCORE,
+    SHOP_CARTRIDGE_FALLBACK_NAME_MARGIN,
     SHOP_CARTRIDGE_MIN_MARGIN,
     SHOP_CARTRIDGE_NAME_MIN_SIMILARITY,
     SHOP_CARTRIDGE_OCR_MIN_CONFIDENCE,
@@ -299,6 +302,36 @@ class ShopCartridgeNavigationMixin:
             value /= 100.0
         return max(0.0, min(1.0, value))
 
+    @classmethod
+    def _resolve_unmapped_character_event_row(
+        cls,
+        chapter_candidates: list[ShopCartridgeOcrText],
+    ) -> tuple[str, ShopCartridgeOcrText, float] | None:
+        """Resolve an unmapped ``角色游戏卡 N`` row to E1/E2/E3/E5/E7 by unique chapter name."""
+        if not chapter_candidates:
+            return None
+        scored: list[tuple[float, float, str, ShopCartridgeOcrText]] = []
+        for candidate_id in SHOP_EVENT_CHARACTER_NUMBERS:
+            expected_name = cls._shop_cartridge_chapter_name(candidate_id)
+            chapter = max(
+                chapter_candidates,
+                key=lambda value: (
+                    cls._shop_cartridge_text_similarity(value.text, expected_name),
+                    value.confidence,
+                ),
+            )
+            similarity = cls._shop_cartridge_text_similarity(chapter.text, expected_name)
+            scored.append((similarity, chapter.confidence, candidate_id, chapter))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        best_similarity, _, best_shop_id, best_chapter = scored[0]
+        second_similarity = scored[1][0] if len(scored) > 1 else 0.0
+        if (
+            best_similarity >= SHOP_CARTRIDGE_NAME_MIN_SIMILARITY
+            and best_similarity - second_similarity >= SHOP_CARTRIDGE_FALLBACK_NAME_MARGIN
+        ):
+            return best_shop_id, best_chapter, best_similarity
+        return None
+
     def _shop_cartridge_ocr_rows(
         self,
         frame: np.ndarray,
@@ -334,13 +367,9 @@ class ShopCartridgeNavigationMixin:
             )
             if match is None:
                 continue
-            shop_id = (
-                f"{SHOP_CARTRIDGE_CATEGORY_PREFIX[match.group(1)]}"
-                f"{int(match.group(2))}"
-            )
-            if shop_id not in SHOP_PURCHASE_REFERENCES:
-                continue
-            expected_name = self._shop_cartridge_chapter_name(shop_id)
+            prefix = SHOP_CARTRIDGE_CATEGORY_PREFIX[match.group(1)]
+            raw_shop_id = f"{prefix}{int(match.group(2))}"
+            shop_id = SHOP_CHARACTER_EVENT_IDS.get(raw_shop_id, raw_shop_id)
             chapter_candidates = [
                 value
                 for value in texts
@@ -353,6 +382,25 @@ class ShopCartridgeNavigationMixin:
                 )
                 is None
             ]
+            if shop_id not in SHOP_PURCHASE_REFERENCES:
+                if prefix != "R":
+                    continue
+                resolved = self._resolve_unmapped_character_event_row(
+                    chapter_candidates
+                )
+                if resolved is None:
+                    continue
+                shop_id, chapter, name_similarity = resolved
+                rows.append(
+                    ShopCartridgeOcrRow(
+                        shop_id=shop_id,
+                        category=category,
+                        chapter=chapter,
+                        name_similarity=name_similarity,
+                    )
+                )
+                continue
+            expected_name = self._shop_cartridge_chapter_name(shop_id)
             chapter = max(
                 chapter_candidates,
                 key=lambda value: (
@@ -566,14 +614,22 @@ class ShopCartridgeNavigationMixin:
                     selected_frame
                 ).get(shop_id)
                 if selected is not None:
+                    reference = SHOP_PURCHASE_REFERENCES[shop_id]
                     brightness = self.vision.template_brightness_ratio(
                         selected_frame,
                         spec,
                         selected.best.result,
                         minimum_template_gray=SHOP_CARTRIDGE_BRIGHTNESS.foreground_min_gray,
                     )
-                    self._status(f"卡带亮度 {shop_id}", f"{brightness:.3f}")
-                    if SHOP_CARTRIDGE_BRIGHTNESS.is_selected(brightness):
+                    normalized_brightness = SHOP_CARTRIDGE_BRIGHTNESS.normalized_ratio(
+                        brightness,
+                        dimmed_template=reference.dimmed_primary_template,
+                    )
+                    self._status(f"卡带亮度 {shop_id}", f"{normalized_brightness:.3f}")
+                    if SHOP_CARTRIDGE_BRIGHTNESS.is_selected(
+                        brightness,
+                        dimmed_template=reference.dimmed_primary_template,
+                    ):
                         return True
                 self.task.sleep(SHOP_CARTRIDGE_SELECT_POLL_INTERVAL)
         return False

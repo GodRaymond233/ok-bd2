@@ -134,6 +134,7 @@ class BuyFlowMixin:
             if every_run:
                 self.progress.clear_favorite_cards()
             if not self.rebuild_favorites():
+                self._status("购买阶段", "收藏重建失败")
                 return False
         completed = self.buy_all_favorites()
         self._buy_completed_in_current_shop = completed

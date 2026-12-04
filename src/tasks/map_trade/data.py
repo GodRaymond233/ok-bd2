@@ -70,6 +70,7 @@ class ShopPurchaseReference:
     label: str
     cartridge_templates: tuple[str, ...]
     favorite_slots: tuple[int, ...]
+    dimmed_primary_template: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,12 +93,49 @@ class ShopCartridgeBrightnessCalibration:
     unselected_reference_ratio: float
     selected_brightness_threshold: float
 
-    def is_selected(self, brightness_ratio: float) -> bool:
-        return float(brightness_ratio) >= self.selected_brightness_threshold
+    def normalized_ratio(
+        self,
+        brightness_ratio: float,
+        *,
+        dimmed_template: bool = False,
+    ) -> float:
+        effective_ratio = float(brightness_ratio)
+        if dimmed_template:
+            effective_ratio *= self.unselected_reference_ratio
+        return effective_ratio
+
+    def is_selected(
+        self,
+        brightness_ratio: float,
+        *,
+        dimmed_template: bool = False,
+    ) -> bool:
+        return (
+            self.normalized_ratio(
+                brightness_ratio,
+                dimmed_template=dimmed_template,
+            )
+            >= self.selected_brightness_threshold
+        )
 
 
-# Shop labels follow the cartridge numbers shown in the shop UI. Event cartridges
-# retain the non-contiguous numbers 1, 2, 3, 5, and 7 from the supplied screenshots.
+# 2026-12-03 版本起，商店左侧列表将原活动游戏卡 1/2/3/5/7 归入角色游戏卡 13-17；
+# 逻辑 ID 仍保持 E1/E2/E3/E5/E7 以兼容收藏表、进度账本与出售日历。
+SHOP_CHARACTER_EVENT_IDS: dict[str, str] = {
+    "R13": "E1",
+    "R14": "E2",
+    "R15": "E3",
+    "R16": "E5",
+    "R17": "E7",
+}
+SHOP_EVENT_CHARACTER_NUMBERS: dict[str, int] = {
+    shop_id: int(character_id[1:])
+    for character_id, shop_id in SHOP_CHARACTER_EVENT_IDS.items()
+}
+
+# Shop labels follow the cartridge numbers shown in the shop UI. Former event
+# cartridges now appear under character cartridges 13-17 while preserving their
+# internal E1/E2/E3/E5/E7 logical shop_ids.
 SHOP_CARTRIDGE_LABELS: dict[str, str] = {
     "S1": "剧情游戏卡1 血骑士",
     "S2": "剧情游戏卡2 苍蓝魔女",
@@ -125,15 +163,18 @@ SHOP_CARTRIDGE_LABELS: dict[str, str] = {
     "R5": "角色游戏卡5 鲁的迷宫",
     "R6": "角色游戏卡6 御剑传",
     "R7": "角色游戏卡7 合约之战",
-    "E1": "活动游戏卡1 夏日骑士",
-    "E2": "活动游戏卡2 恶梦之冬",
-    "E3": "活动游戏卡3 海滨天使",
-    "E5": "活动游戏卡5 记忆边缘",
-    "E7": "活动游戏卡7 戏水女王",
+    "E1": "角色游戏卡13 夏日骑士",
+    "E2": "角色游戏卡14 恶梦之冬",
+    "E3": "角色游戏卡15 海滨天使",
+    "E5": "角色游戏卡16 记忆边缘",
+    "E7": "角色游戏卡17 戏水女王",
 }
 
 
 def _shop_cartridge_templates(shop_id: str) -> tuple[str, ...]:
+    if shop_id in SHOP_EVENT_CHARACTER_NUMBERS:
+        character_number = SHOP_EVENT_CHARACTER_NUMBERS[shop_id]
+        return (f"shop/cartridges/character_cartridge_{character_number:02d}.png",)
     category = {"S": "story", "R": "character", "E": "event"}[shop_id[0]]
     number = int(shop_id[1:])
     normal = f"shop/cartridges/{category}_cartridge_{number:02d}.png"
@@ -148,6 +189,7 @@ SHOP_PURCHASE_REFERENCES: dict[str, ShopPurchaseReference] = {
         label=SHOP_CARTRIDGE_LABELS[shop_id],
         cartridge_templates=_shop_cartridge_templates(shop_id),
         favorite_slots=SHOP_FAVORITE_SLOTS[shop_id],
+        dimmed_primary_template=shop_id in SHOP_EVENT_CHARACTER_NUMBERS,
     )
     for shop_id in SHOP_CARTRIDGE_LABELS
 }
