@@ -949,13 +949,22 @@ class PVPTask(BaseBD2Task):
         self.info_set("当前阶段", "跳过并尝试返回主页")
         self.log_info(f"镜中之战：{reason}，跳过本次自动战斗。")
         self._auto_return_home_cooldown_until = 0.0
-        try:
-            recovered = self._leave_unstarted_battle()
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self.log_warning(f"镜中之战：返回主页异常：{exc}")
+        unsent = UnsentInputRetry()
+        for attempt in range(3):
+            try:
+                recovered = unsent.call(self._leave_unstarted_battle)
+                break
+            except (TaskDisabledException, FinishedException):
+                raise
+            except InputTargetChanged as exc:
+                if attempt < 2 and unsent.allow(exc):
+                    self.info_set("输入恢复", "镜中之战：离场点击未发送，重新识别")
+                    continue
+                self.log_warning(f"镜中之战：返回主页异常：{exc}")
+            except Exception as exc:
+                self.log_warning(f"镜中之战：返回主页异常：{exc}")
             recovered = False
+            break
         if not recovered:
             self.info_set("状态", f"{reason}，且未能确认返回主页。")
             self._save_flow_diagnostic("pvp_skip_return_home_failed")

@@ -58,6 +58,26 @@ def home_task(kind=BaseBD2Task, boxes=()):
 
 
 class HomeConfirmationTest(unittest.TestCase):
+    def test_scene_exit_relocates_unsent_clicks_with_a_shared_budget(self):
+        uncertain = InputTargetChanged()
+        uncertain.input_not_dispatched = False
+        for failures, error, succeeds in ((1, InputTargetChanged(), True),
+                                          (6, InputTargetChanged(), False), (1, uncertain, False)):
+            with self.subTest(failures=failures, succeeds=succeeds):
+                task = home_task()
+                task.capture_frame = Mock(side_effect=range(failures + 2))
+                task._read_home_confirmation_signals = lambda frame, _: (frame == failures + 1,)
+                task.dismiss_home_announcement = Mock(return_value=False)
+                leave = Mock(side_effect=[error] * failures + [True])
+                if succeeds:
+                    self.assertTrue(task.prepare_home("场景", exit_scene=leave, recover=False))
+                    self.assertEqual("1/1", task.info["场景点击次数"])
+                else:
+                    with self.assertRaises(InputTargetChanged):
+                        task.prepare_home("场景", exit_scene=leave, recover=False)
+                self.assertEqual(list(range(failures + int(succeeds))),
+                                 [c.args[0] for c in leave.call_args_list])
+
     def test_home_and_temporary_announcement_require_their_own_three_signals(self):
         for text, votes, required, bright, gacha, home, announcement in (
             ("我的小屋 经营管理格鲁TALK 街机游戏", 3, 2, 253, "抽抽乐", True, False),

@@ -874,6 +874,11 @@ class PVPTaskTest(unittest.TestCase):
             self.assertEqual(phase, record["evidence"]["phase"])
 
     def test_skipping_cocktails_closes_menu_before_formation_and_confirms_home(self):
+        task = pvp_task()
+        task._leave_unstarted_battle = Mock(side_effect=[InputTargetChanged(), True])
+        self.assertEqual("free_ap_unavailable", task._skip_cocktail_battle("余额未确认"))
+        self.assertEqual(2, task._leave_unstarted_battle.call_count)
+
         menu_text = "自动战斗 设置鲜血鸡尾酒消耗量"
         for faded, recovered in ((True, True), (True, False), (False, False)):
             with self.subTest(faded=faded, recovered=recovered):

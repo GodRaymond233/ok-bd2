@@ -1820,6 +1820,7 @@ class BaseBD2Task(BaseTask):
         deadline = self._active_time(monotonic) + max(0.0, timeout)
         next_click = 0.0
         clicks = 0
+        unsent = UnsentInputRetry()
         self._check_home_center = True
         while True:
             frame = self.capture_frame()
@@ -1830,7 +1831,17 @@ class BaseBD2Task(BaseTask):
             if clicks and now >= deadline:
                 break
             if not self.dismiss_home_announcement(frame, signals, name):
-                if exit_scene and clicks < max_clicks and now >= next_click and exit_scene(frame):
+                if exit_scene and clicks < max_clicks and now >= next_click:
+                    try:
+                        exited = unsent.call(exit_scene, frame)
+                    except InputTargetChanged as error:
+                        if not unsent.allow(error):
+                            raise
+                        self.info_set("输入恢复", f"{name}：退出未发送，重新识别（{unsent.used}）")
+                        exited = False
+                else:
+                    exited = False
+                if exited:
                     clicks += 1
                     now = self._active_time(monotonic)
                     if clicks == 1:
