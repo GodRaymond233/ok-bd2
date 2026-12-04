@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from time import monotonic
 
+from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade.models import (
+    MERCHANT_CARD_ID,
     MapPageMode,
     MatchResult,
     NavigationResult,
@@ -41,7 +43,6 @@ from src.tasks.map_trade.navigator_constants import (
     Q_SP6_SHOP_PAGE_KEYWORDS,
     Q_SP6_SHOP_PAGE_OCR_INTERVAL,
     Q_SP6_SHOP_PRIORITY_TIMEOUT,
-    Q_SP6_STORY_NUMBER,
     RETURN_HOME_TIMEOUT,
     SHOP_CLOSE_CLICK_INTERVAL,
     SHOP_CLOSE_CLICK_RETRIES,
@@ -69,42 +70,9 @@ class TradeNavigationMixin:
             log_timeout=False,
         )
         if not shop_opened:
-            self._status("导航状态", "确认主页")
-            story_menu = self._open_cartridge_quick_switcher()
-            if not story_menu.success:
-                return story_menu
-            self._status("导航状态", "识别剧情游戏卡6角标")
-            self._badge_category = "story"
-            badge_match = self._wait_for_story_badge_with_scroll(Q_SP6_STORY_NUMBER)
-            if badge_match is None:
-                return NavigationResult(False, self.classify(), "未唯一确认剧情游戏卡6角标")
-            confirmed = self._confirm_story_badge_before_click(
-                badge_match[0], badge_match[1],
-            )
-            if confirmed is None:
-                return NavigationResult(
-                    False,
-                    self.classify(),
-                    "剧情游戏卡6点击前角标复核失败，已停止点击",
-                )
-            badge_frame, badge = confirmed
-            self._status(
-                "剧情游戏卡6角标点击中心",
-                (
-                    f"center=({badge.best.result.center[0]},"
-                    f"{badge.best.result.center[1]}), "
-                    f"match={badge.best.result.score:.3f}, "
-                    f"pixel={badge.best.result.pixel_score:.3f}, "
-                    f"zncc={badge.best.result.zncc_score:.3f}, "
-                    f"margin={badge.margin:.3f}, "
-                    f"ocr={badge.ocr_number if badge.ocr_number is not None else '-'}"
-                ),
-            )
-            self.vision.click_client(
-                badge.best.result.center,
-                badge_frame.shape,
-                after_sleep=0.0,
-            )
+            entered = self._click_trade_card(MERCHANT_CARD_ID, after_sleep=0.0)
+            if not entered.success:
+                return entered
 
             self._status("导航状态", "持续识别MerchantClickLocation.png")
             shop_opened = self._enter_q_sp6_shop(
@@ -334,6 +302,23 @@ class TradeNavigationMixin:
     def select_trade_card(self, card_id: str) -> NavigationResult:
         """Enter a trade card using trade-only sandbox evidence."""
 
+        selected = self._click_trade_card(card_id, after_sleep=1.0)
+        if not selected.success:
+            return selected
+        if self.wait_for_q_sp6_sandbox(self._loading_timeout()):
+            return NavigationResult(True, ScreenState.SANDBOX, card_id)
+        return NavigationResult(False, self.classify_trade(), f"{card_id}跑商箱庭确认超时")
+
+    def _click_trade_card(self, card_id: str, *, after_sleep: float) -> NavigationResult:
+        for _ in range(2):
+            result = retry_unsent_step(
+                self.task, self._click_trade_card_once, card_id, after_sleep=after_sleep,
+            )
+            if result.success or result.state != ScreenState.CARD_MENU:
+                break
+        return result
+
+    def _click_trade_card_once(self, card_id: str, *, after_sleep: float) -> NavigationResult:
         located = self._locate_story_card(card_id)
         if isinstance(located, NavigationResult):
             return located
@@ -357,14 +342,8 @@ class TradeNavigationMixin:
                 f"ocr={badge.ocr_number if badge.ocr_number is not None else '-'}"
             ),
         )
-        self.vision.click_client(result.center, badge_frame.shape, after_sleep=1.0)
-        if self.wait_for_q_sp6_sandbox(self._loading_timeout()):
-            return NavigationResult(True, ScreenState.SANDBOX, card_id)
-        return NavigationResult(
-            False,
-            self.classify_trade(),
-            f"剧情游戏卡{located.card.number}跑商箱庭确认超时",
-        )
+        self.vision.click_client(result.center, badge_frame.shape, after_sleep=after_sleep)
+        return NavigationResult(True, ScreenState.CARD_MENU, card_id)
 
     def _wait_for_bargain_shop_confirmation(self, timeout: float | None = None) -> bool:
         """Wait until the discounted shop page is confirmed by stable OCR.
@@ -464,6 +443,10 @@ class TradeNavigationMixin:
 
     def _click_chapter_home_button(self, after_sleep: float = 0.0) -> bool:
         """Click the chapter home button, template-first with a calibrated fallback."""
+
+        return retry_unsent_step(self.task, self._click_chapter_home_button_once, after_sleep)
+
+    def _click_chapter_home_button_once(self, after_sleep: float = 0.0) -> bool:
 
         for attempt in range(1, SHOP_CLOSE_CLICK_RETRIES + 1):
             frame = self.vision.capture()

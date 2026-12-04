@@ -646,6 +646,9 @@ class StoryBadgeGridTest(unittest.TestCase):
             ]
 
         frame = _load_fixture("video_810_q16_visible.png")
+        # Legacy 1440x810 fixture predates the inserted 「每周奖励」 tab and bottom toggle bar.
+        frame = frame.copy()
+        frame[596:649, 476:632] = frame[630:683, 334:490]
         task = _FixtureTask()
         task.ocr = ocr
         task.sleep = lambda _seconds: None
@@ -671,7 +674,8 @@ class StoryBadgeGridTest(unittest.TestCase):
         self.assertIsNone(navigator._confirm_story_badge_before_click(*found))
         navigator._scroll_cartridge_bar.assert_not_called()
 
-        frame = _load_fixture("video_810_q20_at_end.png")
+        frame = _load_fixture("video_810_q20_at_end.png").copy()
+        frame[596:649, 476:632] = frame[630:683, 334:490]
         navigator.vision.capture = lambda: frame
         navigator.classify = lambda: ScreenState.CARD_MENU
         navigator._wait_for_quick_switch_page = lambda: True
