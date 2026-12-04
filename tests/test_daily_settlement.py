@@ -171,7 +171,10 @@ class SettlementFlowTest(unittest.TestCase):
         self.task._configure_rice_row = Mock(return_value=True)
         self.task._set_count = Mock(return_value=True)
         self.task._read_rice_badges = Mock(side_effect=AssertionError("固定方案不读取 UP"))
-        self.assertEqual(self.task._spend_rice(90), {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: 0})
+        for balance, hunt, gold in ((5, 0, 0), (6, 1, 0), (90, 1, 14), (180, 1, 29)):
+            with self.subTest(balance=balance):
+                self.assertEqual(self.task._spend_rice(balance),
+                                 {ROW_HUNT: hunt, ROW_GOBLIN: gold, ROW_SLIME: 0})
         book = plans.load_book({"每日结算米饭策略": "自定义刷取方案"})
         self.assertIn(book["plans"][book["active"]], plans.preset_plans())
 

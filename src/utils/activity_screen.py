@@ -10,7 +10,10 @@ from src.utils.ocr_utils import normalize_ocr_text
 ACTIVITY_DAILY_NAME = "每日活动"
 ACTIVITY_DAILY_OWNER = "ActivityDailyTask"
 MODES = ("挑战战斗", "普通战斗")
-STAGES = (15, 10, 5)
+QUICK_ONLY = ("挑战战斗", 15)
+ACTIVITY_DESCRIPTION = (
+    "仅在挑战15关使用免费活动AP速战；启用自动推关时，从普通战斗连续通关后的下一关开始。"
+)
 QUICK_BATTLE_STEP = "活动快速战斗"
 HOME_BANNER_ROI = (0.68, 0.42, 0.99, 0.85)
 STAGE_LIST = (0.122, 0.09, 0.158, 0.995)

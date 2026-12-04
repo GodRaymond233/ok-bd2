@@ -37,7 +37,7 @@ from src.utils.activity_screen import (
     MENU_BACK_POINT,
     MODES,
     QUICK_BATTLE_STEP,
-    STAGES,
+    QUICK_ONLY,
     ActivityScreen,
 )
 from src.utils.image_utils import read_template_image
@@ -981,18 +981,20 @@ class ActivityFlowTest(unittest.TestCase):
                 self.assertEqual("done" if scenario in ("retry", "gone") else "pending", state)
                 self.assertEqual(int(scenario == "retry"), len(delivered))
 
-    def test_pending_auto_advance_waits_for_full_batch_without_resubmitting(self):
+    def test_pending_auto_advance_waits_for_stable_list_balance_without_resubmitting(self):
         task = self.task()
         task.sleep = Mock()
         screen = SimpleNamespace(stage_page=("普通战斗", 2), find=lambda *_: (None, None),
                                  labels=[])
-        task._read_activity = Mock(return_value=screen)
-        task._ap = Mock(side_effect=[(4, 5), (4, 5), (0, 5), (0, 5)])
+        defeat = activity_screen([("战败", .5, .3)])
+        task._read_activity = Mock(side_effect=[screen, screen, defeat, screen, screen, screen])
+        task._ap = Mock(side_effect=[(4, 5), (5, 5), (4, 5), (4, 5)])
         evidence = dict(mode="普通战斗", stage=1, before=5, capacity=5, amount=5, advance=True)
         run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope="1.0", evidence=evidence)
         self.assertTrue(task._run_activity())
         record = run_history.read_stage(task, QUICK_BATTLE_STEP)
-        self.assertEqual(("done", 0), (record["state"], record["evidence"]["after"]))
+        self.assertEqual(("done", 4), (record["state"], record["evidence"]["after"]))
+        self.assertTrue(record["evidence"]["partial"])
         self.assertEqual(4, task._ap.call_count)
         task.operate_click.assert_not_called()
 
@@ -1055,19 +1057,23 @@ class ActivityFlowTest(unittest.TestCase):
         )
         return task
 
-    def setup_menu(self, task, eligible=None):
-        menu = object()
+    def setup_menu(self, task, eligible=None, normal_stage=6, cleared=5):
+        menu = event_menu()
         pages = {}
         for mode in MODES:
-            for stage in STAGES:
+            for stage in range(1, 16):
                 target = (mode, stage)
                 pages[target] = SimpleNamespace(
                     stage_page=target,
-                    quick_button=Mock(return_value=(target == eligible, (0.58, 0.92))),
+                    quick_button=Mock(return_value=(
+                        target == eligible or mode == NORMAL and stage <= cleared, (0.58, 0.92))),
+                    advance_entry=(.9, .9) if target == (NORMAL, normal_stage) and cleared < 15
+                    else None,
                 )
         task._read_activity = Mock(return_value=menu)
         task._open_menu = Mock(return_value=menu)
-        task._open_mode = Mock(side_effect=lambda _, mode: pages[mode, 15])
+        task._open_mode = Mock(side_effect=lambda _, mode: pages[
+            mode, 1 if mode == CHALLENGE else normal_stage])
         task._back_to_menu = Mock(return_value=menu)
         task._ap = Mock(return_value=(5, 5))
         task._select_stage = Mock(side_effect=lambda _, mode, stage: pages[mode, stage])
@@ -1078,6 +1084,7 @@ class ActivityFlowTest(unittest.TestCase):
 
         task._quick_stage = Mock(side_effect=quick_stage)
         task._fight = Mock(return_value=True)
+        task._advance = Mock(return_value=True)
         return pages
 
     def test_select_stage_retries_after_input_target_changed(self):
@@ -1119,27 +1126,71 @@ class ActivityFlowTest(unittest.TestCase):
         self.assertIsNone(task._read_stage_digit(view, view.stage_rows(), 15))
         digit_ocr.assert_called_once()
 
-    def test_falls_back_to_normal_and_skips_if_all_six_stages_are_disabled(self):
-        for eligible in ((CHALLENGE, 10), (NORMAL, 5), None):
-            with self.subTest(eligible=eligible):
+    def test_only_challenge_15_or_a_verified_normal_frontier_can_spend(self):
+        for eligible, advance, cleared, action in (
+            (QUICK_ONLY, True, 5, "quick"), (None, False, 5, "skip"),
+            (None, True, 5, "advance"), (None, True, 4, "skip"), (None, True, 15, "skip"),
+        ):
+            with self.subTest(eligible=eligible, advance=advance, cleared=cleared):
                 task = self.task()
-                pages = self.setup_menu(task, eligible=eligible)
+                task.config["未通关时自动推关"] = advance
+                pages = self.setup_menu(task, eligible=eligible, cleared=cleared)
                 self.assertTrue(task.run())
-                self.assertEqual(
-                    (
-                        [(CHALLENGE, 15), (CHALLENGE, 10)]
-                        if eligible == (CHALLENGE, 10)
-                        else [(mode, stage) for mode in MODES for stage in STAGES]
-                    ),
-                    [call.args[0] for call in task._quick_stage.call_args_list],
-                )
-                if eligible:
+                if action == "quick":
                     task._fight.assert_called_once_with(
                         pages[eligible], (0.58, 0.92), (5, 5), CYCLE
                     )
                 else:
                     task._fight.assert_not_called()
+                if action == "advance":
+                    task._advance.assert_called_once_with(pages[NORMAL, 6], (5, 5), CYCLE)
+                    self.assertEqual([QUICK_ONLY, (NORMAL, 5), (NORMAL, 6)],
+                                     [c.args[1:] for c in task._select_stage.call_args_list])
+                else:
+                    task._advance.assert_not_called()
+                if action == "quick" or not advance:
+                    self.assertEqual([CHALLENGE],
+                                     [c.args[1] for c in task._open_mode.call_args_list])
                 task.operate_click.assert_not_called()
+
+    def test_zero_ap_skips_navigation_and_keeps_history_empty(self):
+        task = self.task()
+        task._read_activity = Mock(return_value=activity_battle(NORMAL, 6, 0))
+        self.assertTrue(task._run_activity())
+        task.operate_click.assert_not_called()
+        self.assertEqual({}, run_history.read_stage(task, QUICK_BATTLE_STEP))
+
+    def test_advance_submit_retires_only_proven_unsent_record(self):
+        page = SimpleNamespace(stage_page=(NORMAL, 6), advance_entry=(.9, .9))
+        dialogs = [Mock(repeat_stage=6), Mock(repeat_stage=6)]
+        for cost, dialog in zip((1, 5), dialogs):
+            dialog.repeat_free_switch.return_value = (True, (.65, .34))
+            dialog.repeat_submission.return_value = (cost, (.55, .76))
+            dialog.find.return_value = (None, (.60, .43))
+            dialog.height = 1080
+        for unsent in (True, False):
+            with self.subTest(unsent=unsent):
+                task = self.task()
+                task._ap = Mock(return_value=(5, 5))
+                screens = iter(dialogs)
+                def wait(predicate):
+                    screen = next(screens)
+                    return screen if predicate(screen) else None
+                task._wait_activity = wait
+                def click(*_, name, **kwargs):
+                    if name == "开始活动自动战斗":
+                        self.assertTrue(kwargs["retry_guard"]())
+                        error = InputTargetChanged("interrupted")
+                        error.input_not_dispatched = unsent
+                        raise error
+                task.operate_click.side_effect = click
+                if unsent:
+                    self.assertFalse(task._advance(page, (5, 5), CYCLE))
+                else:
+                    with self.assertRaises(InputTargetChanged):
+                        task._advance(page, (5, 5), CYCLE)
+                self.assertEqual(None if unsent else "pending",
+                                 run_history.read_stage(task, QUICK_BATTLE_STEP).get("state"))
 
     def test_shared_home_return_uses_the_dialog_cancel_and_not_the_battle_button(self):
         dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)

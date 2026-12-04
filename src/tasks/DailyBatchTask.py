@@ -12,7 +12,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from src.compat.daily_migration import VERSION_KEY
 from src.diagnostics.runtime import observe_run, task_error
 from src.icons import TaskIcon as FluentIcon
-from src.tasks.ActivityDailyTask import ACTIVITY_DAILY_NAME, ActivityDailyTask
+from src.tasks.ActivityDailyTask import ActivityDailyTask
 from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
 from src.tasks.DailySettlementTask import DailySettlementTask
@@ -27,6 +27,7 @@ from src.tasks.task_notifications import (
     log_task_completion,
     suppress_task_completion_notifications,
 )
+from src.utils.activity_screen import ACTIVITY_DAILY_NAME, ACTIVITY_DESCRIPTION
 
 RUN_MODE_ALL = "all"
 RUN_MODE_INCOMPLETE = "incomplete"
@@ -152,7 +153,7 @@ class DailyBatchTask(BaseTask):
                     "沿用每周跑图卡片的配置；执行剩余时，今日额度已用尽或本周已完成则跳过。"
                     "技能次数每日08:00、资源周一08:00刷新（北京时间）。"
                 ),
-                ACTIVITY_DAILY_NAME: "优先挑战战斗，按15、10、5关查找快速战斗并使用免费活动AP。",
+                ACTIVITY_DAILY_NAME: ACTIVITY_DESCRIPTION,
                 "领取每日及每周奖励": "在日常流程最后领取奖励；同日再次执行也会复查新增奖励。",
             }
         )

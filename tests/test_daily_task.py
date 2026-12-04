@@ -136,7 +136,7 @@ class DailyTaskHelperTest(StageHistoryTestCase):
         from src.tasks import run_history
 
         task = object.__new__(DailyTask)
-        task.config = {"_仅执行未完成步骤": True, "执行小屋签到": True}
+        task.config = {"_仅执行未完成步骤": True}
         task.info_set = Mock()
         task.log_info = Mock()
         task.log_error = Mock()

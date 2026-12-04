@@ -130,6 +130,11 @@ class DailyBatchTaskTest(unittest.TestCase):
         self.assertEqual([], calls)
 
         task.config.update({"每日结算": True, "自动PVP": False})
+        scheduler.default_store().delay_after_run(settle.name, ok=False)
+        self.assertTrue(task.run(RUN_MODE_INCOMPLETE))
+        self.assertEqual("not_due", task.skip_reasons()["每日结算"]["reason"])
+        self.assertEqual("-", task.info["失败"])
+        self.assertEqual([], calls)
         self.assertFalse(task.run())
         self.assertEqual([("每日结算", True)], calls)
         settle.result = True

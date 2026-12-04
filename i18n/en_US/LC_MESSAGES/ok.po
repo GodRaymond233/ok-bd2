@@ -360,6 +360,9 @@ msgstr "Maximum number of unlocked, unequipped N/R items per batch."
 msgid "未通关时自动推关"
 msgstr "Automatically advance uncleared event stages"
 
+msgid "仅在挑战15关使用免费活动AP速战；启用自动推关时，从普通战斗连续通关后的下一关开始。"
+msgstr "Use free event AP for Quick Battle on Challenge 15 only. When automatic progression is enabled, start at the first uncleared Normal stage."
+
 msgid "挑战玩法余量预检"
 msgstr "Check free cocktails on the Challenges tab"
 
