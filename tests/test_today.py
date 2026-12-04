@@ -122,6 +122,75 @@ class TodaySummaryTest(unittest.TestCase):
             item["last"],
         )
 
+    def test_settlement_and_followup_expose_per_substep_status_and_evidence(self):
+        class DailySettlementTask:
+            pass
+
+        class PVPTask:
+            pass
+
+        settle = _child("每日结算")
+        settle.config = {
+            "启用": True,
+            "每日结算米饭策略": "双倍图优先",
+            "每日结算圣石目标": "数量最少的属性",
+        }
+        pvp = _child("镜中之战")
+        _record(self.store, settle, NOW - 600, status="每日结算完成。")
+        self.store.save_stage(
+            "DailySettlementTask",
+            "每日结算资源提交",
+            "done",
+            scope=str(datetime(2026, 10, 22, 4, 0, tzinfo=BEIJING_TZ).timestamp()),
+            evidence={
+                "before": [180, 60],
+                "after": [0, 0],
+                "rows": {"狩猎场": 1, "哥布林遗迹": 29, "史莱姆王国": 0, "圣石洞穴": 10},
+                "cave": ["光明洞穴", "极难"],
+                "phase": "verified",
+            },
+        )
+        _record(self.store, pvp, NOW - 300, status="镜中之战失败：40倍开战按钮未确认。")
+
+        batch = SimpleNamespace(
+            name="一键完成日常",
+            config={"启用": True, "每日结算": True},
+            child_tasks=(
+                DailyBatchChild(
+                    "每日结算",
+                    DailySettlementTask,
+                    follow_up=DailyBatchChild("镜中之战", PVPTask),
+                ),
+            ),
+            skip_reasons=lambda: {},
+        )
+        tasks = {DailySettlementTask: settle, PVPTask: pvp}
+        executor = SimpleNamespace(
+            onetime_tasks=[batch, settle, pvp],
+            get_task_by_class=tasks.get,
+        )
+
+        item, = batch_items(executor, self.store, NOW)
+        self.assertFalse(item["done"])
+        steps = {step["id"]: step for step in item["substeps"]}
+        self.assertEqual(
+            ["rice", "torch", "one_click", "follow_up"],
+            [s["id"] for s in item["substeps"]],
+        )
+        self.assertEqual("done", steps["rice"]["state"])
+        self.assertIn("哥布林遗迹 29次", steps["rice"]["detail"])
+        self.assertIn("180→0", steps["rice"]["detail"])
+        self.assertFalse(steps["rice"]["will_run"])
+        self.assertEqual("done", steps["torch"]["state"])
+        self.assertIn("光明洞穴·极难 10次", steps["torch"]["detail"])
+        self.assertIn("60→0", steps["torch"]["detail"])
+        self.assertEqual("done", steps["one_click"]["state"])
+        self.assertEqual("已核账", steps["one_click"]["detail"])
+        self.assertEqual("failed", steps["follow_up"]["state"])
+        self.assertTrue(steps["follow_up"]["will_run"])
+        self.assertEqual("镜中之战", steps["follow_up"]["task_name"])
+        self.assertIn("40倍开战按钮未确认", steps["follow_up"]["detail"])
+
 
 class RecentRunsTest(unittest.TestCase):
     def setUp(self):

@@ -17,7 +17,13 @@ def daily_states(summary, current, batch):
         key = item["key"]
         last = item["last"] or {}
         today = last.get("finished", 0) >= anchor
-        if active in (key, item["name"]):
+        substep_names = {
+            name
+            for step in item.get("substeps") or ()
+            for name in (step.get("label"), step.get("task_name"))
+            if name
+        }
+        if active in (key, item["name"]) or (active and active in substep_names):
             state = "执行中", "accent", ""
         elif not item["enabled"]:
             state = "未参与", "neutral", ""

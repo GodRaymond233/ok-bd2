@@ -262,6 +262,83 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertTrue(tab.rows["日常"].check.isChecked())
             self.assertFalse(tab.rows["日常"].check.isEnabled())
 
+    def test_daily_board_shows_substeps_partial_progress_and_single_step_rerun(self):
+        from ok.ui.qt.kit import Button
+
+        from src.tasks.DailyBatchTask import DailyBatchChild
+        from src.tasks.run_history import RunHistoryStore
+        from src.tasks.today import today_summary
+        from src.ui.daily import DailyTab
+        from tests.test_today import _child, _record
+
+        class DailySettlementTask:
+            pass
+
+        class PVPTask:
+            pass
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        now = time.time()
+        store = RunHistoryStore(f"{folder}/history.json")
+        settle = _child("每日结算")
+        settle.enabled = False
+        settle.config = {
+            "启用": True,
+            "每日结算米饭策略": "双倍图优先",
+            "每日结算圣石目标": "数量最少的属性",
+        }
+        pvp = _child("镜中之战")
+        pvp.enabled = False
+        _record(store, settle, now - 120, status="每日结算完成。")
+        _record(store, pvp, now - 60, status="镜中之战失败。")
+
+        batch = SimpleNamespace(
+            name="一键完成日常",
+            enabled=False,
+            config=Config("batch", {"启用": True, "每日结算": True}, folder=folder),
+            child_tasks=(
+                DailyBatchChild(
+                    "每日结算",
+                    DailySettlementTask,
+                    follow_up=DailyBatchChild("镜中之战", PVPTask),
+                ),
+            ),
+            skip_reasons=lambda: {},
+        )
+        mapping = {DailySettlementTask: settle, PVPTask: pvp}
+        executor = SimpleNamespace(
+            onetime_tasks=[batch, settle, pvp],
+            current_task=None,
+            get_task_by_class=mapping.get,
+        )
+        controller = Mock(starting=False)
+        app = SimpleNamespace(start_controller=controller)
+        summary = today_summary(executor, store, now)
+        with (
+            patch("src.ui.daily.og", SimpleNamespace(app=app, executor=executor)),
+            patch("src.ui.daily.today_summary", return_value=summary),
+            patch("src.ui.daily.install_task_actions"),
+        ):
+            tab = DailyTab()
+            self.addCleanup(tab.deleteLater)
+            tab.executor = executor
+            tab.refresh()
+            row = tab.rows["每日结算"]
+            self.assertEqual("3/4 失败", row.pill.text())
+            self.assertEqual("danger", row.pill.property("tone"))
+            self.assertFalse(row.dots.isHidden())
+            self.assertIn("镜中之战", tab.run_state.text())
+            row.click()
+            self.assertFalse(tab.substeps.isHidden())
+            self.assertIn("跳过已完成步骤", tab.substeps.preview.text())
+            self.assertIn("镜中之战", tab.substeps.preview.text())
+            retry_buttons = [
+                btn for btn in tab.substeps.findChildren(Button) if btn.text() == "单独重试"
+            ]
+            self.assertEqual(1, len(retry_buttons))
+            retry_buttons[0].click()
+            controller.start.assert_called_once_with(pvp)
+
     def test_failure_ledger_and_badges_follow_each_run(self):
         from src.ui.daily import DailyTab
         from src.ui.failure_alert import FailureBanner, FailureState

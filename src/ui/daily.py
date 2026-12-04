@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -125,6 +126,179 @@ class _IncludeBox(QCheckBox):
         return self.rect().contains(pos)
 
 
+class _SubstepDots(QWidget):
+    """Compact inline progress dots for composite daily tasks (e.g. 每日结算 + 镜中之战)."""
+
+    DOT_SIZE = 6
+    DOT_GAP = 3
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._states = ()
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedHeight(self.DOT_SIZE + 4)
+        self.hide()
+        theme.changed.connect(self.update)
+
+    def set_states(self, states):
+        states = tuple(states)
+        if states == self._states:
+            return
+        self._states = states
+        if len(states) > 1:
+            width = len(states) * self.DOT_SIZE + (len(states) - 1) * self.DOT_GAP
+            self.setFixedWidth(width)
+            self.show()
+        else:
+            self.hide()
+        self.update()
+
+    def paintEvent(self, event):
+        if len(self._states) <= 1:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        y = (self.height() - self.DOT_SIZE) // 2
+        for index, state in enumerate(self._states):
+            if state == "done":
+                color = theme.color("success")
+            elif state == "failed":
+                color = theme.color("danger")
+            elif state == "running":
+                color = theme.color("accent")
+            else:
+                color = theme.color("border_strong")
+                color.setAlphaF(0.65)
+            painter.setBrush(color)
+            x = index * (self.DOT_SIZE + self.DOT_GAP)
+            painter.drawEllipse(x, y, self.DOT_SIZE, self.DOT_SIZE)
+
+
+SUBSTEP_PILLS = {
+    "done": ("已完成 · 将跳过", "success"),
+    "failed": ("失败 · 将重试", "danger"),
+    "running": ("执行中", "accent"),
+    "skipped": ("已跳过", "neutral"),
+    "off": ("已关闭", "neutral"),
+    "pending": ("待执行", "neutral"),
+}
+
+
+class SubstepPanel(QWidget):
+    """Native SettingGroup showing per-substep progress and optional single-step rerun."""
+
+    run_requested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._signature = None
+        self._group = None
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(6)
+        self.preview = Label("", "caption", self, word_wrap=True)
+        self.preview.hide()
+        self._layout.addWidget(self.preview)
+        self.hide()
+
+    def set_substeps(self, substeps, *, enabled: bool, busy: bool, active_name: str = ""):
+        steps = list(substeps or ())
+        if not steps:
+            if self._signature is not None:
+                self._clear_group()
+                self._signature = None
+            self.preview.hide()
+            self.hide()
+            return
+
+        resolved = []
+        for step in steps:
+            state = step["state"]
+            if active_name and active_name in (step.get("label"), step.get("task_name")):
+                state = "running"
+            resolved.append({**step, "state": state})
+
+        signature = (
+            tuple(
+                (
+                    s["id"], s["label"], s["state"], s.get("detail", ""),
+                    s.get("finished"), s.get("will_run"), s.get("task_name"),
+                )
+                for s in resolved
+            ),
+            bool(enabled),
+            bool(busy),
+        )
+        if signature == self._signature:
+            self.show()
+            return
+        self._signature = signature
+
+        self._clear_group()
+        group = SettingGroup(tr("今日步骤状态"), self)
+        for step in resolved:
+            state = step["state"]
+            pill_text, tone = SUBSTEP_PILLS.get(state, ("待执行", "neutral"))
+            if not enabled and state in ("pending", "failed"):
+                pill_text = "失败" if state == "failed" else "未参与"
+
+            desc_parts = []
+            if step.get("finished"):
+                desc_parts.append(tr("今日 {clock}").format(clock=_clock(step["finished"])))
+            if step.get("detail"):
+                desc_parts.append(tr(step["detail"]))
+            description = " · ".join(desc_parts)
+
+            control = QWidget(group)
+            control.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            ctrl_layout = QHBoxLayout(control)
+            ctrl_layout.setContentsMargins(0, 0, 0, 0)
+            ctrl_layout.setSpacing(8)
+            pill = Pill(tr(pill_text), tone, control)
+            ctrl_layout.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            task_name = step.get("task_name")
+            if task_name:
+                btn_label = tr("单独重试") if state == "failed" else tr("单独运行")
+                run_btn = Button(btn_label, variant="subtle", size="small", parent=control)
+                run_btn.setEnabled(not busy)
+                run_btn.setToolTip(tr("仅运行「{name}」，不影响其他日常项").format(name=tr(task_name)))
+                run_btn.clicked.connect(partial(self.run_requested.emit, task_name))
+                ctrl_layout.addWidget(run_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            group.add_row(SettingRow(tr(step["label"]), description or None, control, parent=group))
+
+        self._group = group
+        self._layout.insertWidget(0, group)
+
+        will_run = [tr(s["label"]) for s in resolved if s["state"] in ("pending", "failed")]
+        done_steps = [tr(s["label"]) for s in resolved if s["state"] == "done"]
+        if not enabled:
+            self.preview.setText(tr("当前未勾选加入一键日常；可使用右侧按钮单独运行。"))
+        elif will_run and done_steps:
+            self.preview.setText(
+                tr("「仅运行未完成」将跳过已完成步骤，仅执行：{steps}").format(
+                    steps="、".join(will_run)
+                )
+            )
+        elif will_run:
+            self.preview.setText(
+                tr("「仅运行未完成」将执行：{steps}").format(steps="、".join(will_run))
+            )
+        else:
+            self.preview.setText(tr("今日步骤已全部完成，「仅运行未完成」将自动跳过。"))
+        self.preview.show()
+        self.show()
+
+    def _clear_group(self):
+        if self._group is not None:
+            self._layout.removeWidget(self._group)
+            self._group.hide()
+            self._group.deleteLater()
+            self._group = None
+
+
 class DailyRow(QPushButton):
     """The routine (``key`` None) or one child: include box, icon, name and state."""
 
@@ -145,9 +319,10 @@ class DailyRow(QPushButton):
         self.icon = QLabel(self)
         self.icon.setFixedSize(ICON_SIZE, ICON_SIZE)
         self.name_label = ElidedLabel(tr(name), "strong", self)
+        self.dots = _SubstepDots(self)
         self.pill = Pill("", "neutral", self)
         self.pill.hide()
-        for widget in (self.icon, self.name_label, self.pill):
+        for widget in (self.icon, self.name_label, self.dots, self.pill):
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 4, 10, 4)
@@ -164,6 +339,7 @@ class DailyRow(QPushButton):
             layout.addWidget(self.check)
             layout.addWidget(self.icon)
         layout.addWidget(self.name_label, 1)
+        layout.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
         self.included = True
         self.paint_icon()
@@ -190,9 +366,29 @@ class DailyRow(QPushButton):
             self.pill.setText(text)
             self.pill.set_tone(tone)
 
-    def set_state(self, label, tone, reason):
-        self.set_pill(tr(label) if label in PILL_STATES else "", tone)
+    def set_state(self, label, tone, reason, substeps=(), active_name=""):
+        active_steps = [s for s in (substeps or ()) if s.get("state") != "off"]
+        dot_states = [
+            "running" if active_name and active_name in (s.get("label"), s.get("task_name"))
+            else s.get("state", "pending")
+            for s in active_steps
+        ]
+        self.dots.set_states(dot_states if len(dot_states) > 1 else ())
+        done_count = sum(1 for st in dot_states if st == "done")
+        pill_text = tr(label) if label in PILL_STATES else ""
+        if len(dot_states) > 1 and 0 < done_count < len(dot_states):
+            if label == "失败":
+                pill_text = f"{done_count}/{len(dot_states)} {tr('失败')}"
+            elif label == "待执行":
+                pill_text = f"{done_count}/{len(dot_states)}"
+        self.set_pill(pill_text, tone)
         tip = f"{tr(self.name)} · {tr(label)}" + (f" · {tr(reason)}" if reason else "")
+        if len(active_steps) > 1:
+            parts = []
+            for step, st in zip(active_steps, dot_states):
+                st_label = SUBSTEP_PILLS.get(st, ("待执行",))[0].split(" · ")[0]
+                parts.append(f"{tr(step['label'])}：{tr(st_label)}")
+            tip += "\n" + " / ".join(parts)
         self.setToolTip(tip)
         self.setAccessibleName(tip)
 
@@ -339,6 +535,9 @@ class DailyTab(CustomTab):
         self.notice.report.clicked.connect(self.open_report)
         self.notice.ignore.clicked.connect(self.ignore_failure)
         body_layout.addWidget(self.notice)
+        self.substeps = SubstepPanel(body)
+        self.substeps.run_requested.connect(self.run_single_task)
+        body_layout.addWidget(self.substeps)
         self.tabs = TabStrip("underline")
         self.tabs.add_tab("settings", tr("设置"), icon="gear")
         body_layout.addWidget(self.tabs)
@@ -484,6 +683,18 @@ class DailyTab(CustomTab):
             og.app.start_controller.start(batch, run_mode=mode)
         self.schedule_refresh()
 
+    def run_single_task(self, task_name):
+        if self.executor is None or self.busy():
+            return
+        task = next(
+            (t for t in getattr(self.executor, "onetime_tasks", ())
+             if str(getattr(t, "name", "")) == task_name),
+            None,
+        )
+        if task is not None:
+            og.app.start_controller.start(task)
+        self.schedule_refresh()
+
     def select(self, key):
         selected = key if key in self.rows else None
         if self.selected != selected:
@@ -562,13 +773,17 @@ class DailyTab(CustomTab):
         children = {child.config_key: child for child in getattr(batch_task, "child_tasks", ())}
         for key in self.rows.keys() - children.keys():
             self.rows.pop(key).deleteLater()
+        from src.tasks.BaseBD2Task import task_info_snapshot
+
+        current = self.executor.current_task
+        active_name = str(task_info_snapshot(current).get("当前子任务") or "") if current else ""
         for item in items:
             key = item["key"]
             if key not in self.rows:
                 self.add_row(item, children[key].task_class)
             row = self.rows[key]
             row.set_included(item["enabled"], not busy)
-            row.set_state(*states[key])
+            row.set_state(*states[key], substeps=item.get("substeps"), active_name=active_name)
         if self.selected is not None and self.selected not in self.rows:
             self.drop_form()
             self.selected = None
@@ -604,7 +819,7 @@ class DailyTab(CustomTab):
         self.all.setEnabled(runnable)
         self.remaining.setEnabled(runnable)
         self.show_run_state(batch, batch_task, items, states, enabled, done, busy)
-        self.show_detail(summary, states, batch_task, busy)
+        self.show_detail(summary, states, batch_task, busy, active_name=active_name)
 
         if self.isVisible():
             # An idle client can cross the Beijing daily or weekly reset without a task event.
@@ -632,12 +847,32 @@ class DailyTab(CustomTab):
             text = tr("一键日常已停用 · 在「一键完成日常」的设置中开启")
         elif enabled and done == len(enabled):
             text, tone = tr("今日已全部完成"), "success"
+        pending_steps = []
+        for item in enabled:
+            steps = item.get("substeps") or ()
+            if steps:
+                pending_steps.extend(
+                    tr(step["label"])
+                    for step in steps
+                    if step.get("will_run") or step.get("state") in ("pending", "failed")
+                )
+            elif not item["done"]:
+                pending_steps.append(tr(item["name"]))
+        if pending_steps:
+            joined = "、".join(pending_steps)
+            self.remaining.setToolTip(
+                tr("跳过今日已完成步骤，仅执行：{steps}").format(steps=joined)
+            )
+            if not text:
+                text = tr("仅运行未完成将执行：{steps}").format(steps=joined)
+        else:
+            self.remaining.setToolTip(tr("跳过今日已完成的任务"))
         self.run_state.setText(text)
         self.run_state.setToolTip(text)
         self.run_dot.set_tone(tone)
         self.run_dot.setVisible(bool(text))
 
-    def show_detail(self, summary, states, batch_task, busy):
+    def show_detail(self, summary, states, batch_task, busy, active_name=""):
         items = {item["key"]: item for item in summary["items"]}
         key = self.selected
         records = self.daily_records()
@@ -646,6 +881,7 @@ class DailyTab(CustomTab):
             self.title.setText(tr(str(getattr(batch_task, "name", "一键完成日常"))))
             self.description.setText(tr(ROUTINE_NOTE) if batch_task is not None else "")
             self.status.hide()
+            self.substeps.set_substeps((), enabled=True, busy=busy)
             failed = [item for item in summary["items"] if states[item["key"]][1] == "danger"]
             lines = [
                 (tr(item["name"]), tr(states[item["key"]][2] or "任务未完成")) for item in failed
@@ -672,6 +908,9 @@ class DailyTab(CustomTab):
             self.status.setText(status)
             self.status.setStyleSheet(f"color: {theme.color(status_tone).name()};")
             self.status.setVisible(bool(status))
+            self.substeps.set_substeps(
+                item.get("substeps"), enabled=item["enabled"], busy=busy, active_name=active_name,
+            )
             lines = [("", tr(reason or "任务未完成"))] if tone == "danger" else []
             heading = tr("今日执行失败")
             self.show_form(key, busy)
