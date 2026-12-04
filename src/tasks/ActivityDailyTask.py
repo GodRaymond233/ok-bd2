@@ -5,7 +5,7 @@ from time import monotonic
 
 from src.diagnostics.runtime import capture_failure_frame
 from src.icons import TaskIcon
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.utils.activity_screen import (
@@ -100,25 +100,32 @@ class ActivityDailyTask(BaseBD2Task):
         return view.ap or self._region(view, AP_COUNTER, "活动AP").ap
 
     def _back_to_menu(self, view):
-        for attempt in range(2):
+        retry = UnsentInputRetry()
+        attempt = 0
+        while attempt < 2:
             if view.menu:
                 return view
             if view.stage_page is None:
                 return None
             if view.battle_back:
                 try:
-                    self.operate_click(
+                    retry.call(
+                        self.operate_click,
                         *view.battle_back,
                         name="退出活动战斗列表",
                         after_sleep=0.7,
                         require_fresh_target=True,
                     )
-                except InputTargetChanged:
+                except InputTargetChanged as error:
+                    if not retry.allow(error):
+                        raise
                     self.sleep(0.2)
                     view = self._read_activity()
                     continue
             elif not self._click_top_left_back(view.frame, attempt + 1):
                 return None
+            attempt += 1
+            retry = UnsentInputRetry()
             view = self._wait_activity(lambda screen: screen.menu, timeout=3.5)
             if view:
                 return view
@@ -198,7 +205,9 @@ class ActivityDailyTask(BaseBD2Task):
             last_point = point
             return bool(stable)
 
-        for attempt in range(1, 3):
+        retry = UnsentInputRetry()
+        attempt = 1
+        while attempt <= 2:
             current = self._wait_activity(ready, timeout=4)
             if current is None:
                 break
@@ -206,17 +215,22 @@ class ActivityDailyTask(BaseBD2Task):
                 return current
             self.info_set("活动战斗入口", f"打开{mode}（{attempt}/2）")
             try:
-                self.operate_click(
+                retry.call(
+                    self.operate_click,
                     *current.menu[mode],
                     name=mode,
                     down_time=0.12,
                     after_sleep=0.8,
                     require_fresh_target=True,
                 )
-            except InputTargetChanged:
+            except InputTargetChanged as error:
+                if not retry.allow(error):
+                    raise
                 last_point = None
                 self.sleep(0.2)
                 continue
+            attempt += 1
+            retry = UnsentInputRetry()
             last_point = None
             battle = self._wait_activity(entered, timeout=4)
             if battle:
@@ -304,7 +318,9 @@ class ActivityDailyTask(BaseBD2Task):
         target = (mode, stage)
         natural_direction = -1 if stage == 15 else 1
         last_scroll = None
-        for attempt in range(7):
+        retry = UnsentInputRetry()
+        attempt = 0
+        while attempt < 7:
             if view.stage_page is None or view.stage_page[0] != mode:
                 return None
             rows = self._stage_rows(view, stage)
@@ -315,17 +331,21 @@ class ActivityDailyTask(BaseBD2Task):
                     self.info_set("活动找关", f"{mode}{stage}关 · 局部关号复核")
             if point:
                 try:
-                    self.operate_click(
+                    retry.call(
+                        self.operate_click,
                         *point,
                         name=f"查看{mode}{stage}关",
                         down_time=0.10,
                         after_sleep=0.65,
                         require_fresh_target=True,
                     )
-                except InputTargetChanged:
+                except InputTargetChanged as error:
+                    if not retry.allow(error):
+                        raise
                     self.sleep(0.2)
                     view = self._read_activity()
                     continue
+                retry = UnsentInputRetry()
                 selected = self._wait_activity(
                     lambda screen: screen.stage_page == target, timeout=3
                 )
@@ -358,6 +378,7 @@ class ActivityDailyTask(BaseBD2Task):
                 self.scroll_client((0.155, 0.53), direction, count=3, after_sleep=0.55)
                 last_scroll = (direction, row_positions)
             view = self._read_activity()
+            attempt += 1
         return None
 
     def _quick_stage(self, target):
@@ -448,14 +469,35 @@ class ActivityDailyTask(BaseBD2Task):
         }
         run_history.save_stage(self, QUICK_BATTLE_STEP, "pending", scope=cycle, evidence=evidence)
         pending = run_history.read_stage(self, QUICK_BATTLE_STEP)
-        try:
+        retry = UnsentInputRetry()
+
+        def submit():
+            nonlocal ready
+            screen = ready if ready is not None else self._wait_activity(verified)
+            ready = None
+            if (screen is None or str(run_history.day_start_ts()) != cycle
+                    or run_history.read_stage(self, QUICK_BATTLE_STEP) != pending):
+                return False
             self.operate_click(
-                *ready.submission()[1],
+                *screen.submission()[1],
                 name=f"快速战斗 {amount} 次",
                 after_sleep=1.0,
                 require_fresh_target=True,
             )
-        except InputTargetChanged:
+            return True
+
+        while True:
+            try:
+                sent = retry.call(submit)
+                break
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched:
+                    raise
+                if not retry.allow(error):
+                    sent = False
+                    break
+                self.sleep(.3)
+        if not sent:
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self), {QUICK_BATTLE_STEP: pending},
                 "提交前输入环境变化，快速战斗点击未发送",

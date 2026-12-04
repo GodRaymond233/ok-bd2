@@ -1,6 +1,7 @@
 import ctypes
 import threading
 import time
+from contextvars import ContextVar
 from typing import Callable
 
 import win32api
@@ -23,6 +24,8 @@ INPUT_WAIT_INTERVAL = 0.25
 INPUT_DESKTOP_WINERRORS = frozenset({0, ERROR_ACCESS_DENIED})
 MOUSE_PRESS_MIN_SECONDS = 0.05
 MOUSE_RELEASE_SETTLE_SECONDS = 0.05
+MAX_UNSENT_RETRIES = 5
+_unsent_retry_offset = ContextVar("unsent_retry_offset", default=0)
 
 
 class InputTargetChanged(RuntimeError):
@@ -33,17 +36,41 @@ class PointerInputInterrupted(InputTargetChanged):
     """Transient user input interrupted an action before its first mouse event."""
 
 
-def retry_unsent_step(task, observe_and_act, *args, attempts=3, **kwargs):
-    """Retry only steps that reacquire their target from the current screen."""
-    attempts = max(1, int(attempts))
-    for attempt in range(attempts):
+class UnsentInputRetry:
+    """Keep the retry budget when an unsent error propagates to a higher layer."""
+
+    def __init__(self):
+        self.used = _unsent_retry_offset.get()
+
+    def call(self, action, *args, **kwargs):
+        offset = _unsent_retry_offset.set(self.used)
         try:
-            return observe_and_act(*args, **kwargs)
+            return action(*args, **kwargs)
+        finally:
+            _unsent_retry_offset.reset(offset)
+
+    def allow(self, error, *, eligible=True):
+        if not getattr(error, "input_not_dispatched", False):
+            return False
+        self.used = max(self.used, getattr(error, "unsent_retries", 0))
+        error.unsent_retries = self.used
+        if not eligible or self.used >= MAX_UNSENT_RETRIES:
+            return False
+        self.used += 1
+        return True
+
+
+def retry_unsent_step(task, observe_and_act, *args, **kwargs):
+    """Retry only steps that reacquire their target from the current screen."""
+    retry = UnsentInputRetry()
+    while True:
+        try:
+            return retry.call(observe_and_act, *args, **kwargs)
         except InputTargetChanged as error:
-            if not error.input_not_dispatched or attempt + 1 >= attempts:
+            if not retry.allow(error):
                 raise
-            task.info_set("输入恢复", f"原地重新识别（{attempt + 1}/{attempts - 1}）")
-            task.sleep(.3)
+        task.info_set("输入恢复", f"原地重新识别（{retry.used}/{MAX_UNSENT_RETRIES}）")
+        task.sleep(.3)
 
 
 class BD2Interaction(PostMessageInteraction):

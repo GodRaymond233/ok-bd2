@@ -16,9 +16,11 @@ from src.interaction import BD2Interaction as win_input
 from src.interaction.BD2Interaction import (
     CLICK_MODE_BACKGROUND,
     CLICK_MODE_STANDARD,
+    MAX_UNSENT_RETRIES,
     BD2Interaction,
     InputTargetChanged,
     PointerInputInterrupted,
+    retry_unsent_step,
 )
 from src.tasks.BaseBD2Task import BaseBD2Task, task_info_snapshot
 from src.tasks.BD2InputTestTask import (
@@ -50,6 +52,33 @@ def make_interaction():
 
 
 class InputTest(unittest.TestCase):
+    def test_unsent_retry_uses_one_budget_across_nested_actions(self):
+        task = SimpleNamespace(info_set=Mock(), sleep=Mock())
+        dispatched = []
+
+        def blocked():
+            dispatched.append(False)
+            raise InputTargetChanged("未发送")
+
+        def attempt():
+            if not dispatched:
+                blocked()
+            return retry_unsent_step(task, blocked)
+
+        with self.assertRaises(InputTargetChanged):
+            retry_unsent_step(task, attempt)
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, len(dispatched))
+        self.assertEqual(MAX_UNSENT_RETRIES, task.sleep.call_count)
+
+        task.sleep.reset_mock()
+        uncertain = InputTargetChanged("结果未知")
+        uncertain.input_not_dispatched = False
+        click = Mock(side_effect=uncertain)
+        with self.assertRaises(InputTargetChanged):
+            retry_unsent_step(task, click)
+        click.assert_called_once_with()
+        task.sleep.assert_not_called()
+
     def setUp(self):
         self.enterContext(patch.object(win_input.logger, "error"))
         self.get_cursor = self.enterContext(

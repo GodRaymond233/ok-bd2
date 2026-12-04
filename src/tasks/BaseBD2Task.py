@@ -26,6 +26,7 @@ from src.interaction.BD2Interaction import (
     BD2Interaction,
     InputTargetChanged,
     PointerInputInterrupted,
+    UnsentInputRetry,
     retry_unsent_step,
 )
 from src.scene.BD2Scene import BD2Scene
@@ -481,10 +482,12 @@ class BaseBD2Task(BaseTask):
         scene_clicks = 0
         self._scene_home_point = None
         activity_clicks = {}
-        not_sent_retries = 0
+        input_retry = UnsentInputRetry()
         failure_reason = "未能确认主页或返回控件。"
 
-        for step in range(1, step_limit + 1):
+        step = 0
+        while step < step_limit:
+            step += 1
             try:
                 frame = self.capture_frame()
             except (TaskDisabledException, FinishedException):
@@ -613,7 +616,8 @@ class BaseBD2Task(BaseTask):
                     f"点击{detail}。"
                 )
                 try:
-                    self.operate_click(
+                    input_retry.call(
+                        self.operate_click,
                         x,
                         y,
                         name="自动返回主页-房子",
@@ -622,15 +626,15 @@ class BaseBD2Task(BaseTask):
                 except (TaskDisabledException, FinishedException):
                     raise
                 except Exception as exc:
-                    if getattr(exc, "input_not_dispatched", False) and not_sent_retries < 1:
-                        # Nothing was pressed; re-locate on the next step instead of giving up.
-                        not_sent_retries += 1
-                        self.info_set("自动返回主页", "点击未发送，重新识别后补点（1/1）")
+                    if input_retry.allow(exc):
+                        step -= 1
+                        self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
                         self.sleep(0.5)
                         continue
                     failure_reason = f"点击房子按钮失败：{exc}"
                     break
                 acted = True
+                input_retry = UnsentInputRetry()
                 if is_scene_point:
                     scene_clicks += 1
                 continue
@@ -943,11 +947,17 @@ class BaseBD2Task(BaseTask):
             return True
         self.info_set("主页弹窗", f"{context}：面板 {bbox}，点击{action} {point}")
         self.log_info(f"{context}：点击{action} {point}，等待下一帧确认弹窗关闭。")
+        input_retry = getattr(self, "_home_modal_input_retry", None)
+        if input_retry is None:
+            input_retry = self._home_modal_input_retry = UnsentInputRetry()
         try:
-            dispatched = self.operate_click(
-                *point, name="主页弹窗关闭", after_sleep=0.6, require_fresh_target=True,
+            dispatched = input_retry.call(
+                self.operate_click, *point, name="主页弹窗关闭", after_sleep=0.6,
+                require_fresh_target=True,
             )
-        except InputTargetChanged:
+        except InputTargetChanged as error:
+            if not input_retry.allow(error):
+                raise
             self.sleep(0.2)
             return True
         if dispatched is False:
@@ -956,6 +966,7 @@ class BaseBD2Task(BaseTask):
         self._home_modal_before_click = sample
         self._home_modal_clicks = total + 1
         self._home_modal_edge_clicks = edges + int(backdrop)
+        self._home_modal_input_retry = None
         retry.dispatched(key)
         return True
 
@@ -1175,6 +1186,7 @@ class BaseBD2Task(BaseTask):
 
     def _reset_home_modal_attempts(self):
         self._home_modal_retry = None
+        self._home_modal_input_retry = None
         self._home_modal_before_click = None
         self._home_modal_clicks = 0
         self._home_modal_edge_clicks = 0
@@ -1281,10 +1293,17 @@ class BaseBD2Task(BaseTask):
                     on_retry()
             return action()
 
+        input_retry = UnsentInputRetry()
         while True:
             try:
-                return self.operate(guarded_action, block=block, restore_cursor=restore_cursor)
-            except PointerInputInterrupted:
+                return input_retry.call(
+                    self.operate, guarded_action, block=block, restore_cursor=restore_cursor,
+                )
+            except InputTargetChanged as error:
+                if not input_retry.allow(
+                    error, eligible=isinstance(error, PointerInputInterrupted),
+                ):
+                    raise
                 if not interrupted:
                     self.info_set("输入状态", "鼠标或焦点变化，等待稳定后重新核对目标")
                 interrupted = True
@@ -1620,13 +1639,13 @@ class BaseBD2Task(BaseTask):
             return self.recover_daily_home()
         return False
 
-    def click_relocating_unsent(self, click: Callable[[], Any], attempts: int = 2):
+    def click_relocating_unsent(self, click: Callable[[], Any]):
         """Click, and when the input layer proved nothing was sent, re-locate and retry.
 
         The retry re-runs the whole locate step on a fresh frame, so a window that lost
         the foreground (or moved) is found again instead of replaying old coordinates.
         """
-        return retry_unsent_step(self, click, attempts=attempts)
+        return retry_unsent_step(self, click)
 
     def _click_recent_cartridge_entry(self):
         """Click the fixed recent-cartridge entry, retrying only an unsent input.

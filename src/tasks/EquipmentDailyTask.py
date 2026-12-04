@@ -632,15 +632,26 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
     def _submit_equipment_click(self, step, cycle, screen, point, name):
         store = run_history.default_store()
         pending = store.stage(EQUIPMENT_DAILY_OWNER, step)
+        attempted = False
 
         def recheck_submission():
             if (equipment_daily_cycle() == cycle
+                    and store.stage(EQUIPMENT_DAILY_OWNER, step) == pending
                     and np.array_equal(self.capture_frame(), screen.frame)):
                 return point
             return None
 
-        try:
+        def submit():
+            nonlocal attempted
+            if attempted and recheck_submission() is None:
+                return False
+            attempted = True
             self.operate_click(*point, name=name, after_sleep=0.8, retry_target=recheck_submission)
+            return True
+
+        try:
+            if not self.click_relocating_unsent(submit):
+                raise InputTargetChanged("装备确认画面或待提交记录变化，本次点击尚未发送")
         except InputTargetChanged as error:
             if (error.input_not_dispatched and pending.get("state") == "pending"
                     and pending.get("scope") == cycle):

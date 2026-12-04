@@ -9,7 +9,7 @@ from time import monotonic
 
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry
 from src.tasks.map_trade.action_icons import COOKING_ICON, SKILL_GROUP_CENTERS_REFERENCE
 from src.tasks.map_trade.models import (
     COOKING_GROUPS,
@@ -351,7 +351,8 @@ class CookingFlowMixin:
             if not self._return_from_detail_to_list(recipe):
                 return CookingRecipeOutcome.FAILED
             return CookingRecipeOutcome.UNAVAILABLE
-        for _preparation in range(3):
+        retry = UnsentInputRetry()
+        while True:
             try:
                 ready = self._select_max_cooking_quantity(recipe)
                 if ready is None:
@@ -366,14 +367,16 @@ class CookingFlowMixin:
                         f"pixel={ready.start_match.pixel_score:.3f}"
                     ),
                 )
-                self.vision.click_client(
+                retry.call(
+                    self.vision.click_client,
                     ready.start_match.center, ready.frame.shape, after_sleep=0.0,
                 )
                 break
-            except InputTargetChanged:
+            except InputTargetChanged as error:
+                if not retry.allow(error):
+                    raise
                 self.task.log_info(f"料理：{recipe} 输入等待后重新核验详情和数量，尚未制作。")
-        else:
-            return CookingRecipeOutcome.FAILED
+                self.task.sleep(.3)
         if not self._wait_for_cooking_started(recipe, COOKING_START_TIMEOUT):
             self.task.log_warning(f"料理：{recipe} 点击后未确认制作按钮变灰。")
             self._recover_cooking_list()
@@ -390,16 +393,18 @@ class CookingFlowMixin:
     def _open_recipe_detail(self, recipe: str):
         end_at = monotonic() + COOKING_PAGE_TIMEOUT * 3
         for attempt in range(2):
-            for _preparation in range(3):
+            retry = UnsentInputRetry()
+            while True:
                 if monotonic() >= end_at:
                     return CookingRecipeOutcome.FAILED
                 try:
-                    selected = self._select_recipe_card(recipe)
+                    selected = retry.call(self._select_recipe_card, recipe)
                     break
-                except InputTargetChanged:
+                except InputTargetChanged as error:
+                    if not retry.allow(error):
+                        raise
                     self.task.log_info(f"料理：{recipe} 输入环境变化，重新识别列表。")
-            else:
-                return CookingRecipeOutcome.FAILED
+                    self.task.sleep(.3)
             if isinstance(selected, CookingRecipeOutcome):
                 return selected
             detail = self._wait_for_cooking_detail(
@@ -705,7 +710,8 @@ class CookingFlowMixin:
 
     def _recover_cooking_list(self, timeout: float = COOKING_PAGE_TIMEOUT) -> bool:
         end_at = monotonic() + max(0.0, timeout)
-        for _preparation in range(3):
+        retry = UnsentInputRetry()
+        while True:
             if self._wait_for_cooking_list(min(1.0, max(0.0, end_at - monotonic()))) is not None:
                 return True
             if monotonic() >= end_at:
@@ -714,8 +720,11 @@ class CookingFlowMixin:
             if detail is None:
                 return False
             try:
-                self._click_cooking_back(detail.frame, context="料理详情恢复")
-            except InputTargetChanged:
+                retry.call(self._click_cooking_back, detail.frame, context="料理详情恢复")
+            except InputTargetChanged as error:
+                if not retry.allow(error):
+                    raise
+                self.task.sleep(.3)
                 continue
             return self._wait_for_cooking_list(max(0.0, end_at - monotonic())) is not None
         return False

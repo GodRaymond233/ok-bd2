@@ -971,8 +971,17 @@ class ActivityFlowTest(unittest.TestCase):
             dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)
             task._wait_activity = Mock(side_effect=lambda pred: dialog if pred(dialog) else None)
             task._confirm_spend = Mock()
-            task.operate_click.side_effect = [None, None, InputTargetChanged("focus changed")]
+            task.sleep = Mock()
+
+            def click(*args, name, **kwargs):
+                if name == "快速战斗 5 次":
+                    raise InputTargetChanged("focus changed")
+
+            task.operate_click.side_effect = click
             self.assertFalse(task._fight(activity_battle(NORMAL, 15, 5), (.58, .92), (5, 5), CYCLE))
+            submits = [item for item in task.operate_click.call_args_list
+                       if item.kwargs["name"] == "快速战斗 5 次"]
+            self.assertEqual(6, len(submits))
             self.assertEqual({}, run_history.read_stage(task, QUICK_BATTLE_STEP))
             task._confirm_spend.assert_not_called()
 

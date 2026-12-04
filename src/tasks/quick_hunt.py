@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry
 from src.tasks import run_history
 from src.tasks.map_trade.models import TemplateSpec
 from src.tasks.quick_hunt_plan import (
@@ -112,7 +112,6 @@ QUICK_HUNT_MAP_SCAN_ROI = _quick_hunt_relative_roi(1528, 865, 330, 165)
 QUICK_HUNT_DIALOG_CONFIRM_ATTEMPTS = 3
 QUICK_HUNT_DIALOG_CONFIRM_TIMEOUT = 2.0
 QUICK_HUNT_ACTION_ATTEMPTS = 3
-QUICK_HUNT_INPUT_RECOVERY_ATTEMPTS = 2
 QUICK_HUNT_RETRY_INTERVAL = 2.0
 
 QUICK_HUNT_CRYSTAL_TITLE_ROI = _quick_hunt_relative_roi(340, 452, 235, 128)
@@ -1130,6 +1129,7 @@ class QuickHuntFeatureMixin:
         end_at = self._active_time(monotonic) + self._quick_hunt_ui_timeout()
         previous = None
         hits = clicks = 0
+        retry = UnsentInputRetry()
         saw_on = False
         next_click = 0.0
         while self._active_time(monotonic) <= end_at:
@@ -1145,16 +1145,20 @@ class QuickHuntFeatureMixin:
             elif (state == "off" and hits >= 2 and not saw_on and snapshot.switch_point
                   and clicks < 2 and self._active_time(monotonic) >= next_click):
                 try:
-                    self._quick_vision().click_client(
+                    retry.call(
+                        self._quick_vision().click_client,
                         snapshot.switch_point, snapshot.frame_shape, after_sleep=0.5,
                     )
                 except InputTargetChanged as error:
                     if not error.input_not_dispatched:
                         raise
+                    if not retry.allow(error):
+                        return False
                     hits, previous = 0, None
                     self.sleep(0.2)
                     continue
                 clicks += 1
+                retry = UnsentInputRetry()
                 hits = 0
                 next_click = self._active_time(monotonic) + QUICK_HUNT_RETRY_INTERVAL
             self.sleep(0.3)
@@ -1230,6 +1234,7 @@ class QuickHuntFeatureMixin:
             self._quick_hunt_ui_timeout() if timeout is None else max(0.0, timeout)
         )
         clicks = menu_hits = 0
+        retry = UnsentInputRetry()
         next_click = 0.0
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
@@ -1249,14 +1254,20 @@ class QuickHuntFeatureMixin:
                     point = self._quick_hunt_box_center(cancel[0]) if len(cancel) == 1 else None
                     if point:
                         try:
-                            self._quick_vision().click_client(point, frame.shape, after_sleep=0.5)
+                            retry.call(
+                                self._quick_vision().click_client, point, frame.shape,
+                                after_sleep=0.5,
+                            )
                         except InputTargetChanged as error:
                             if not error.input_not_dispatched:
                                 raise
+                            if not retry.allow(error):
+                                return False
                             menu_hits = 0
                             self.sleep(0.2)
                             continue
                         clicks += 1
+                        retry = UnsentInputRetry()
                         next_click = self._active_time(monotonic) + QUICK_HUNT_RETRY_INTERVAL
             self.sleep(0.3)
         self._save_flow_diagnostic("quick_hunt_cancel_failed")
@@ -1429,7 +1440,8 @@ class QuickHuntFeatureMixin:
         if count_mode not in {"MIN", "MAX"}:
             self.log_info(f"快速狩猎：不支持的次数模式：{count_mode}")
             return "failed"
-        for recovery in range(QUICK_HUNT_INPUT_RECOVERY_ATTEMPTS + 1):
+        retry = UnsentInputRetry()
+        while True:
             submission = self._quick_hunt_prepare_dialog(
                 count_mode, stage, expected_map_pattern, resource, max_cost,
             )
@@ -1453,7 +1465,8 @@ class QuickHuntFeatureMixin:
                 return "failed"
             attempted = self._hunt_checkpoint
             try:
-                self._quick_vision().click_client(
+                retry.call(
+                    self._quick_vision().click_client,
                     submission.start_point, submission.frame_shape, after_sleep=0.3,
                 )
             except Exception as error:
@@ -1480,8 +1493,8 @@ class QuickHuntFeatureMixin:
                 if not (isinstance(error, InputTargetChanged)
                         and error.input_not_dispatched):
                     raise
-                self._status_set("快速狩猎提交", f"输入环境变化，重新核验（{recovery + 1}）")
-                if recovery < QUICK_HUNT_INPUT_RECOVERY_ATTEMPTS:
+                if retry.allow(error):
+                    self._status_set("快速狩猎提交", f"输入环境变化，重新核验（{retry.used}）")
                     self.sleep(0.25)
                     continue
                 break
@@ -1583,6 +1596,7 @@ class QuickHuntFeatureMixin:
         next_start = self._active_time(monotonic) + QUICK_HUNT_RETRY_INTERVAL
         same_dialog_hits = 0
         may_have_started = False
+        retry = UnsentInputRetry()
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
             is_reward_open, is_depleted_open = self._quick_hunt_settlement_signals(
@@ -1605,8 +1619,16 @@ class QuickHuntFeatureMixin:
                             after_sleep=0.8,
                         )
                         close_clicks += 1
-                    elif self._quick_hunt_dismiss_shortage(frame):
-                        close_clicks += 1
+                    else:
+                        try:
+                            if retry.call(self._quick_hunt_dismiss_shortage, frame):
+                                close_clicks += 1
+                                retry = UnsentInputRetry()
+                        except InputTargetChanged as error:
+                            if not error.input_not_dispatched:
+                                raise
+                            if not retry.allow(error):
+                                break
             elif pending_result is not None:
                 is_menu_restored = self._quick_hunt_is_menu_restored(frame, stage)
                 menu_hits = menu_hits + 1 if is_menu_restored else 0
@@ -1631,7 +1653,8 @@ class QuickHuntFeatureMixin:
                             and self._quick_hunt_update_submission("attempted", start=True)):
                         attempted = self._hunt_checkpoint
                         try:
-                            self._quick_vision().click_client(
+                            retry.call(
+                                self._quick_vision().click_client,
                                 current.start_point, current.frame_shape, after_sleep=0.3,
                             )
                         except InputTargetChanged as error:
@@ -1647,10 +1670,13 @@ class QuickHuntFeatureMixin:
                             run_history.save_stage(self, key, "pending", scope=scope,
                                                    evidence=evidence)
                             self._hunt_checkpoint = previous_checkpoint
+                            if not retry.allow(error):
+                                break
                             same_dialog_hits = 0
                             self.sleep(0.2)
                             continue
                         start_clicks += 1
+                        retry = UnsentInputRetry()
                         same_dialog_hits = 0
                         next_start = self._active_time(monotonic) + QUICK_HUNT_RETRY_INTERVAL
                 self._status_set("快速狩猎提交", f"{last_state}；开始点击={start_clicks}/3")
@@ -1680,12 +1706,7 @@ class QuickHuntFeatureMixin:
         point = self._quick_hunt_box_center(buttons[0]) if len(buttons) == 1 else None
         if point is None:
             return False
-        try:
-            self._quick_vision().click_client(point, frame.shape, after_sleep=0.5)
-        except InputTargetChanged as error:
-            if not error.input_not_dispatched:
-                raise
-            return False
+        self._quick_vision().click_client(point, frame.shape, after_sleep=0.5)
         return True
 
     def _quick_hunt_stone_counts(self) -> dict[str, int] | None:
@@ -1796,6 +1817,7 @@ class QuickHuntFeatureMixin:
         end_at = self._active_time(monotonic) + max(0.0, timeout)
         compiled = [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
         vision = self._quick_vision()
+        retry = UnsentInputRetry()
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
             for box in vision.ocr_boxes(frame, name, relative_roi=roi):
@@ -1808,9 +1830,14 @@ class QuickHuntFeatureMixin:
                 if point is None:
                     continue
                 try:
-                    vision.click_client(point, frame.shape, after_sleep=0.8)
-                except InputTargetChanged:
-                    # 鼠标松开后旧画面已过期，下一轮重新截图再找同一控件。
+                    retry.call(vision.click_client, point, frame.shape, after_sleep=0.8)
+                except InputTargetChanged as error:
+                    if not error.input_not_dispatched:
+                        raise
+                    if not retry.allow(error):
+                        self.log_info(f"快速狩猎：{name}未点击：{error}")
+                        self._save_flow_diagnostic("quick_hunt_button_failed")
+                        return False
                     break
                 return True
             self.sleep(0.4)
@@ -1862,6 +1889,7 @@ class QuickHuntFeatureMixin:
             self._quick_hunt_ui_timeout(), float(self.config.get("主页确认等待秒数", 10.0)),
         )
         back_clicks = reward_clicks = shortage_clicks = 0
+        shortage_retry = UnsentInputRetry()
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
             self._status_set(
@@ -1907,8 +1935,17 @@ class QuickHuntFeatureMixin:
                     dialog_text,
                 ):
                     self._quick_hunt_settle_submission("depleted")
-                if self._quick_hunt_dismiss_shortage(frame):
+                try:
+                    dismissed = shortage_retry.call(self._quick_hunt_dismiss_shortage, frame)
+                except InputTargetChanged as error:
+                    if not error.input_not_dispatched:
+                        raise
+                    if not shortage_retry.allow(error):
+                        break
+                    dismissed = False
+                if dismissed:
                     shortage_clicks += 1
+                    shortage_retry = UnsentInputRetry()
                 else:
                     self.sleep(0.3)
             elif self._quick_hunt_menu_still_open(frame):

@@ -9,7 +9,7 @@ import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.icons import TaskIcon as FluentIcon
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry
 from src.tasks.BaseBD2Task import (
     FIEND_HUNT_REWARD_TITLE,
     GOLDEN_ARENA_REWARD_TITLE,
@@ -452,6 +452,7 @@ class PVPTask(BaseBD2Task):
         end_at = monotonic() + max(0.0, timeout)
         presses: dict[str, int] = {}
         pressed_at: dict[str, float] = {}
+        input_retry = UnsentInputRetry()
         candidate = None
         action_count = 0
         last_text = ""
@@ -504,16 +505,20 @@ class PVPTask(BaseBD2Task):
                             else PVP_RANK_PAGE_AFTER_CLICK_SECONDS
                         )
                         try:
-                            self.operate_click(
+                            input_retry.call(
+                                self.operate_click,
                                 max(0.0, min(1.0, point[0] / max(1, frame_width))),
                                 max(0.0, min(1.0, point[1] / max(1, frame_height))),
                                 after_sleep=after_sleep,
                                 require_fresh_target=True,
                             )
-                        except InputTargetChanged:
+                        except InputTargetChanged as error:
+                            if not input_retry.allow(error):
+                                raise
                             candidate = None
                             self.sleep(interval)
                             continue
+                        input_retry = UnsentInputRetry()
                         presses[action_name] = presses.get(action_name, 0) + 1
                         pressed_at[action_name] = now
                         action_count += 1
