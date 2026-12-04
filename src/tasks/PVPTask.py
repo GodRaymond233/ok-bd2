@@ -276,9 +276,11 @@ class PVPTask(BaseBD2Task):
                 self.info_set("PVP 跳过原因", "免费鲜血鸡尾酒已耗尽")
                 self.info_set("状态", "挑战玩法确认免费鲜血鸡尾酒已耗尽，已跳过。")
                 return True
+            landing = None
             if direct and row and self.operate_click(*row.go_point, after_sleep=.8) is not False:
-                self._direct_formation = self._wait_direct_formation()
-            if not self._direct_formation and not return_from_challenge(self):
+                landing = self._wait_direct_landing()
+                self._direct_formation = landing == "formation"
+            if landing is None and not return_from_challenge(self):
                 return False
         if not self._direct_formation and not self._ensure_pvp_hub():
             if self._skip_weekly_settlement():
@@ -344,14 +346,29 @@ class PVPTask(BaseBD2Task):
         self.info_set("状态", "镜中之战结算期间返回主页失败。")
         return False
 
-    def _wait_direct_formation(self):
+    def _wait_direct_landing(self) -> str | None:
+        hub_frames = 0
+        landing = None
+
         def ready():
-            return is_pvp_formation(read_screen(self, self.capture_frame()))
+            nonlocal hub_frames, landing
+            frame = self.capture_frame()
+            if frame is not None and self._passes(self._match(frame, PVP_MEDALS_TEMPLATE),
+                                                  PVP_MEDALS_TEMPLATE):
+                hub_frames += 1
+                landing = "hub" if hub_frames >= 2 else None
+            else:
+                hub_frames = 0
+                formation = frame is not None and is_pvp_formation(read_screen(self, frame))
+                landing = "formation" if formation else None
+            return landing is not None
 
         phase = self._handle_recent_cartridge_special_pages(
             timeout=float(self.config.get("PVP 入场等待秒数", 30)), entry_ready=ready,
         )
-        return phase != CartridgeSpecialPageResult.BLOCKED and ready()
+        if phase != CartridgeSpecialPageResult.BLOCKED and ready():
+            return landing
+        return None
 
     def _exit_direct_scene(self, frame):
         view = read_screen(self, frame)

@@ -856,24 +856,44 @@ class PVPTaskTest(unittest.TestCase):
         restarted._ensure_pvp_hub.assert_not_called()
 
     def test_precheck_skips_empty_stock_and_direct_route_falls_back_to_cartridge(self):
-        for balance, direct_ready, recovered, expected in (
-            (0, False, True, True), (40, True, False, True),
-            (40, False, True, True), (40, False, False, False),
+        for balance, landing, recovered, expected in (
+            (0, None, True, True), (40, "formation", False, True),
+            (40, "hub", False, True), (40, None, True, True), (40, None, False, False),
         ):
             task = pvp_task(**{"PVP 入口": "挑战玩法直达"})
             row = ChallengeRow(balance, 40, (.89, .14))
             task.operate_click = Mock()
-            task._wait_direct_formation = Mock(return_value=direct_ready)
+            task._wait_direct_landing = Mock(return_value=landing)
             task._ensure_pvp_hub = Mock(return_value=True)
             task._start_auto_battle = Mock(return_value=("started", 1))
             task._wait_result_and_leave = Mock(return_value=True)
             with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
-                 patch("src.tasks.PVPTask.return_from_challenge", return_value=recovered):
+                 patch("src.tasks.PVPTask.return_from_challenge", return_value=recovered) as leave:
                 self.assertIs(task.run(), expected)
             self.assertEqual(not balance, bool(task.info.get("PVP 鸡尾酒耗尽")))
             self.assertEqual(bool(balance), task.operate_click.called)
-            fallback = bool(balance and recovered and not direct_ready)
-            self.assertEqual(fallback, task._ensure_pvp_hub.called)
+            self.assertEqual(landing is None, leave.called)
+            self.assertEqual(landing == "formation", task._direct_formation)
+            self.assertEqual(bool(balance and expected and landing != "formation"),
+                             task._ensure_pvp_hub.called)
+            self.assertEqual(int(bool(balance and expected)), task._start_auto_battle.call_count)
+
+    def test_direct_landing_requires_consecutive_hub_frames_and_overlay_clearance(self):
+        task = pvp_task()
+        task.capture_frame = Mock(side_effect=["hub", None, "hub", "hub", "hub"])
+        task._match = lambda frame, spec: frame
+        task._passes = lambda frame, spec: frame == "hub" and spec == PVP_MEDALS_TEMPLATE
+
+        def overlays(*, entry_ready, **_):
+            self.assertEqual([False, False, False, True], [entry_ready() for _ in range(4)])
+            return CartridgeSpecialPageResult.HANDLED
+
+        task._handle_recent_cartridge_special_pages = overlays
+        self.assertEqual("hub", task._wait_direct_landing())
+        task._handle_recent_cartridge_special_pages = Mock(
+            return_value=CartridgeSpecialPageResult.BLOCKED
+        )
+        self.assertIsNone(task._wait_direct_landing())
 
     def test_standalone_wait_timeout_and_completion_resume_the_same_record(self):
         task = auto_battle_harness(**{"PVP 后台模式": True})
