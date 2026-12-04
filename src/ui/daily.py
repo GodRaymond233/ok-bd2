@@ -73,6 +73,15 @@ SKIP_REASONS = {
     "not_due": "失败后等待重试",
 }
 COMPLETION = {"week": "本周已完成", "quota": "今日额度已用完"}
+# Keys overridden by DailyBatchTask or standalone-only when a task runs as a daily follow-up.
+FOLLOW_UP_HIDDEN_KEYS = {
+    "PVPTask": frozenset({
+        "PVP 入口",
+        "允许使用非免费鸡尾酒",
+        "等待后台完成再结束",
+        "挑战玩法余量预检",
+    }),
+}
 
 
 def _scroll_area():
@@ -480,6 +489,8 @@ class DailyTab(CustomTab):
         self.selected = None
         self.rows = {}
         self.form = None
+        self.follow_up_form = None
+        self.follow_up_section = None
         self.form_key = None
         self.vBoxLayout.setContentsMargins(20, 18, 20, 0)
         self.vBoxLayout.setSpacing(8)
@@ -554,6 +565,7 @@ class DailyTab(CustomTab):
         self.task_page = QWidget()
         self.task_layout = QVBoxLayout(self.task_page)
         self.task_layout.setContentsMargins(0, 0, 0, 0)
+        self.task_layout.setSpacing(14)
         self.pages.addWidget(self.routine_page)
         self.pages.addWidget(self.task_page)
         body_layout.addWidget(self.pages)
@@ -656,6 +668,8 @@ class DailyTab(CustomTab):
         if self.form is not None and hasattr(self.form, "update_config"):
             # Settings may have changed on the Tasks page while this page was hidden.
             self.form.update_config()
+        if self.follow_up_form is not None and hasattr(self.follow_up_form, "update_config"):
+            self.follow_up_form.update_config()
         self.schedule_refresh()
 
     def starting(self):
@@ -704,24 +718,56 @@ class DailyTab(CustomTab):
         self.selected = selected
         self.refresh()
 
-    def child_task(self, key):
+    def child_entry(self, key):
         batch = find_batch(self.executor)
-        child = next((c for c in getattr(batch, "child_tasks", ()) if c.config_key == key), None)
+        return next((c for c in getattr(batch, "child_tasks", ()) if c.config_key == key), None)
+
+    def child_task(self, key):
+        child = self.child_entry(key)
         return self.executor.get_task_by_class(child.task_class) if child else None
+
+    def follow_up_task(self, key):
+        child = self.child_entry(key)
+        follow_up = getattr(child, "follow_up", None)
+        if follow_up is None:
+            return None, None
+        return follow_up, self.executor.get_task_by_class(follow_up.task_class)
 
     def drop_form(self):
         if self.form is not None:
             self.task_layout.removeWidget(self.form)
             self.form.hide()
             self.form.deleteLater()
+        if self.follow_up_section is not None:
+            self.task_layout.removeWidget(self.follow_up_section)
+            self.follow_up_section.hide()
+            self.follow_up_section.deleteLater()
         self.form = None
+        self.follow_up_form = None
+        self.follow_up_section = None
         self.form_key = None
 
     def show_form(self, key, busy):
         task = self.child_task(key)
         config = getattr(task, "config", None)
         editable = not busy and hasattr(config, "has_user_config")
-        form_key = (key, id(task), id(config) if editable else None, editable)
+        follow_up_entry, follow_up = self.follow_up_task(key)
+        follow_up_config = getattr(follow_up, "config", None)
+        follow_up_editable = (
+            follow_up is not None
+            and not busy
+            and hasattr(follow_up_config, "has_user_config")
+            and hasattr(follow_up, "default_config")
+        )
+        form_key = (
+            key,
+            id(task),
+            id(config) if editable else None,
+            editable,
+            id(follow_up),
+            id(follow_up_config) if follow_up_editable else None,
+            follow_up_editable,
+        )
         if self.form_key == form_key:
             return
         self.drop_form()
@@ -745,6 +791,41 @@ class DailyTab(CustomTab):
                     changed.connect(self.schedule_refresh)
         self.task_layout.addWidget(form)
         self.form = form
+        if editable and follow_up_editable:
+            hidden_keys = FOLLOW_UP_HIDDEN_KEYS.get(follow_up_entry.task_class.__name__, ())
+            follow_up_types = {
+                **(getattr(follow_up, "config_type", None) or {}),
+                "启用": {"hidden": True},
+                **{hidden_key: {"hidden": True} for hidden_key in hidden_keys},
+            }
+            follow_up_form = ConfigForm(
+                follow_up,
+                follow_up_config,
+                follow_up.default_config,
+                getattr(follow_up, "config_description", None) or {},
+                follow_up_types,
+            )
+            if not follow_up_form.is_empty:
+                for editor in follow_up_form.config_widgets:
+                    changed = getattr(editor, "value_changed", None)
+                    if changed is not None:
+                        changed.connect(self.schedule_refresh)
+                section = QWidget(self.task_page)
+                section_layout = QVBoxLayout(section)
+                section_layout.setContentsMargins(0, 0, 0, 0)
+                section_layout.setSpacing(8)
+                heading = Label(
+                    tr(str(getattr(follow_up, "name", follow_up_entry.config_key))),
+                    "section",
+                    section,
+                )
+                section_layout.addWidget(heading)
+                section_layout.addWidget(follow_up_form)
+                self.task_layout.addWidget(section)
+                self.follow_up_section = section
+                self.follow_up_form = follow_up_form
+            else:
+                follow_up_form.deleteLater()
         self.form_key = form_key
 
     def add_row(self, item, task_class):

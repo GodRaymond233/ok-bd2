@@ -205,6 +205,7 @@ class PVPTask(BaseBD2Task):
                 "后台 PVP 最长等待分钟": 30,
             }
         )
+        self.config_type["竞技场战斗倍数"] = {"min": 1, "max": 40, "step": 1}
         self.config_type["PVP 入口"] = {
             "type": "drop_down", "options": [QUICK_ROUTE, CHALLENGE_ROUTE],
         }

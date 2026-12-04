@@ -339,6 +339,92 @@ class NativeWidgetsTest(unittest.TestCase):
             retry_buttons[0].click()
             controller.start.assert_called_once_with(pvp)
 
+    def test_daily_settlement_panel_exposes_follow_up_pvp_multiplier_and_persists(self):
+        from ok.ui.qt.tasks.config_form import ConfigForm
+
+        from src.tasks.DailyBatchTask import DailyBatchChild
+        from src.tasks.DailySettlementTask import DailySettlementTask
+        from src.tasks.PVPTask import PVPTask
+        from src.tasks.run_history import RunHistoryStore
+        from src.tasks.today import today_summary
+        from src.ui.daily import DailyTab
+        from tests.test_today import _child
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        now = time.time()
+        store = RunHistoryStore(f"{folder}/history.json")
+        settle = _child("每日结算")
+        settle.enabled = False
+        settle_cfg = Config(
+            "settle",
+            {"启用": True, "每日结算米饭策略": "双倍图优先"},
+            folder=folder,
+        )
+        settle.config = settle_cfg
+        settle.default_config = settle_cfg.default
+        settle.config_type = {}
+        settle.config_description = {}
+
+        pvp = _child("镜中之战")
+        pvp.enabled = False
+        pvp_defaults = {
+            "启用": True,
+            "竞技场战斗倍数": 40,
+            "PVP 后台模式": False,
+            "PVP 入口": "快速切换卡带",
+            "允许使用非免费鸡尾酒": False,
+            "等待后台完成再结束": True,
+            "挑战玩法余量预检": True,
+        }
+        pvp_cfg = Config("pvp", pvp_defaults, folder=folder)
+        pvp.config = pvp_cfg
+        pvp.default_config = pvp_cfg.default
+        pvp.config_type = {"竞技场战斗倍数": {"min": 1, "max": 40, "step": 1}}
+        pvp.config_description = {"竞技场战斗倍数": "目标鸡尾酒消耗倍率"}
+
+        batch = SimpleNamespace(
+            name="一键完成日常",
+            enabled=False,
+            config=Config("batch", {"启用": True, "每日结算": True}, folder=folder),
+            child_tasks=(
+                DailyBatchChild(
+                    "每日结算",
+                    DailySettlementTask,
+                    follow_up=DailyBatchChild("镜中之战", PVPTask),
+                ),
+            ),
+            skip_reasons=lambda: {},
+        )
+        mapping = {DailySettlementTask: settle, PVPTask: pvp}
+        executor = SimpleNamespace(
+            onetime_tasks=[batch, settle, pvp],
+            current_task=None,
+            get_task_by_class=mapping.get,
+        )
+        summary = today_summary(executor, store, now)
+        with (
+            patch("src.ui.daily.og", SimpleNamespace(executor=executor)),
+            patch("src.ui.daily.today_summary", return_value=summary),
+            patch("src.ui.daily.install_task_actions"),
+        ):
+            tab = DailyTab()
+            self.addCleanup(tab.deleteLater)
+            tab.executor = executor
+            tab.refresh()
+            tab.rows["每日结算"].click()
+            self.assertIsInstance(tab.form, ConfigForm)
+            self.assertIsInstance(tab.follow_up_form, ConfigForm)
+            self.assertEqual(["竞技场战斗倍数", "PVP 后台模式"], tab.follow_up_form.config_keys)
+            editor = tab.follow_up_form.config_widget_by_key["竞技场战斗倍数"]
+            self.assertEqual(1, editor.spin_box.spin_box.minimum())
+            self.assertEqual(40, editor.spin_box.spin_box.maximum())
+            editor.update_config(10)
+            saved = json.loads(Path(pvp_cfg.config_file).read_text("utf-8"))
+            self.assertEqual(10, saved["竞技场战斗倍数"])
+            tab.routine_row.click()
+            self.assertIsNone(tab.follow_up_form)
+            self.assertIsNone(tab.follow_up_section)
+
     def test_failure_ledger_and_badges_follow_each_run(self):
         from src.ui.daily import DailyTab
         from src.ui.failure_alert import FailureBanner, FailureState
