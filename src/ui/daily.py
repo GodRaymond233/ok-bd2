@@ -1178,6 +1178,8 @@ class DailyTab(CustomTab):
             self.run_task_button.setEnabled(not busy)
 
             substeps = list(item.get("substeps") or ())
+            if label == "执行中" and len(substeps) == 1:
+                substeps = [{**substeps[0], "state": "running"}]
             self.substeps.set_substeps(
                 substeps, enabled=item["enabled"], busy=busy, active_name=active_name,
             )

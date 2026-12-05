@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from src.tasks.DailyBatchTask import (
     DailyBatchChild,
@@ -64,6 +65,25 @@ def _batch_executor(config=None):
 
 
 class TodaySummaryTest(unittest.TestCase):
+    def test_running_daily_task_takes_precedence_over_previous_failure(self):
+        from src.ui.segment_bar import daily_states
+
+        current = _child("每日活动")
+        item = dict(key="每日活动", name="每日活动", enabled=True, done=False,
+                    last=dict(finished=NOW, ok=False, status="上次读取失败"))
+        summary = dict(items=[item], skipped={})
+        batch = SimpleNamespace(start_time=0, info={"当前子任务": "每日活动"})
+        with patch("src.ui.segment_bar.task_day_start_ts", return_value=NOW-60):
+            self.assertEqual(("执行中", "accent", ""),
+                             daily_states(summary, current, batch)["每日活动"])
+            self.assertEqual(("执行中", "accent", ""),
+                             daily_states(summary, batch, batch)["每日活动"])
+            self.assertEqual(("失败", "danger", "上次读取失败"),
+                             daily_states(summary, None, batch)["每日活动"])
+        with patch("src.ui.segment_bar.task_day_start_ts", return_value=NOW+60):
+            self.assertEqual(("待执行", "neutral", ""),
+                             daily_states(summary, None, batch)["每日活动"])
+
     def test_activity_completion_and_legacy_evidence_use_the_eight_am_cycle(self):
         task = _child("每日活动")
         before = datetime(2026, 12, 6, 7, 59, tzinfo=BEIJING_TZ).timestamp()

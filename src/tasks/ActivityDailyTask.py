@@ -691,10 +691,28 @@ class ActivityDailyTask(BaseBD2Task):
                 return self._stop("自动战斗资源提示，扣款仍待核对")
             if view.find(r"战败|战斗失败|未能通关", (.15, .10, .85, .90))[1]:
                 return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
-            progress, _ = view.find(r".*第(\d+)次[/／]共(\d+)次.*", (0, .68, .52, .99))
-            running = progress or any("停止自动战斗" in text for text, _ in view.labels)
+            progress = view.advance_progress
+            running = view.advancing
             if progress:
-                self.info_set("活动推关进度", f"{progress[1]} / {progress[2]}")
+                self.info_set("活动推关进度", f"{progress[0]} / {progress[1]}")
+            result = view.advance_result
+            if result:
+                first, last = evidence["stage"], evidence["stage"] + amount - 1
+                if not first <= result[0] <= last:
+                    return self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
+
+                def result_return(candidate):
+                    result = candidate.advance_result
+                    return result[1] if result and first <= result[0] <= last else None
+
+                view = self._navigate_activity(
+                    view, lambda v: bool(v.stage_page and v.stage_page[0] == "普通战斗"),
+                    result_return, "返回活动普通战斗列表",
+                )
+                if view is None:
+                    return self._stop("活动胜利后未确认返回列表，扣款仍待核对")
+                running = False
+                unknown_since = None
             ap = None
             if (not running and view.stage_page and view.stage_page[0] == "普通战斗"
                     and (view.advance_entry or view.quick_button() is not None)):

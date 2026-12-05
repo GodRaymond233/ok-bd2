@@ -5,16 +5,18 @@ from PySide6.QtWidgets import QHBoxLayout, QWidget
 
 from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.DailyBatchTask import DAILY_BATCH_CHILDREN
-from src.tasks.run_history import day_start_ts
+from src.tasks.run_history import task_day_start_ts
 
 
 def daily_states(summary, current, batch):
     active = task_info_snapshot(current).get("当前子任务") if current else None
-    anchor = day_start_ts()
+    if current is not None and current is not batch and not active:
+        active = getattr(current, "name", None)
     batch_started = getattr(batch, "start_time", 0) or 0
     states = {}
     for item in summary["items"]:
         key = item["key"]
+        anchor = task_day_start_ts(item["name"])
         last = item["last"] or {}
         today = last.get("finished", 0) >= anchor
         substep_names = {

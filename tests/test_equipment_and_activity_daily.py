@@ -1042,7 +1042,8 @@ class ActivityFlowTest(unittest.TestCase):
         tick = [0.0]
         task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
         screen = SimpleNamespace(stage_page=(NORMAL, 2), find=lambda *_: (None, None),
-                                 labels=[], advance_entry=(.9, .9), loading=False)
+                                 labels=[], advance_entry=(.9, .9), loading=False,
+                                 advance_progress=None, advancing=False, advance_result=None)
         task._read_activity = Mock(return_value=screen)
         task._ap = Mock(return_value=(4, 5))
         evidence = dict(mode=NORMAL, stage=1, before=5, capacity=5, amount=5, advance=True)
@@ -1058,6 +1059,45 @@ class ActivityFlowTest(unittest.TestCase):
         self.assertFalse(task._run_activity())
         task._read_activity.assert_not_called()
         task.operate_click.assert_not_called()
+
+    def test_auto_advance_returns_from_victory_and_verifies_list_without_new_battle(self):
+        labels = (("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
+                  ("普通战斗10", .81, .18), ("0/5", .92, .055),
+                  ("返回", .76, .935), ("前往下一个战斗", .85, .935))
+        for scenario in ("complete", "partial", "wrong_stage", "running"):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                tick, clicked = [0.0], []
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                victory = activity_screen(labels, fill=180)
+                if scenario == "wrong_stage":
+                    victory = activity_screen([*labels[:2], ("普通战斗11", .81, .18), *labels[3:]])
+                running = activity_screen((
+                    ("自动战斗进行中：第5次", .14, .88), ("结束自动战斗", .44, .90),
+                ), fill=180)
+                self.assertTrue(running.advancing)
+                self.assertIsNone(running.advance_progress)
+                self.assertIsNone(running.advance_result)
+                if scenario != "wrong_stage":
+                    self.assertEqual((10, (.76, .935)), victory.advance_result)
+                spent = activity_battle(NORMAL, 10, 0)
+                spent.quick_button = lambda: (True, (.58, .92))
+                task._ap = Mock(return_value=(1 if scenario == "partial" else 0, 5))
+                task.operate_click.side_effect = lambda *point, **_: clicked.append(point)
+                task._read_activity = lambda: (spent if clicked else
+                                              running if scenario == "running" and tick[0] < 12
+                                              else victory)
+                evidence = dict(mode=NORMAL, stage=6, before=5, capacity=5, amount=5,
+                                advance=True)
+                run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
+                                       evidence=evidence)
+                with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                    self.assertEqual(scenario in ("complete", "running"),
+                                     task._run_activity())
+                record = run_history.read_stage(task, ADVANCE_STEP)
+                self.assertEqual({"complete": "done", "running": "done", "partial": "deferred",
+                                  "wrong_stage": "pending"}[scenario], record["state"])
+                self.assertEqual([] if scenario == "wrong_stage" else [(.76, .935)], clicked)
 
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

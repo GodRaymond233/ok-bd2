@@ -264,6 +264,32 @@ class ActivityScreen:
         return None
 
     @cached_property
+    def advance_progress(self):
+        labels = [text for text, (x, y) in self.labels if 0 < x < .52 and .68 < y < .99]
+        match = re.search(r"第(\d+)次[/／]共(\d+)次", "".join(labels))
+        return tuple(map(int, match.groups())) if match else None
+
+    @cached_property
+    def advancing(self):
+        return bool(self.advance_progress or any(
+            "自动战斗进行中" in text or "结束自动战斗" in text or "停止自动战斗" in text
+            for text, (x, y) in self.labels if 0 < x < .52 and .68 < y < .99
+        ))
+
+    @cached_property
+    def advance_result(self):
+        if self.advancing:
+            return None
+        _, victory = self.find("victory", (.68, .02, .86, .12))
+        stage, _ = self.find(r"普通战斗([1-9]|1[0-5])", (.70, .14, .89, .23))
+        _, mission = self.find("missioncompleted", (.68, .10, .85, .16))
+        _, back = self.find("返回", (.72, .89, .80, .98))
+        _, next_stage = self.find("前往下一个战斗", (.81, .89, .89, .98))
+        if victory and stage and mission and back and next_stage:
+            return int(stage[1]), back
+        return None
+
+    @cached_property
     def ap(self):
         # The adjacent +N may appear in the same OCR box as the free-AP counter.
         number, _ = self.find(r"(\d{1,3})/(\d{1,3})(?:\+\d{1,3})?", AP_COUNTER)
