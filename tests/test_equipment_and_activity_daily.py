@@ -1064,7 +1064,7 @@ class ActivityFlowTest(unittest.TestCase):
         labels = (("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
                   ("普通战斗10", .81, .18), ("0/5", .92, .055),
                   ("返回", .76, .935), ("前往下一个战斗", .85, .935))
-        for scenario in ("complete", "partial", "wrong_stage", "running"):
+        for scenario in ("complete", "partial", "wrong_stage", "running", "unreadable_ap"):
             with self.subTest(scenario=scenario):
                 task = self.task()
                 tick, clicked = [0.0], []
@@ -1081,14 +1081,22 @@ class ActivityFlowTest(unittest.TestCase):
                 if scenario != "wrong_stage":
                     self.assertEqual((10, (.76, .935)), victory.advance_result)
                 spent = activity_battle(NORMAL, 10, 0)
-                spent.quick_button = lambda: (True, (.58, .92))
-                task._ap = Mock(return_value=(1 if scenario == "partial" else 0, 5))
-                task.operate_click.side_effect = lambda *point, **_: clicked.append(point)
+                spent.quick_button = lambda: None if scenario == "complete" else (True, (.58, .92))
+                task._ap = Mock(return_value=(None if scenario == "unreadable_ap" else
+                                             (1 if scenario == "partial" else 0, 5)))
+
+                def click(*point, **_):
+                    self.assertGreaterEqual(tick[0], 3)
+                    clicked.append(point)
+
+                task.operate_click.side_effect = click
                 task._read_activity = lambda: (spent if clicked else
                                               running if scenario == "running" and tick[0] < 12
                                               else victory)
                 evidence = dict(mode=NORMAL, stage=6, before=5, capacity=5, amount=5,
                                 advance=True)
+                if scenario == "complete":
+                    evidence["submitted_at"] = 1
                 run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
                                        evidence=evidence)
                 with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
@@ -1096,8 +1104,10 @@ class ActivityFlowTest(unittest.TestCase):
                                      task._run_activity())
                 record = run_history.read_stage(task, ADVANCE_STEP)
                 self.assertEqual({"complete": "done", "running": "done", "partial": "deferred",
-                                  "wrong_stage": "pending"}[scenario], record["state"])
-                self.assertEqual([] if scenario == "wrong_stage" else [(.76, .935)], clicked)
+                                  "wrong_stage": "pending", "unreadable_ap": "pending"}[scenario],
+                                 record["state"])
+                self.assertEqual([] if scenario in ("wrong_stage", "unreadable_ap")
+                                 else [(.76, .935)], clicked)
 
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

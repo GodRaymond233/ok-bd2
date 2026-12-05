@@ -678,7 +678,8 @@ class ActivityDailyTask(BaseBD2Task):
     def _wait_advance(self, evidence, cycle, *, step=QUICK_BATTLE_STEP):
         before, capacity, amount = (evidence[key] for key in ("before", "capacity", "amount"))
         elapsed = max(0, time() - evidence.get("submitted_at", time()))
-        deadline = monotonic() + max(0, 240 * amount + 60 - elapsed)
+        # Inspect a recovered result for one navigation budget, not a fresh battle chain.
+        deadline = monotonic() + max(60, 240 * amount + 60 - elapsed)
         previous = stable_since = unknown_since = None
         while monotonic() < deadline and str(_activity_cycle()) == cycle:
             view = self._read_activity()
@@ -700,23 +701,38 @@ class ActivityDailyTask(BaseBD2Task):
                 first, last = evidence["stage"], evidence["stage"] + amount - 1
                 if not first <= result[0] <= last:
                     return self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
+                result_ap = result_ap_since = None
 
                 def result_return(candidate):
+                    nonlocal result_ap, result_ap_since
                     result = candidate.advance_result
-                    return result[1] if result and first <= result[0] <= last else None
+                    balance = self._ap(candidate) if result else None
+                    if (not result or not first <= result[0] <= last or not balance
+                            or balance[1] != capacity
+                            or not before - amount <= balance[0] <= before):
+                        result_ap = result_ap_since = None
+                        return None
+                    now = monotonic()
+                    result_ap_since = result_ap_since if balance == result_ap else now
+                    result_ap = balance
+                    if now - result_ap_since >= 1.5:
+                        return result[1]
+                    return None
 
                 view = self._navigate_activity(
                     view, lambda v: bool(v.stage_page and v.stage_page[0] == "普通战斗"),
                     result_return, "返回活动普通战斗列表",
                 )
                 if view is None:
-                    return self._stop("活动胜利后未确认返回列表，扣款仍待核对")
+                    return self._stop("活动胜利页免费AP或返回列表未确认，扣款仍待核对")
                 running = False
                 unknown_since = None
             ap = None
-            if (not running and view.stage_page and view.stage_page[0] == "普通战斗"
-                    and (view.advance_entry or view.quick_button() is not None)):
+            if not running and view.stage_page and view.stage_page[0] == "普通战斗":
                 ap = self._ap(view)
+                if ap != (0, capacity) and not (
+                        view.advance_entry or view.quick_button() is not None):
+                    ap = None
             now = monotonic()
             if ap and ap[1] == capacity and before - amount <= ap[0] <= before:
                 stable_since = stable_since if ap == previous else now
