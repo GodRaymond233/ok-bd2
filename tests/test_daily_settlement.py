@@ -313,6 +313,68 @@ class SettlementFlowTest(unittest.TestCase):
         self.assertFalse(self.task._reconcile_settlement({"scope": "1", "evidence": data}, view))
         self.assertEqual(self.record["evidence"]["phase"], "over_consumed")
 
+    def test_reentry_retries_zeroed_active_rows_only_with_unchanged_resource_evidence(self):
+        for changes, expected in (
+            ({"phase": "armed"}, "retry"),
+            ({}, "retry"),
+            ({"recovering": False}, False),
+            ({"phase": "rewarded"}, False),
+            ({"row_state": "done"}, False),
+            ({"row_state": "locked"}, False),
+            ({"row_state": "missing"}, False),
+            ({"count": 1}, False),
+            ({"balances": (59, 60)}, False),
+            ({"balances": None}, False),
+            ({"reserves": {}}, False),
+            ({"observed": {"rice": 100}}, False),
+            ({"observed": {"rice": 100, "torch": 201}}, False),
+            ({"observed": {"rice": 100, "torch": 199}}, False),
+            ({"rows": {}}, False),
+            ({"costs": [6, None]}, False),
+        ):
+            with self.subTest(changes=changes):
+                case = dict(
+                    phase="submitted", recovering=True, balances=(60, 60),
+                    row_state="active", count=0, reserves={"rice": 100, "torch": 200},
+                    observed={"rice": 100, "torch": 200}, rows={ROW_HUNT: 1, ROW_STONE: 10},
+                    costs=[6, 60],
+                ) | changes
+                self.record.clear()
+                view = Mock(settlement_page=True, paid=False, button_enabled=False)
+                view.row_state.side_effect = lambda row: (
+                    case["row_state"] if row == ROW_STONE else "active"
+                )
+                view.row_count.side_effect = lambda row: case["count"] if row == ROW_STONE else 0
+                view.torch_balance.return_value = 60
+                self.task._read.return_value = view
+                self.task._stable_balances = lambda _: (
+                    (view, case["balances"]) if case["balances"] else None
+                )
+                self.task._finished = Mock(return_value=False)
+
+                def probe(_, rows):
+                    key = "torch" if ROW_STONE in rows else "rice"
+                    value = case["observed"].get(key)
+                    return view, (60, value) if value is not None else None
+
+                self.task._probe_resource = probe
+                data = {
+                    "phase": case["phase"], "before": [60, 60], "costs": case["costs"],
+                    "rows": case["rows"], "reserves": case["reserves"],
+                    "footer": {"rice": 6, "torch": 60},
+                }
+                record = {"time": 4, "state": "pending", "scope": "1", "evidence": data}
+                self.assertEqual(expected, self.task._reconcile_settlement(
+                    record, view, case["recovering"],
+                ))
+                if expected == "retry":
+                    self.assertEqual("not_executed", self.record["evidence"]["phase"])
+                elif case["observed"].get("torch", 200) < 200:
+                    self.assertEqual("over_consumed", self.record["evidence"]["phase"])
+                else:
+                    self.assertEqual({}, self.record)
+                self.task.operate_click.assert_not_called()
+
     def test_return_home_requires_current_page_and_recorded_arrow(self):
         self.task.prepare_home = Mock(return_value=True)
         self.task._read.return_value = screen(box("每日结算", 0.18, 0.04))

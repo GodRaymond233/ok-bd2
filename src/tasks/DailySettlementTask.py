@@ -889,12 +889,28 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             and phase in ("armed", "submitted")
             and after == tuple(before)
             and any(costs)
-            and view.button_enabled is True
-            and self._counts(view) == data.get("rows")
-            and self._costs(view) == data.get("footer")
         ):
-            self._record("not_executed", data)
-            return "retry"
+            unchanged = (
+                view.button_enabled is True
+                and self._counts(view) == data.get("rows")
+                and self._costs(view) == data.get("footer")
+            )
+            targets = [row for row, count in data.get("rows", {}).items() if count]
+            # Re-entering the game clears row counts. Free balances alone cannot
+            # exclude a submission paid from reserves, so require both inventories.
+            reset = (
+                ready is not None
+                and not view.paid
+                and bool(targets)
+                and all(isinstance(cost, int) for cost in costs)
+                and all(view.row_state(row) == "active" and view.row_count(row) == 0
+                        for row in targets)
+                and all(key in reserves for key, cost in zip(("rice", "torch"), costs) if cost)
+                and all(observed.get(key) == value for key, value in reserves.items())
+            )
+            if unchanged or reset:
+                self._record("not_executed", data)
+                return "retry"
         if after and all(e is not None and e <= a <= e + 1 for a, e in zip(after, expected)):
             if (
                 any(costs)
