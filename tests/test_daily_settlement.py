@@ -28,7 +28,7 @@ from src.tasks.daily_settlement_vision import (
     row_name_matches,
     stone_target,
 )
-from src.tasks.DailySettlementTask import DailySettlementTask
+from src.tasks.DailySettlementTask import DailySettlementTask, cave_identity
 from src.tasks.settlement_costs import footer_costs
 from src.tasks.settlement_rewards import capture_reward_pages
 from src.tasks.task_vision_mixin import TaskVisionMixin
@@ -363,6 +363,12 @@ class SettlementFlowTest(unittest.TestCase):
 
 
 class SettlementScreenTest(unittest.TestCase):
+    def test_cave_identity_requires_one_complete_cave_name_and_one_difficulty(self):
+        self.assertEqual(("风之洞穴", "极难"), cave_identity("风之洞穴·极难"))
+        for label in ("火风 极难", "风 极难", "风之洞穴 极难困难", "风之洞穴", None):
+            with self.subTest(label=label):
+                self.assertIsNone(cave_identity(label))
+
     def test_balances_pick_rice_and_torch_by_their_caps(self):
         view = screen(
             box("64,926", 0.682, 0.028),
@@ -441,6 +447,13 @@ class BannerTest(unittest.TestCase):
         self.assertTrue(top_banner_present(view.frame))
         self.assertIsNone(view.balances())
         self.assertEqual(view.torch_balance(), 60)
+        view = SettlementScreen(view.frame, [*view.boxes,
+            box("使用火把60／60完成！", 0.5, 0.045),
+            box("圣石洞穴", 0.15, 0.7),
+            box("完成", 0.92, 0.7),
+        ])
+        self.assertIsNone(view.balances())
+        self.assertEqual("done", view.row_state(ROW_STONE))
         self.assertIsNone(screen(box("180/180", 0.75, 0.045), box("20/50", 0.83, 0.045)).balances())
         for label, value in (("10회", 10), ("O회", 0), ("9回", 9)):
             self.assertEqual(parse_count(label), value)
