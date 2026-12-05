@@ -19,7 +19,13 @@ from ok import Logger
 from ok.util.file import get_relative_path, read_json_file, write_json_file
 
 from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
-from src.tasks.run_history import BEIJING_TZ, DAILY_REFRESH_HOUR, pvp_settlement_end_ts
+from src.tasks.run_history import (
+    BEIJING_TZ,
+    DAILY_REFRESH_HOUR,
+    activity_record_cycle,
+    pvp_settlement_end_ts,
+    task_day_start_ts,
+)
 
 logger = Logger.get_logger(__name__)
 
@@ -89,7 +95,7 @@ TASK_POLICIES: dict[str, SchedulePolicy] = {
     "镜中之战": SchedulePolicy("daily"),
     "每日跑商": SchedulePolicy("daily"),
     "装备分解与精炼": SchedulePolicy("daily"),
-    "每日活动": SchedulePolicy("daily"),
+    "每日活动": SchedulePolicy("daily", refresh_hour=8),
     "每日及每周奖励": SchedulePolicy("daily"),
     "每周跑图": SchedulePolicy("weekly", refresh_hour=COLLECTION_REFRESH_HOUR),
 }
@@ -174,6 +180,24 @@ class TaskScheduleStore:
         """Schedule standalone and batch runs from the same completion evidence."""
         policy = None
         record = history.last_run(task_name) or {}
+        if task_name == "每日活动" and not ok:
+            moment = time.time() if now is None else now
+            stages = [history.stage("ActivityDailyTask", key)
+                      for key in ("活动快速战斗", "活动普通推关")]
+            deferred = [s for s in stages if s.get("state") == "deferred"
+                        and activity_record_cycle(s) == task_day_start_ts(task_name, moment)]
+            if history.pending_stages("ActivityDailyTask", ""):
+                deferred = []
+            if deferred:
+                last = max(deferred, key=lambda s: s.get("time", 0))
+                retry_at = last.get("evidence", {}).get("retry_at")
+                if retry_at is None:
+                    retry_at = next_daily_anchor_ts(moment, refresh_hour=8)
+                return self.delay_after_run(
+                    task_name, ok=False, now=moment,
+                    policy=SchedulePolicy(
+                        None, failure_interval_minutes=max(1, (retry_at - moment) / 60)),
+                )
         if task_name == "每周跑图":
             weekly_complete = history.is_completed_this_week(task_name, now=now)
             if ok and record.get("collection_period") and not (

@@ -359,12 +359,14 @@ class DailyBatchTask(BaseTask):
                     child_finished = time.time()
                     info = task_info_snapshot(task)
                     cocktail_skip = info.get("PVP 跳过原因")
-                    if info.get("PVP 结算休战") or cocktail_skip:
+                    activity_skip = info.get("活动跳过原因")
+                    if info.get("PVP 结算休战") or cocktail_skip or activity_skip:
                         child_result = None
-                        skip_reason = cocktail_skip or "赛季结算"
+                        skip_reason = activity_skip or cocktail_skip or "赛季结算"
                         skipped.append(child.config_key)
                         self._skip_reasons[group.config_key] = {
-                            "reason": "cocktail" if cocktail_skip else "settlement",
+                            "reason": ("activity" if activity_skip else
+                                       "cocktail" if cocktail_skip else "settlement"),
                             "minutes": None,
                         }
                         publish_outcome()
@@ -417,8 +419,9 @@ class DailyBatchTask(BaseTask):
                         self.log_error(
                             f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
                         )
-                    if child_result is not None:
-                        self._delay_child_schedule(schedule_store, str(task.name), child_result)
+                    if child_result is not None or skip_reason and info.get("活动跳过原因"):
+                        self._delay_child_schedule(
+                            schedule_store, str(task.name), bool(child_result))
                 self.executor.reset_scene(check_enabled=False)
 
         self.info_set("当前子任务", "-")
@@ -438,12 +441,12 @@ class DailyBatchTask(BaseTask):
 
         if pvp is not None and pvp.background_pvp_pending():
             self.info_set("状态", "其他日常已完成，后台 PVP 仍待核验。")
+        elif any(s.get("reason") == "activity" for s in self._skip_reasons.values()):
+            self.info_set("状态", "其他日常已完成，每日活动未完成，等待复查。")
         else:
             self.info_set("状态", "一键完成日常完成。")
-        log_task_completion(
-            self,
-            f"一键完成日常完成：已执行 {len(completed)} 项，跳过 {len(skipped)} 项。",
-        )
+        log_task_completion(self, f"{self.info['状态']} 已执行 {len(completed)} 项，"
+                                  f"跳过 {len(skipped)} 项。")
         self._maybe_shutdown_after_daily(completed, settled_for_run)
         self._maybe_close_game_after_daily(completed, settled_for_run)
         return True

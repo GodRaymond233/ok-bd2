@@ -33,6 +33,7 @@ from src.tasks.QuickSuppressionTask import (
 )
 from src.utils.activity_screen import (
     ACTIVITY_DAILY_OWNER,
+    ADVANCE_STEP,
     BATTLE_BACK_POINT,
     MENU_BACK_POINT,
     MODES,
@@ -937,6 +938,61 @@ class EquipmentFlowTest(unittest.TestCase):
 
 
 class ActivityFlowTest(unittest.TestCase):
+    def test_navigation_waits_through_loading_and_limits_only_source_retries(self):
+        menu = event_menu()
+        loading = activity_screen((("Honest", .5, .45), ("Clause", .5, .52)), fill=22)
+        target = challenge_list(1, ((1, .14),))
+        for scenario in ("slow", "dropped", "stuck", "unknown", "timeout", "return"):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                tick = [0.0]
+                sent = []
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                task.operate_click.side_effect = lambda *_, **__: sent.append(tick[0])
+                source, destination = menu, target
+                if scenario == "return":
+                    source, destination = target, menu
+                    source.frame[30:70, 150:180] = 220
+                    source.frame[30:70, 150:170] = 0
+
+                def read():
+                    if not sent or scenario == "stuck":
+                        return source
+                    if scenario == "unknown":
+                        return activity_screen((), fill=150)
+                    if scenario == "timeout":
+                        return loading
+                    if scenario == "dropped" and len(sent) < 2:
+                        return source
+                    return loading if tick[0] < sent[-1] + 30 else destination
+
+                task._read_activity = Mock(side_effect=read)
+                with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                    result = (task._back_to_menu(source) if scenario == "return"
+                              else task._open_mode(source, CHALLENGE))
+                self.assertIs(result, None if scenario in ("stuck", "unknown", "timeout")
+                              else destination)
+                self.assertEqual(3 if scenario == "stuck" else 2 if scenario == "dropped" else 1,
+                                 len(sent))
+                self.assertGreaterEqual(sent[0], 1.5)
+                self.assertTrue(all(b-a >= 3 for a, b in zip(sent, sent[1:])))
+                self.assertLessEqual(tick[0], 62)
+        self.assertFalse(menu.loading)
+        self.assertFalse(target.loading)
+        self.assertTrue(loading.loading)
+
+    def test_resource_guard_blocks_all_pending_steps_and_refresh_window(self):
+        task = self.task()
+        run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE, evidence={})
+        self.assertFalse(task._fight(activity_battle(CHALLENGE, 15, 5), (.5, .9), (5, 5), CYCLE))
+        task.operate_click.assert_not_called()
+        for hour, minute, blocked in ((7, 57, False), (7, 58, True), (8, 1, True), (8, 2, False)):
+            stamp = datetime(2026, 12, 6, hour, minute, tzinfo=run_history.BEIJING_TZ).timestamp()
+            with patch("src.tasks.ActivityDailyTask.time", return_value=stamp):
+                self.assertEqual(blocked, ActivityDailyTask._submission_window(task, 0) is not None)
+                if hour == 7 and minute == 57:
+                    self.assertIsNotNone(ActivityDailyTask._submission_window(task, 1260))
+
     def test_pending_reward_relocates_before_dismiss_and_reconciles_without_resubmitting(self):
         evidence = dict(mode=NORMAL, stage=5, before=5, capacity=5, amount=5)
         reward = activity_battle(NORMAL, 5, 0, reward=True)
@@ -983,19 +1039,24 @@ class ActivityFlowTest(unittest.TestCase):
 
     def test_pending_auto_advance_waits_for_stable_list_balance_without_resubmitting(self):
         task = self.task()
-        task.sleep = Mock()
-        screen = SimpleNamespace(stage_page=("普通战斗", 2), find=lambda *_: (None, None),
-                                 labels=[])
-        defeat = activity_screen([("战败", .5, .3)])
-        task._read_activity = Mock(side_effect=[screen, screen, defeat, screen, screen, screen])
-        task._ap = Mock(side_effect=[(4, 5), (5, 5), (4, 5), (4, 5)])
-        evidence = dict(mode="普通战斗", stage=1, before=5, capacity=5, amount=5, advance=True)
-        run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope="1.0", evidence=evidence)
-        self.assertTrue(task._run_activity())
+        tick = [0.0]
+        task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+        screen = SimpleNamespace(stage_page=(NORMAL, 2), find=lambda *_: (None, None),
+                                 labels=[], advance_entry=(.9, .9), loading=False)
+        task._read_activity = Mock(return_value=screen)
+        task._ap = Mock(return_value=(4, 5))
+        evidence = dict(mode=NORMAL, stage=1, before=5, capacity=5, amount=5, advance=True)
+        run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope=CYCLE, evidence=evidence)
+        with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+            self.assertFalse(task._run_activity())
         record = run_history.read_stage(task, QUICK_BATTLE_STEP)
-        self.assertEqual(("done", 4), (record["state"], record["evidence"]["after"]))
+        self.assertEqual(("deferred", 4), (record["state"], record["evidence"]["after"]))
         self.assertTrue(record["evidence"]["partial"])
-        self.assertEqual(4, task._ap.call_count)
+        self.assertGreaterEqual(tick[0], 3)
+        task.config["_仅执行未完成步骤"] = True
+        task._read_activity.reset_mock()
+        self.assertFalse(task._run_activity())
+        task._read_activity.assert_not_called()
         task.operate_click.assert_not_called()
 
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
@@ -1032,6 +1093,7 @@ class ActivityFlowTest(unittest.TestCase):
         task.log_completion = Mock()
         task.operate_click = Mock()
         task.recover_daily_home = Mock(return_value=True)
+        task._submission_window = Mock(return_value=None)
         return task
 
     def home_task(self, views, home=None):
@@ -1135,7 +1197,7 @@ class ActivityFlowTest(unittest.TestCase):
                 task = self.task()
                 task.config["未通关时自动推关"] = advance
                 pages = self.setup_menu(task, eligible=eligible, cleared=cleared)
-                self.assertTrue(task.run())
+                self.assertEqual(action != "skip", task.run())
                 if action == "quick":
                     task._fight.assert_called_once_with(
                         pages[eligible], (0.58, 0.92), (5, 5), CYCLE
@@ -1190,7 +1252,7 @@ class ActivityFlowTest(unittest.TestCase):
                     with self.assertRaises(InputTargetChanged):
                         task._advance(page, (5, 5), CYCLE)
                 self.assertEqual(None if unsent else "pending",
-                                 run_history.read_stage(task, QUICK_BATTLE_STEP).get("state"))
+                                 run_history.read_stage(task, ADVANCE_STEP).get("state"))
 
     def test_shared_home_return_uses_the_dialog_cancel_and_not_the_battle_button(self):
         dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)
@@ -1216,7 +1278,7 @@ class ActivityFlowTest(unittest.TestCase):
     def test_unsent_quick_battle_retires_pending_spend(self):
         with isolated_stage_history():
             task = self.task()
-            dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)
+            dialog = activity_dialog(CHALLENGE, 15, 5, 5, True, 5)
             task._wait_activity = Mock(side_effect=lambda pred: dialog if pred(dialog) else None)
             task._confirm_spend = Mock()
             task.sleep = Mock()
@@ -1226,7 +1288,8 @@ class ActivityFlowTest(unittest.TestCase):
                     raise InputTargetChanged("focus changed")
 
             task.operate_click.side_effect = click
-            self.assertFalse(task._fight(activity_battle(NORMAL, 15, 5), (.58, .92), (5, 5), CYCLE))
+            self.assertFalse(task._fight(
+                activity_battle(CHALLENGE, 15, 5), (.58, .92), (5, 5), CYCLE))
             submits = [item for item in task.operate_click.call_args_list
                        if item.kwargs["name"] == "快速战斗 5 次"]
             self.assertEqual(6, len(submits))
@@ -1235,15 +1298,15 @@ class ActivityFlowTest(unittest.TestCase):
 
     def test_max_and_free_ap_are_verified_before_a_single_submission(self):
         for mode, runs, cost, free, ap, accepted in (
-            (NORMAL, 5, 5, True, 5, True), (CHALLENGE, 5, 5, True, 5, True),
-            (NORMAL, 5, 1, True, 5, False), (NORMAL, 1, 1, True, 5, False),
-            (NORMAL, 5, 5, False, 5, False), (NORMAL, 5, 5, None, 5, False),
-            (NORMAL, 5, 5, True, 4, False),
+            (CHALLENGE, 5, 5, True, 5, True), (CHALLENGE, 5, 5, True, 5, True),
+            (CHALLENGE, 5, 1, True, 5, False), (CHALLENGE, 1, 1, True, 5, False),
+            (CHALLENGE, 5, 5, False, 5, False), (CHALLENGE, 5, 5, None, 5, False),
+            (CHALLENGE, 5, 5, True, 4, False),
         ):
             with self.subTest(mode=mode, runs=runs, cost=cost, free=free, ap=ap):
                 with isolated_stage_history() as store:
                     task = self.task()
-                    stage = 10 if mode == CHALLENGE else 15
+                    stage = 15
                     dialog = activity_dialog(mode, stage, runs, cost, free, ap)
                     self.assertEqual((mode, stage), dialog.dialog)
                     parsed = dialog.submission()
@@ -1260,8 +1323,10 @@ class ActivityFlowTest(unittest.TestCase):
                         if name == submit_name:
                             pending = run_history.RunHistoryStore(store.path).stage(
                                 ACTIVITY_DAILY_OWNER, QUICK_BATTLE_STEP)
-                            actual = pending["state"], pending["scope"], pending["evidence"]
-                            self.assertEqual(("pending", CYCLE, evidence), actual)
+                            self.assertEqual(("pending", CYCLE),
+                                             (pending["state"], pending["scope"]))
+                            for key, value in evidence.items():
+                                self.assertEqual(value, pending["evidence"][key])
                             self.assertTrue(kwargs["require_fresh_target"])
                             np.testing.assert_allclose(point, (.541, .751))
                     task.operate_click.side_effect = click
@@ -1293,7 +1358,8 @@ class ActivityFlowTest(unittest.TestCase):
                     else:
                         task.operate_click.assert_not_called()
                     record = run_history.read_stage(task, QUICK_BATTLE_STEP)
-                    self.assertEqual(("done", evidence), (record["state"], record["evidence"]))
+                    self.assertEqual("done", record["state"])
+                    self.assertEqual(0, record["evidence"]["after"])
 
                     task = self.task()
                     task.recover_daily_home.side_effect = [False, True]
@@ -1313,7 +1379,8 @@ class ActivityFlowTest(unittest.TestCase):
         )
         self.setup_menu(task, eligible=(CHALLENGE, 15))
         with patch.object(
-            run_history, "day_start_ts", side_effect=lambda stamp=None: stamp or today
+            run_history, "day_start_ts",
+            side_effect=lambda stamp=None, **_: stamp if stamp is not None else today
         ):
             for date in ("", "2026-11-21", "2026-11-23"):
                 task.config[ACKNOWLEDGED_AP_DAY] = date
@@ -1324,7 +1391,8 @@ class ActivityFlowTest(unittest.TestCase):
                 self.assertEqual(
                     evidence, run_history.read_stage(task, QUICK_BATTLE_STEP)["evidence"]
                 )
-            task.config[ACKNOWLEDGED_AP_DAY] = "2026-11-22"
+            record = run_history.read_stage(task, QUICK_BATTLE_STEP)
+            task.config[ACKNOWLEDGED_AP_DAY] = f"2026-11-22@{record['time']}"
             self.assertTrue(task.waits_for_login)
             menu, home = event_menu(), activity_screen(())
             login = self.home_task((menu, menu, home), home)
@@ -1342,7 +1410,7 @@ class ActivityFlowTest(unittest.TestCase):
             )
             task.config[ACKNOWLEDGED_AP_DAY] = "2026-11-23"
             task._read_activity.return_value = SimpleNamespace(
-                battle=(NORMAL, 15), result=(False, None)
+                battle=(NORMAL, 15), stage_page=(NORMAL, 15), dialog=None, result=(False, None)
             )
             self.assertFalse(task.waits_for_login)
             task._confirm_spend = Mock(return_value=False)
@@ -1473,29 +1541,25 @@ class ActivityBannerFallbackTest(unittest.TestCase):
 
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         home_no_banner = make_screen([("D-6 魔兽追踪者解锁", 0.22, 0.18)])
+        home_no_banner.frame[:] = 150
         region_banner = ActivityScreen(
             frame,
             [SimpleNamespace(name="魔兽追踪者解锁", x=1600, y=620, width=160, height=30)],
         )
-        menu_screen = ActivityScreen(
-            frame,
-            [
-                SimpleNamespace(
-                    name=label, x=round(x * 1920), y=round(0.88 * 1080), width=60, height=25
-                )
-                for label, x in (("普通战斗", 0.35), ("挑战战斗", 0.45), ("活动商店", 0.74))
-            ],
-        )
+        menu_screen = event_menu()
         act_task = ActivityDailyTask.__new__(ActivityDailyTask)
         act_task.info_set = Mock()
         act_task.operate_click = Mock()
-        act_task.sleep = Mock()
+        tick = [0.0]
+        act_task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
         act_task._frame_confirms_home = Mock(return_value=True)
-        act_task._read_activity = Mock(side_effect=[home_no_banner, menu_screen])
+        act_task._read_activity = Mock(side_effect=lambda: (
+            menu_screen if act_task.operate_click.called else home_no_banner))
         act_task._region = Mock(return_value=region_banner)
-        self.assertIs(menu_screen, act_task._open_menu(home_no_banner))
+        with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+            self.assertIs(menu_screen, act_task._open_menu(home_no_banner))
         act_task.operate_click.assert_called_once_with(
-            *region_banner.banner, name="打开每日活动", after_sleep=0.8
+            *region_banner.banner, name="打开每日活动", down_time=.12, require_fresh_target=True,
         )
 
 

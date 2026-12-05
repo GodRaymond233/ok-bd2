@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
-from src.tasks.run_history import configuration_scope, day_start_ts, default_store
+from src.tasks.run_history import (
+    activity_record_cycle,
+    configuration_scope,
+    default_store,
+    task_day_start_ts,
+)
 from src.tasks.scheduler import next_daily_anchor_ts, next_weekly_anchor_ts
 
 BATCH_TASK_NAME = "一键完成日常"
@@ -212,10 +217,13 @@ def _equipment_substeps(enabled: bool, done: bool, store, anchor: float) -> list
 
 
 def _activity_substeps(enabled: bool, done: bool, store, anchor: float) -> list[dict]:
-    stage = store.stage("ActivityDailyTask", "活动快速战斗")
+    stages = [store.stage("ActivityDailyTask", key) for key in ("活动快速战斗", "活动普通推关")]
+    stage = next((s for s in stages if s.get("state") == "pending"), None)
+    if stage is None:
+        stage = max(stages, key=lambda s: s.get("time", 0))
     if not stage or not stage.get("state"):
         return []
-    today = _stage_is_today(stage, anchor)
+    today = activity_record_cycle(stage) == anchor
     raw_state = str(stage.get("state") or "")
     if not today and raw_state != "pending":
         return []
@@ -236,12 +244,18 @@ def _activity_substeps(enabled: bool, done: bool, store, anchor: float) -> list[
                 detail=detail, finished=stage.get("time"), will_run=enabled,
             )
         ]
-    if done or raw_state == "done":
-        detail = f"{loc} · AP {before}→0" if loc and before is not None else "今日免费 AP 已消耗"
+    if done or raw_state in ("done", "deferred"):
+        after = evidence.get("after")
+        if after is None and not evidence.get("advance") and raw_state == "done":
+            after = before - evidence.get("amount", 0) if type(before) is int else None
+        detail = (f"{loc} · AP {before}→{after}" if loc and after is not None
+                  else evidence.get("reason") or "活动尚未完成")
+        if evidence.get("reason") and after is not None:
+            detail += f" · {evidence['reason']}"
         return [
             _substep(
-                "activity_ap", "免费活动 AP", "done",
-                detail=detail, finished=stage.get("time"), will_run=False,
+                "activity_ap", "免费活动 AP", "done" if done else "failed",
+                detail=detail, finished=stage.get("time"), will_run=enabled and not done,
             )
         ]
     return []
@@ -328,13 +342,13 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
     store = store or default_store()
     config = getattr(batch, "config", {}) or {}
     items = []
-    anchor = day_start_ts(now)
     for child in getattr(batch, "child_tasks", ()):
         try:
             task = executor.get_task_by_class(child.task_class)
         except Exception:
             task = None
         name = str(getattr(task, "name", None) or child.config_key)
+        anchor = task_day_start_ts(name, now)
         enabled = bool(config.get(child.config_key, getattr(child, "default_enabled", True)))
         primary_record = store.last_run(name)
         record = primary_record

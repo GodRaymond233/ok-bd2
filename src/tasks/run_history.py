@@ -40,6 +40,7 @@ logger = Logger.get_logger(__name__)
 # Daily task anchors use Beijing time (UTC+8, no DST); collection uses its own 08:00 anchor.
 BEIJING_TZ = timezone(timedelta(hours=8))
 DAILY_REFRESH_HOUR = 4
+ACTIVITY_REFRESH_HOUR = 8
 
 STORE_VERSION = 1
 RETIRED_STAGE_LIMIT = 64
@@ -94,6 +95,28 @@ def week_start_ts(now: float | None = None, *, refresh_hour: int = DAILY_REFRESH
     day_start = _to_beijing(day_start_ts(now, refresh_hour=refresh_hour))
     monday = day_start - timedelta(days=day_start.weekday())
     return monday.timestamp()
+
+
+def task_day_start_ts(task_name: str, now: float | None = None) -> float:
+    return day_start_ts(now, refresh_hour=(
+        ACTIVITY_REFRESH_HOUR if task_name == "每日活动" else DAILY_REFRESH_HOUR
+    ))
+
+
+def activity_record_cycle(record: dict) -> float | None:
+    """Interpret legacy 04:00 records using their submission time, not their anchor."""
+    try:
+        scope = float(record["scope"])
+        if scope == day_start_ts(scope, refresh_hour=ACTIVITY_REFRESH_HOUR):
+            return scope
+        if scope != day_start_ts(scope):
+            return None
+        submitted = record.get("evidence", {}).get("submitted_at", record.get("time"))
+        if submitted is None or not scope <= float(submitted) < scope + 86400:
+            return None
+        return task_day_start_ts("每日活动", float(submitted))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _is_successful_run(info: dict) -> bool:
@@ -332,6 +355,28 @@ class RunHistoryStore:
                 and record.get("collection_cycle") == _to_beijing(anchor).date().isoformat()
             )
         cycle = record.get("daily_cycle")
+        if task_name == "每日活动":
+            anchor = task_day_start_ts(task_name, now)
+            if self.pending_stages("ActivityDailyTask", ""):
+                return False
+            stages = [self.stage("ActivityDailyTask", key)
+                      for key in ("活动快速战斗", "活动普通推关")]
+            if any(s.get("time", 0) >= completed and activity_record_cycle(s) == anchor and (
+                s.get("state") == "deferred" or s.get("evidence", {}).get("partial")
+            ) for s in stages):
+                return False
+            activity_cycle = record.get("activity_cycle")
+            if activity_cycle is not None:
+                return bool(completed and activity_cycle == anchor)
+            stage = self.stage("ActivityDailyTask", "活动快速战斗")
+            evidence = stage.get("evidence", {})
+            return bool(
+                completed and stage.get("state") == "done"
+                and activity_record_cycle(stage) == anchor and not evidence.get("partial")
+                and not evidence.get("advance")
+                and evidence.get("before") == evidence.get("amount")
+                and type(evidence.get("amount")) is int and evidence["amount"] > 0
+            )
         return bool(completed and (
             cycle == day_start_ts(now) if cycle is not None else completed >= day_start_ts(now)
         ))
@@ -379,14 +424,14 @@ class RunHistoryStore:
         info = task_info_snapshot(task)
         # 调用方明确给了结果（例如异常中止的「失败」「已中止」）时不再按跳过记账。
         skipped = bool(skipped or (status is None and (
-            info.get("PVP 结算休战") or info.get("PVP 跳过原因"))))
+            info.get("PVP 结算休战") or info.get("PVP 跳过原因") or info.get("活动跳过原因"))))
         finished = time.time() if finished is None else finished
         if started is None:
             started = getattr(task, "start_time", 0) or 0
         duration = max(0.0, finished - started) if started else None
         if status is None:
             if skipped:
-                status = str(info.get("PVP 跳过原因") or "赛季结算")
+                status = str(info.get("活动跳过原因") or info.get("PVP 跳过原因") or "赛季结算")
             else:
                 status = str(info.get("状态", ""))
         with self._lock:
@@ -408,6 +453,10 @@ class RunHistoryStore:
             }
             if skipped:
                 record["skipped"] = True
+            if task.name == "每日活动":
+                record["activity_cycle"] = (
+                    info.get("活动周期") if successful else previous.get("activity_cycle")
+                )
             self._records[str(task.name)] = record
             recent = {
                 "task": str(task.name),

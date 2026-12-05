@@ -1,7 +1,7 @@
 """Run one daily batch of event quick battles."""
 
-from datetime import datetime
-from time import monotonic
+from datetime import datetime, timedelta
+from time import monotonic, time
 
 from src.diagnostics.runtime import capture_failure_frame
 from src.icons import TaskIcon
@@ -12,6 +12,7 @@ from src.utils.activity_screen import (
     ACTIVITY_DAILY_NAME,
     ACTIVITY_DAILY_OWNER,
     ACTIVITY_DESCRIPTION,
+    ADVANCE_STEP,
     AP_COUNTER,
     FREE_AP_SWITCH,
     HOME_BANNER_ROI,
@@ -35,27 +36,41 @@ STAGE_DIGIT_MIN_CONFIDENCE = 0.88
 ACKNOWLEDGED_AP_DAY = "已人工核对的活动AP日期"
 
 
+def _activity_cycle():
+    return run_history.task_day_start_ts(ACTIVITY_DAILY_NAME)
+
+
+def _record_cycle(record):
+    return run_history.activity_record_cycle(record)
+
+
+def _pending_activity():
+    return run_history.default_store().pending_stages(ACTIVITY_DAILY_OWNER, "")
+
+
 def _older_ap_day(record, current_cycle):
     try:
-        previous = float(record["scope"])
-        if previous < current_cycle and previous == run_history.day_start_ts(previous):
+        previous = _record_cycle(record)
+        if previous is not None and previous < current_cycle:
             return datetime.fromtimestamp(previous, run_history.BEIJING_TZ).date().isoformat()
-    except (OverflowError, OSError, ValueError):
+    except (OverflowError, OSError, ValueError, TypeError):
         pass
     return None
 
 
 def activity_ap_needs_review(config):
     try:
-        record = run_history.default_store().stage(ACTIVITY_DAILY_OWNER, QUICK_BATTLE_STEP)
+        records = _pending_activity()
     except RuntimeError:
         return True
-    if record.get("state") != "pending":
-        return False
-    old_day = _older_ap_day(record, run_history.day_start_ts())
-    if old_day and record.get("evidence", {}).get("advance"):
-        return False
-    return not old_day or str(config.get(ACKNOWLEDGED_AP_DAY, "")).strip() != old_day
+    return any(not _acknowledged(record, config) for record in records.values())
+
+
+def _acknowledged(record, config):
+    day = _older_ap_day(record, _activity_cycle())
+    # Acknowledgement identifies one persisted submission, including its timestamp.
+    expected = f"{day}@{record.get('time')}" if day else None
+    return expected is not None and str(config.get(ACKNOWLEDGED_AP_DAY, "")).strip() == expected
 
 
 class ActivityDailyTask(BaseBD2Task):
@@ -71,8 +86,8 @@ class ActivityDailyTask(BaseBD2Task):
             "启用": True, ACKNOWLEDGED_AP_DAY: "", "未通关时自动推关": True,
         })
         self.config_description[ACKNOWLEDGED_AP_DAY] = (
-            "跨日仍有待核对扣款时，在游戏中核对后填写提示的旧日期（YYYY-MM-DD）。"
-            "下次运行会归档该日记录，再按当天免费 AP 执行。"
+            "跨日仍有待核对扣款时，在游戏中核对后填写提示的日期@记录时间。"
+            "仅归档该笔记录，不会批量清除同日其他待核对扣款。"
         )
 
     def _read_activity(self):
@@ -86,6 +101,66 @@ class ActivityDailyTask(BaseBD2Task):
             if predicate(view):
                 return view
             self.sleep(0.35)
+        return None
+
+    def _navigate_activity(self, view, target, source, name):
+        """Retry a stable source control; after leaving it, only observe the transition."""
+        started = monotonic()
+        deadline = started + (60 if view.loading else 10)
+        stable_since = unknown_since = last_point = None
+        last_click = None
+        attempts = target_frames = 0
+        left_source = False
+        retry = UnsentInputRetry()
+        while monotonic() < deadline:
+            now = monotonic()
+            if target(view):
+                target_frames += 1
+                if target_frames >= 2:
+                    return view
+            else:
+                target_frames = 0
+            point = source(view) if not target_frames and not left_source else None
+            loading = view.loading if not point and not target_frames else False
+            if point:
+                unknown_since = None
+                same = last_point and all(abs(a - b) < .005 for a, b in zip(point, last_point))
+                stable_since = stable_since if same else now
+                last_point = point
+                if attempts >= 3 and now - last_click >= 8:
+                    self.info_set("活动战斗入口", f"{name}：入口未响应")
+                    return None
+                if (now - stable_since >= 1.5 and attempts < 3
+                        and (last_click is None or now - last_click >= 3)):
+                    try:
+                        retry.call(self.operate_click, *point, name=name, down_time=.12,
+                                   require_fresh_target=True)
+                    except InputTargetChanged as error:
+                        if not retry.allow(error):
+                            raise
+                        stable_since = last_point = None
+                    else:
+                        if not attempts:
+                            deadline = monotonic() + 60
+                        attempts += 1
+                        last_click = monotonic()
+                        self.info_set("活动战斗入口", f"{name}（{attempts}/3）")
+            else:
+                if attempts:
+                    left_source = True
+                stable_since = last_point = None
+                if loading or target_frames:
+                    unknown_since = None
+                else:
+                    unknown_since = now if unknown_since is None else unknown_since
+                    if now - unknown_since >= 10:
+                        self.info_set("活动战斗入口", f"{name}：目标页面未确认")
+                        return None
+                if loading:
+                    self.info_set("活动战斗入口", f"{name}：等待加载")
+            self.sleep(.5)
+            view = self._read_activity()
+        self.info_set("活动战斗入口", f"{name}：加载或页面切换超时")
         return None
 
     def _region(self, view, bounds, name):
@@ -104,38 +179,55 @@ class ActivityDailyTask(BaseBD2Task):
     def _ap(self, view):
         return view.ap or self._region(view, AP_COUNTER, "活动AP").ap
 
+    def _submission_window(self, duration=60):
+        now = time()
+        moment = datetime.fromtimestamp(now, run_history.BEIJING_TZ)
+        refresh = moment.replace(hour=8, minute=0, second=0, microsecond=0)
+        if refresh - timedelta(minutes=2) <= moment < refresh + timedelta(minutes=2):
+            return (refresh + timedelta(minutes=2)).timestamp()
+        if refresh <= moment:
+            refresh += timedelta(days=1)
+        if now + duration >= refresh.timestamp() - 120:
+            return refresh.timestamp() + 120
+        return None
+
+    def _defer(self, reason, *, step=QUICK_BATTLE_STEP, evidence=None, scope=None):
+        if _pending_activity():
+            return self._stop(reason)
+        scope = scope or str(_activity_cycle())
+        old = run_history.read_stage(self, step)
+        previous = old.get("evidence", {}) if _record_cycle(old) == float(scope) else {}
+        run_history.save_stage(self, step, "deferred", scope=scope,
+                               evidence={**previous, **(evidence or {}), "reason": reason})
+        self.info_set("活动跳过原因", reason)
+        self.info_set("状态", f"每日活动未完成：{reason}")
+        return False
+
+    def _allow_submission(self, duration=60):
+        if _pending_activity():
+            return self._stop("存在活动AP待核对记录，禁止新的资源提交")
+        retry_at = self._submission_window(duration)
+        if retry_at is not None:
+            return self._defer("等待活动AP刷新后执行", evidence={"retry_at": retry_at})
+        return True
+
+    def _start_spend(self, step, cycle, evidence):
+        if _pending_activity():
+            raise RuntimeError("活动已有待核对扣款，停止新提交")
+        previous = run_history.read_stage(self, step)
+        if _record_cycle(previous) == float(cycle):
+            old = previous.get("evidence", {})
+            history = old.get("history", [])
+            if "amount" in old:
+                evidence["history"] = [*history, {k: v for k, v in old.items() if k != "history"}]
+        run_history.save_stage(self, step, "pending", scope=cycle, evidence=evidence)
+
     def _back_to_menu(self, view):
-        retry = UnsentInputRetry()
-        attempt = 0
-        while attempt < 2:
-            if view.menu:
-                return view
-            if view.stage_page is None:
-                return None
-            if view.battle_back:
-                try:
-                    retry.call(
-                        self.operate_click,
-                        *view.battle_back,
-                        name="退出活动战斗列表",
-                        after_sleep=0.7,
-                        require_fresh_target=True,
-                    )
-                except InputTargetChanged as error:
-                    if not retry.allow(error):
-                        raise
-                    self.sleep(0.2)
-                    view = self._read_activity()
-                    continue
-            elif not self._click_top_left_back(view.frame, attempt + 1):
-                return None
-            attempt += 1
-            retry = UnsentInputRetry()
-            view = self._wait_activity(lambda screen: screen.menu, timeout=3.5)
-            if view:
-                return view
-            view = self._read_activity()
-        return view if view.menu else None
+        return self._navigate_activity(
+            view, lambda v: bool(v.menu_back),
+            lambda v: v.battle_back if v.stage_page else None,
+            "退出活动战斗列表",
+        )
 
     def _home_banner_point(self, view):
         if view.banner:
@@ -144,103 +236,41 @@ class ActivityDailyTask(BaseBD2Task):
         return region.banner, region.labels
 
     def _open_menu(self, view):
-        if view.menu:
+        if view.menu_back:
             return view
         if view.stage_page:
             return self._back_to_menu(view)
         if view.dialog:
-            cancel = view.dialog_cancel
-            if cancel is None:
-                return None
-            self.operate_click(*cancel, name="关闭活动快速战斗弹窗", after_sleep=0.65)
-            battle = self._wait_activity(lambda screen: screen.stage_page == view.dialog)
-            return self._back_to_menu(battle) if battle else None
+            target = view.dialog
+            view = self._navigate_activity(
+                view, lambda v: v.stage_page == target,
+                lambda v: v.dialog_cancel, "关闭活动快速战斗弹窗",
+            )
+            return self._back_to_menu(view) if view else None
+        if view.loading:
+            return self._navigate_activity(
+                view, lambda v: bool(v.menu_back), lambda v: None, "等待活动页面",
+            )
         if not (self._frame_confirms_home(view.frame, "每日活动入口") or self.recover_daily_home()):
             return None
-        for _ in range(2):
-            banner_point = None
-            last_region_labels = None
 
-            def ready(screen):
-                nonlocal banner_point, last_region_labels
-                if screen.menu:
-                    return True
-                point, region_labels = self._home_banner_point(screen)
-                if region_labels is not None:
-                    last_region_labels = region_labels
-                if point is not None:
-                    banner_point = point
-                    return True
-                return False
+        def banner(v):
+            if not self._frame_confirms_home(v.frame, "每日活动入口"):
+                return None
+            point, labels = self._home_banner_point(v)
+            if labels is not None:
+                self.info_set("每日活动入口 OCR", " ".join(text for text, _ in labels) or "-")
+            return point
 
-            home = self._wait_activity(ready)
-            if home is None:
-                if last_region_labels is not None:
-                    self.info_set(
-                        "每日活动入口 OCR",
-                        " ".join(text for text, _ in last_region_labels) or "-",
-                    )
-                continue
-            if home.menu:
-                return home
-            self.operate_click(*banner_point, name="打开每日活动", after_sleep=0.8)
-            menu = self._wait_activity(lambda screen: screen.menu)
-            if menu:
-                return menu
-        return None
+        return self._navigate_activity(
+            self._read_activity(), lambda v: bool(v.menu_back), banner, "打开每日活动",
+        )
 
     def _open_mode(self, menu, mode):
-        def entered(view):
-            return view.stage_page is not None and view.stage_page[0] == mode
-
-        last_point = menu.menu[mode] if menu.menu_back else None
-
-        def ready(view):
-            nonlocal last_point
-            if entered(view):
-                return True
-            point = view.menu[mode] if view.menu_back else None
-            stable = (
-                point
-                and last_point
-                and all(
-                    abs(current - previous) < 0.005 for current, previous in zip(point, last_point)
-                )
-            )
-            last_point = point
-            return bool(stable)
-
-        retry = UnsentInputRetry()
-        attempt = 1
-        while attempt <= 2:
-            current = self._wait_activity(ready, timeout=4)
-            if current is None:
-                break
-            if entered(current):
-                return current
-            self.info_set("活动战斗入口", f"打开{mode}（{attempt}/2）")
-            try:
-                retry.call(
-                    self.operate_click,
-                    *current.menu[mode],
-                    name=mode,
-                    down_time=0.12,
-                    after_sleep=0.8,
-                    require_fresh_target=True,
-                )
-            except InputTargetChanged as error:
-                if not retry.allow(error):
-                    raise
-                last_point = None
-                self.sleep(0.2)
-                continue
-            attempt += 1
-            retry = UnsentInputRetry()
-            last_point = None
-            battle = self._wait_activity(entered, timeout=4)
-            if battle:
-                return battle
-        return None
+        return self._navigate_activity(
+            menu, lambda v: v.stage_page is not None and v.stage_page[0] == mode,
+            lambda v: v.menu[mode] if v.menu_back else None, f"打开{mode}",
+        )
 
     def _stage_rows(self, view, stage):
         rows = view.stage_rows()
@@ -430,12 +460,15 @@ class ActivityDailyTask(BaseBD2Task):
         expected = (before - amount, capacity)
         matching_frames = result_frames = clicks = 0
         deadline = monotonic() + 16
+        submitted_cycle = evidence.get("cycle", _activity_cycle())
         retry = UnsentInputRetry()
 
         def relocate():
             return self._read_activity().result[1] if monotonic() < deadline else None
 
         while monotonic() < deadline:
+            if _activity_cycle() != submitted_cycle:
+                return False
             view = self._read_activity()
             if view.stage_page and view.stage_page[0] == mode and self._ap(view) == expected:
                 matching_frames += 1
@@ -465,6 +498,10 @@ class ActivityDailyTask(BaseBD2Task):
 
     def _fight(self, view, point, ap, cycle):
         target = view.stage_page
+        if target != QUICK_ONLY:
+            return self._stop("快速战斗只允许挑战15关")
+        if not self._allow_submission():
+            return False
         dialog = self._battle_dialog(target, point)
         if dialog is None or dialog.max_button() is None:
             return self._stop("快速战斗弹窗或免费活动AP开关未确认")
@@ -478,7 +515,7 @@ class ActivityDailyTask(BaseBD2Task):
             return submission is not None and submission[0] == amount and self._ap(screen) == ap
 
         ready = self._wait_activity(verified)
-        if ready is None or str(run_history.day_start_ts()) != cycle:
+        if ready is None or str(_activity_cycle()) != cycle:
             return self._stop("MAX 次数、AP费用或日常周期未通过提交复核")
         evidence = {
             "mode": target[0],
@@ -486,8 +523,10 @@ class ActivityDailyTask(BaseBD2Task):
             "before": amount,
             "capacity": capacity,
             "amount": amount,
+            "submitted_at": time(),
+            "cycle": float(cycle),
         }
-        run_history.save_stage(self, QUICK_BATTLE_STEP, "pending", scope=cycle, evidence=evidence)
+        self._start_spend(QUICK_BATTLE_STEP, cycle, evidence)
         pending = run_history.read_stage(self, QUICK_BATTLE_STEP)
         retry = UnsentInputRetry()
 
@@ -495,7 +534,8 @@ class ActivityDailyTask(BaseBD2Task):
             nonlocal ready
             screen = ready if ready is not None else self._wait_activity(verified)
             ready = None
-            if (screen is None or str(run_history.day_start_ts()) != cycle
+            if (screen is None or str(_activity_cycle()) != cycle
+                    or self._submission_window() is not None
                     or run_history.read_stage(self, QUICK_BATTLE_STEP) != pending):
                 return False
             self.operate_click(
@@ -523,9 +563,10 @@ class ActivityDailyTask(BaseBD2Task):
                 "提交前输入环境变化，快速战斗点击未发送",
             )
             return self._stop("提交快速战斗前输入环境变化，本次点击尚未发送")
-        if not self._confirm_spend(evidence) or str(run_history.day_start_ts()) != cycle:
+        if not self._confirm_spend(evidence):
             return self._stop("已提交快速战斗，活动AP扣除仍待核对")
-        run_history.save_stage(self, QUICK_BATTLE_STEP, "done", scope=cycle, evidence=evidence)
+        run_history.save_stage(self, QUICK_BATTLE_STEP, "done", scope=cycle,
+                               evidence={**evidence, "after": 0})
         return self._complete(f"{target[0]}{target[1]}关快速战斗 {amount} 次完成")
 
     def _stop(self, reason):
@@ -579,6 +620,10 @@ class ActivityDailyTask(BaseBD2Task):
 
     def _advance(self, view, ap, cycle):
         number = view.stage_page[1]
+        if ap[0] > 16 - number:
+            return self._defer("剩余普通关数少于AP，次数控制尚未验证", step=ADVANCE_STEP)
+        if not self._allow_submission(240 * ap[0] + 60):
+            return False
         if not view.advance_entry or not ap[0] or self._ap(view) != ap:
             return self._stop("推关前的关卡入口或免费 AP 未确认")
         self.operate_click(*view.advance_entry, name="活动自动战斗设置", after_sleep=.6)
@@ -601,16 +646,17 @@ class ActivityDailyTask(BaseBD2Task):
                     and self._ap(view) == ap)
 
         ready = self._wait_activity(verified)
-        if not ready or str(run_history.day_start_ts()) != cycle:
+        if not ready or str(_activity_cycle()) != cycle:
             return self._stop("自动战斗费用与当前免费 AP 未能核对")
         evidence = dict(mode="普通战斗", stage=number, before=ap[0], capacity=ap[1],
-                        amount=ap[0], advance=True)
-        run_history.save_stage(self, QUICK_BATTLE_STEP, "pending", scope=cycle, evidence=evidence)
-        pending = run_history.read_stage(self, QUICK_BATTLE_STEP)
+                        amount=ap[0], advance=True, submitted_at=time(), cycle=float(cycle))
+        self._start_spend(ADVANCE_STEP, cycle, evidence)
+        pending = run_history.read_stage(self, ADVANCE_STEP)
 
         def same_record():
-            return (str(run_history.day_start_ts()) == cycle
-                    and run_history.read_stage(self, QUICK_BATTLE_STEP) == pending)
+            return (str(_activity_cycle()) == cycle
+                    and self._submission_window(240 * ap[0] + 60) is None
+                    and run_history.read_stage(self, ADVANCE_STEP) == pending)
 
         try:
             if not same_record():
@@ -623,38 +669,62 @@ class ActivityDailyTask(BaseBD2Task):
             if not error.input_not_dispatched:
                 raise
             run_history.default_store().retire_stages(
-                run_history.stage_owner(self), {QUICK_BATTLE_STEP: pending},
+                run_history.stage_owner(self), {ADVANCE_STEP: pending},
                 "提交前输入环境变化，自动战斗点击未发送",
             )
             return self._stop("提交自动战斗前输入环境变化，本次点击尚未发送")
-        return self._wait_advance(evidence, cycle)
+        return self._wait_advance(evidence, cycle, step=ADVANCE_STEP)
 
-    def _wait_advance(self, evidence, cycle):
+    def _wait_advance(self, evidence, cycle, *, step=QUICK_BATTLE_STEP):
         before, capacity, amount = (evidence[key] for key in ("before", "capacity", "amount"))
-        deadline = monotonic() + 240 * amount + 30
-        previous = None
-        while monotonic() < deadline and str(run_history.day_start_ts()) == cycle:
+        elapsed = max(0, time() - evidence.get("submitted_at", time()))
+        deadline = monotonic() + max(0, 240 * amount + 60 - elapsed)
+        previous = stable_since = unknown_since = None
+        while monotonic() < deadline and str(_activity_cycle()) == cycle:
             view = self._read_activity()
             words = " ".join(text for text, _ in view.labels)
             if any(word in words for word in ("购买", "钻石不足", "活动ap不足")):
                 _, cancel = view.find("取消", (.30, .45, .62, .85))
                 if cancel:
-                    self.operate_click(*cancel, name="取消资源购买", after_sleep=.5)
-                return self._stop("自动战斗提示资源不足")
-            defeat = view.find(r"战败|战斗失败|未能通关", (.15, .10, .85, .90))[1]
+                    self.operate_click(*cancel, name="取消资源购买", after_sleep=.5,
+                                       require_fresh_target=True)
+                return self._stop("自动战斗资源提示，扣款仍待核对")
+            if view.find(r"战败|战斗失败|未能通关", (.15, .10, .85, .90))[1]:
+                return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
             progress, _ = view.find(r".*第(\d+)次[/／]共(\d+)次.*", (0, .68, .52, .99))
+            running = progress or any("停止自动战斗" in text for text, _ in view.labels)
             if progress:
                 self.info_set("活动推关进度", f"{progress[1]} / {progress[2]}")
             ap = None
-            if not (progress or defeat) and view.stage_page and view.stage_page[0] == "普通战斗":
+            if (not running and view.stage_page and view.stage_page[0] == "普通战斗"
+                    and (view.advance_entry or view.quick_button() is not None)):
                 ap = self._ap(view)
-            if ap and ap == previous and ap[1] == capacity and before - amount <= ap[0] < before:
-                result = {**evidence, "after": ap[0]}
-                if ap[0] > before - amount:
-                    result["partial"] = True
-                run_history.save_stage(self, QUICK_BATTLE_STEP, "done", scope=cycle,
-                                       evidence=result)
-                return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
+            now = monotonic()
+            if ap and ap[1] == capacity and before - amount <= ap[0] <= before:
+                stable_since = stable_since if ap == previous else now
+                unknown_since = None
+                if now - stable_since >= 3:
+                    result = {**evidence, "after": ap[0]}
+                    if ap[0] > before - amount:
+                        result.update(partial=True, reason=(
+                            "自动战斗未消耗结束，需手动重试" if ap[0] == before
+                            else "自动战斗部分消耗，剩余AP需手动确认后重试"))
+                    state = "done" if ap[0] == 0 else "deferred"
+                    run_history.save_stage(self, step, state, scope=cycle, evidence=result)
+                    if state == "done":
+                        return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
+                    self.info_set("活动跳过原因", result.get("reason", "普通推关本轮结束"))
+                    self.info_set("状态", f"活动未完成，免费 AP {before} → {ap[0]}")
+                    return False
+            else:
+                stable_since = None
+                # Unknown recovery pages do not restart a full multi-battle timeout.
+                if running or view.loading:
+                    unknown_since = None
+                else:
+                    unknown_since = now if unknown_since is None else unknown_since
+                    if now - unknown_since >= 10:
+                        return self._stop("活动自动战斗当前页面不明，扣款仍待核对")
             previous = ap
             self.sleep(1)
         return self._stop("活动自动战斗结束或扣款未确认")
@@ -681,42 +751,82 @@ class ActivityDailyTask(BaseBD2Task):
         return completed
 
     def _run_activity(self):
-        cycle = str(run_history.day_start_ts())
+        self.info_set("活动跳过原因", "")
+        cycle = str(_activity_cycle())
+        self.info_set("活动周期", float(cycle))
         self.info_set("日常周期", float(cycle))
-        record = run_history.read_stage(self, QUICK_BATTLE_STEP)
-        if record.get("state") == "done" and record["scope"] == cycle:
-            return self._complete("今日活动快速战斗已完成")
-        if record.get("state") == "pending" and record["scope"] != cycle:
-            day = _older_ap_day(record, float(cycle))
-            if not day:
-                return self._stop("待核对的活动AP日期异常，请检查运行记录")
-            if (not record.get("evidence", {}).get("advance")
-                    and str(self.config.get(ACKNOWLEDGED_AP_DAY, "")).strip() != day):
-                return self._stop(
-                    f"请在游戏中核对 {day} 的活动AP扣款，再将「{ACKNOWLEDGED_AP_DAY}」填为 {day}"
+        pending = _pending_activity()
+        if pending:
+            if len(pending) != 1:
+                return self._stop("存在多笔活动AP待核对记录，请分别核对")
+            step, record = next(iter(pending.items()))
+            record_cycle = _record_cycle(record)
+            if record_cycle != float(cycle):
+                if not _acknowledged(record, self.config):
+                    day = _older_ap_day(record, float(cycle))
+                    token = f"{day}@{record.get('time')}" if day else "记录日期不明"
+                    return self._stop(
+                        f"请核对上次活动AP，并将「{ACKNOWLEDGED_AP_DAY}」填为 {token}")
+                run_history.default_store().retire_stages(
+                    run_history.stage_owner(self), {step: record}, "用户已核对该笔跨日活动AP",
                 )
-            run_history.default_store().retire_stages(
-                run_history.stage_owner(self), {QUICK_BATTLE_STEP: record},
-                f"归档 {day} 活动AP扣款记录",
-            )
-            self.info_set("上期活动AP", f"{day} 的扣款记录已归档")
-            record = {}
+            else:
+                evidence = {**record["evidence"], "cycle": record_cycle}
+                if evidence.get("advance"):
+                    evidence.setdefault("submitted_at", record.get("time", time()))
+                view = self._read_activity()
+                if evidence.get("advance"):
+                    return self._wait_advance(evidence, str(record_cycle), step=step)
+                mode = evidence.get("mode")
+                if mode not in MODES:
+                    return self._stop("上次活动AP扣除记录异常，仍待核对")
+                if view.dialog:
+                    target = view.dialog
+                    view = self._navigate_activity(
+                        view, lambda v: v.stage_page == target,
+                        lambda v: v.dialog_cancel, "取消未决活动确认框",
+                    )
+                    if view is None:
+                        return self._stop("未决活动确认框未能关闭")
+                if not view.result[0] and (not view.stage_page or view.stage_page[0] != mode):
+                    menu = self._open_menu(view)
+                    if menu is None or self._open_mode(menu, mode) is None:
+                        return self._stop("无法返回上次提交的活动战斗页")
+                if not self._confirm_spend(evidence):
+                    return self._stop("上次快速战斗的活动AP扣除仍待核对")
+                after = evidence["before"] - evidence["amount"]
+                run_history.save_stage(self, step, "done", scope=str(record_cycle),
+                                       evidence={**evidence, "after": after})
+                if after == 0:
+                    return self._complete("上次快速战斗的活动AP扣除已确认")
+                return self._defer("上次战斗已核实，剩余AP需手动重试", step=step,
+                                   evidence={**evidence, "after": after})
+
+        for step in (QUICK_BATTLE_STEP, ADVANCE_STEP):
+            record = run_history.read_stage(self, step)
+            if _record_cycle(record) != float(cycle):
+                continue
+            evidence = record.get("evidence", {})
+            if record.get("state") == "done" and evidence.get("partial"):
+                return self._defer("历史推关仅部分消耗，需手动复查", step=step, evidence=evidence)
+            if record.get("state") == "done" and not evidence.get("partial"):
+                after = evidence.get("after")
+                if after is None and not evidence.get("advance"):
+                    after = evidence.get("before", -1) - evidence.get("amount", 0)
+                if after == 0:
+                    return self._complete("今日免费活动AP已核实耗尽")
+            if record.get("state") == "deferred":
+                retry_at = evidence.get("retry_at")
+                automatic = bool(self.config.get("_仅执行未完成步骤", False))
+                if (retry_at and time() < retry_at) or (not retry_at and automatic):
+                    self.info_set("活动跳过原因", evidence.get("reason", "活动待手动复查"))
+                    return False
+
+        if self._submission_window(0) is not None:
+            return self._defer("等待活动AP刷新后复查", evidence={
+                "retry_at": self._submission_window(0),
+            })
         view = self._read_activity()
-        if record.get("state") == "pending":
-            evidence = record["evidence"]
-            if evidence.get("advance"):
-                return self._wait_advance(evidence, cycle)
-            mode = evidence.get("mode")
-            if mode not in MODES:
-                return self._stop("上次活动AP扣除记录异常，仍待核对")
-            if not view.result[0] and (view.battle is None or view.battle[0] != mode):
-                menu = self._open_menu(view)
-                if menu is None or self._open_mode(menu, mode) is None:
-                    return self._stop("无法返回上次提交的活动战斗页")
-            if not self._confirm_spend(evidence) or str(run_history.day_start_ts()) != cycle:
-                return self._stop("上次快速战斗的活动AP扣除仍待核对")
-            run_history.save_stage(self, QUICK_BATTLE_STEP, "done", scope=cycle, evidence=evidence)
-            return self._complete("上次快速战斗的活动AP扣除已确认")
         if view.stage_page and (balance := self._ap(view)) and balance[0] == 0:
             return self._complete("免费活动AP为0，今日不开战")
         menu = self._open_menu(view)
@@ -729,27 +839,24 @@ class ActivityDailyTask(BaseBD2Task):
         if ap[0] == 0:
             return self._complete("免费活动AP为0，今日不开战")
         selected = self._select_stage(challenge, *QUICK_ONLY)
-        if not selected:
-            return self._stop("未确认挑战战斗15关")
-        confirmed = self._quick_stage(QUICK_ONLY)
+        confirmed = self._quick_stage(QUICK_ONLY) if selected else None
         if confirmed:
             selected, (enabled, point) = confirmed
             if self._ap(selected) != ap:
                 return self._stop("活动AP在选择关卡时发生变化或读数不明")
             if enabled:
                 return self._fight(selected, point, ap, cycle)
-        elif not selected.advance_entry:
-            return self._stop("挑战战斗15关快速战斗状态不明")
-        self.info_set("活动关卡", "挑战战斗15关 · 不可快速战斗")
-        menu = self._back_to_menu(selected)
+        self.info_set("活动关卡", "挑战15速战未确认，检查普通推关")
+        current = selected or self._read_activity()
+        menu = self._back_to_menu(current)
         if menu is None:
             return self._stop("退出挑战战斗后未确认活动主页")
         if not self.config.get("未通关时自动推关", True):
-            return self._complete("挑战15不可速战，未开启推关，已跳过")
+            return self._defer("挑战15不可速战，未开启普通推关")
         normal = self._open_mode(menu, "普通战斗")
         if not normal or self._ap(normal) != ap:
             return self._stop("普通战斗列表或免费活动AP未通过复核")
         frontier = self._frontier(normal)
         if frontier is None:
-            return self._complete("普通战斗没有已确认的可推关目标，已跳过")
+            return self._defer("普通战斗没有已确认的可推关目标", step=ADVANCE_STEP)
         return self._advance(frontier, ap, cycle)

@@ -41,6 +41,25 @@ class _ChildTask:
 
 
 class DailyBatchTaskTest(unittest.TestCase):
+    def test_deferred_activity_continues_other_children_without_completion_or_shutdown(self):
+        calls = []
+        activity = _ChildTask("每日活动", calls, result=False)
+        activity.info = {"活动跳过原因": "普通边界未确认", "状态": "活动未完成"}
+        activity.recover_daily_home = mock.Mock(return_value=True)
+        later = _ChildTask("快速狩猎", calls)
+        task, _ = self.make_task(
+            {str: activity, int: later},
+            (DailyBatchChild("activity", str), DailyBatchChild("later", int)),
+            {"启用": True, "完成日常后自动关机": True},
+        )
+        with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
+            self.assertTrue(task.run())
+        self.assertEqual([("每日活动", True), ("快速狩猎", True)], calls)
+        self.assertFalse(run_history.default_store().is_completed_today(activity.name))
+        self.assertEqual("activity", task.skip_reasons()["activity"]["reason"])
+        self.assertGreater(scheduler.default_store().next_run(activity.name), time.time())
+        shutdown.assert_not_called()
+
     def test_old_participation_and_resource_limits_migrate_once(self):
         from src.compat.daily_migration import VERSION_KEY, migrate_daily_config
         from src.tasks.quick_hunt_plan import PLAN_KEY, load_book

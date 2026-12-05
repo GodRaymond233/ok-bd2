@@ -15,6 +15,7 @@ ACTIVITY_DESCRIPTION = (
     "仅在挑战15关使用免费活动AP速战；启用自动推关时，从普通战斗连续通关后的下一关开始。"
 )
 QUICK_BATTLE_STEP = "活动快速战斗"
+ADVANCE_STEP = "活动普通推关"
 HOME_BANNER_ROI = (0.68, 0.42, 0.99, 0.85)
 STAGE_LIST = (0.122, 0.09, 0.158, 0.995)
 AP_COUNTER = (0.86, 0.016, 0.956, 0.082)
@@ -57,6 +58,17 @@ class ActivityScreen:
             round((x - dx) * self.width) : round((x + dx) * self.width),
         ]
         return float(np.median(patch)) if patch.size else 0.0
+
+    @cached_property
+    def loading(self):
+        if self.menu or self.stage_page or self.dialog or self.repeat_stage or self.result[0]:
+            return False
+        if any(any(word in text for word in ("touch", "登录", "登入", "点击开始", "标题"))
+               for text, _ in self.labels):
+            return False
+        # Loading has a nearly black canvas with sparse branding and a spinner.
+        gray = np.max(self.frame[::8, ::8, :3], axis=2)
+        return bool(np.percentile(gray, 95) < 55 and len(self.labels) <= 8)
 
     @cached_property
     def banner(self):

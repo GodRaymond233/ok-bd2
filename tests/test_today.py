@@ -11,6 +11,8 @@ from src.tasks.run_history import (
     BEIJING_TZ,
     RECENT_LIMIT,
     RunHistoryStore,
+    activity_record_cycle,
+    task_day_start_ts,
 )
 from src.tasks.today import batch_items, refresh_times
 
@@ -62,6 +64,35 @@ def _batch_executor(config=None):
 
 
 class TodaySummaryTest(unittest.TestCase):
+    def test_activity_completion_and_legacy_evidence_use_the_eight_am_cycle(self):
+        task = _child("每日活动")
+        before = datetime(2026, 12, 6, 7, 59, tzinfo=BEIJING_TZ).timestamp()
+        after = before + 120
+        cycle = task_day_start_ts(task.name, before)
+        _record(self.store, task, before, 活动周期=cycle, 日常周期=cycle)
+        self.assertTrue(self.store.is_completed_today(task.name, now=before))
+        self.assertFalse(self.store.is_completed_today(task.name, now=after))
+        legacy_anchor = datetime(2026, 12, 6, 4, tzinfo=BEIJING_TZ).timestamp()
+        legacy = dict(scope=str(legacy_anchor), time=before, state="done",
+                      evidence=dict(mode="挑战战斗", before=5, amount=5))
+        self.assertEqual(cycle, activity_record_cycle(legacy))
+        legacy["time"] = after
+        self.assertEqual(task_day_start_ts(task.name, after), activity_record_cycle(legacy))
+        self.store.save_stage("ActivityDailyTask", "活动普通推关", "pending", str(cycle), {})
+        self.assertFalse(self.store.is_completed_today(task.name, now=before))
+
+        # A legacy verified quick battle omitted after; partial advancement must not pass.
+        with tempfile.TemporaryDirectory() as directory:
+            store = RunHistoryStore(f"{directory}/legacy.json")
+            _record(store, task, before, 日常周期=legacy_anchor)
+            store.save_stage("ActivityDailyTask", "活动快速战斗", "done", str(cycle),
+                             dict(mode="挑战战斗", before=5, amount=5))
+            self.assertTrue(store.is_completed_today(task.name, now=before))
+            store.save_stage("ActivityDailyTask", "活动快速战斗", "done", str(cycle),
+                             dict(mode="普通战斗", before=5, amount=5, after=4,
+                                  partial=True, advance=True))
+            self.assertFalse(store.is_completed_today(task.name, now=before))
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

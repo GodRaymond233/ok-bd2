@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.tasks.DailyBatchTask import RUN_MODE_ALL, RUN_MODE_INCOMPLETE
-from src.tasks.run_history import day_start_ts
+from src.tasks.run_history import task_day_start_ts
 from src.tasks.today import find_batch, today_summary
 from src.ui.config_store import save_option
 from src.ui.segment_bar import daily_states
@@ -998,7 +998,8 @@ class DailyTab(CustomTab):
             return tr("正在执行")
         if label == "失败" and reason:
             return tr(reason)
-        if label == "已完成" and last.get("ok") and last.get("finished", 0) >= day_start_ts():
+        if (label == "已完成" and last.get("ok")
+                and last.get("finished", 0) >= task_day_start_ts(item.get("name", ""))):
             return tr("今日 {clock}").format(clock=_clock(last["finished"]))
         if not item.get("enabled"):
             return tr("未加入一键日常")
@@ -1227,7 +1228,8 @@ class DailyTab(CustomTab):
             return tr("正在执行"), "accent"
         if label == "已完成":
             text = tr(COMPLETION.get(item["completion"], "今日已完成"))
-            if last.get("ok") and last.get("finished", 0) >= day_start_ts():
+            if (last.get("ok")
+                    and last.get("finished", 0) >= task_day_start_ts(item.get("name", ""))):
                 text += f" · {_clock(last['finished'])}"
             return text, "success"
         if label == "跳过":
