@@ -29,6 +29,12 @@ from src.tasks.challenge_page import (
     return_from_challenge,
 )
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
+from src.tasks.pvp_background import (
+    BACKGROUND_INDICATOR_FALLBACK_POINT,
+    BACKGROUND_INDICATOR_ROI,
+    format_background_progress,
+    parse_background_indicator,
+)
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, START_BUTTON, BattleMenu, is_pvp_formation
 from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
 from src.utils import task_vision
@@ -41,6 +47,8 @@ from src.utils.cartridge_quick_switch import (
 from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
     HOME_GACHA_OCR_REFERENCE_ROI,
+    home_popup_kind,
+    home_popup_target,
 )
 from src.utils.image_utils import (
     reference_roi_frame,
@@ -136,6 +144,8 @@ class PVPTask(BaseBD2Task):
         "PVP 自动战斗 OCR",
         "PVP 自动战斗点击",
         "PVP 免费AP",
+        "PVP 后台进度",
+        "PVP 后台战报",
         "PVP 倍率 OCR",
         "PVP 开始战斗 OCR",
         "PVP 战斗中 OCR",
@@ -250,15 +260,18 @@ class PVPTask(BaseBD2Task):
             self.log_info("镜中之战已禁用。")
             return True
 
+        observed = self.poll_background_pvp()
         record = run_history.read_stage(self, BACKGROUND_STAGE)
         if record.get("state") == "pending":
-            if not self._observe_background_balance(record):
-                return False
-            if self.background_pvp_pending():
-                return self._finish_background_run()
-            record = run_history.read_stage(self, BACKGROUND_STAGE)
+            return self._finish_background_run()
+        if observed == "running":
+            self.info_set("状态", "游戏内已有后台战斗，本次不重复开战。")
+            return True
+        if observed == "pending":
+            self.info_set("状态", "后台战报尚未核验，本次不重复开战。")
+            return False
         if (record.get("scope") == str(run_history.day_start_ts())
-                and record["evidence"].get("phase") == "done"):
+                and record["evidence"].get("phase") in ("done", "verified", "balance_verified")):
             self.info_set("状态", "今日后台镜中之战已完成。")
             return True
         if self._skip_weekly_settlement():
@@ -409,22 +422,25 @@ class PVPTask(BaseBD2Task):
     def background_pvp_pending(self) -> bool:
         return run_history.read_stage(self, BACKGROUND_STAGE).get("state") == "pending"
 
-    def _save_background(self, record, phase):
+    def _save_background(self, record, phase, **evidence):
         with _BACKGROUND_LOCK:
             current = run_history.read_stage(self, BACKGROUND_STAGE)
             if current.get("state") != "pending" or current != record:
                 return
-            state = "pending" if phase == "running" else "done"
+            terminal = phase in ("done", "verified", "balance_verified", "not_started")
+            state = "done" if terminal else "pending"
             run_history.save_stage(self, BACKGROUND_STAGE, state, scope=record["scope"],
-                                   evidence={**record["evidence"], "phase": phase})
+                                   evidence={**record["evidence"], **evidence, "phase": phase})
 
     def note_background_result(self, count) -> None:
         record = run_history.read_stage(self, BACKGROUND_STAGE)
         if (record.get("state") == "pending" and type(count) is int and count > 0
                 and count == record["evidence"].get("count")):
-            self._save_background(record, "done")
+            self._save_background(record, "verified")
 
     def _observe_background_balance(self, record):
+        if record.get("evidence", {}).get("phase") == "partial":
+            return True
         if record["scope"] != str(run_history.day_start_ts()):
             # Refresh can replenish cocktails. Only a result or the lobby indicator is evidence.
             return self.prepare_home("PVP 后台核对")
@@ -434,9 +450,140 @@ class PVPTask(BaseBD2Task):
         if row and record["scope"] == str(run_history.day_start_ts()):
             evidence = record["evidence"]
             before = evidence["balance"]
-            if row.balance == before - evidence["count"] * evidence["multiplier"]:
-                self._save_background(record, "done")
+            if (type(before) is int
+                    and row.balance == before - evidence["count"] * evidence["multiplier"]):
+                self._save_background(record, "balance_verified")
         return True
+
+    def _read_background_indicator(self, frame):
+        boxes = self._quick_vision().ocr_boxes(
+            frame, "PVP 后台进度", relative_roi=BACKGROUND_INDICATOR_ROI, ocr_scale=2,
+        )
+        text = normalize_ocr_text(" ".join(box.name for box in boxes))
+        indicator = parse_background_indicator(text)
+        targets = [box for box in boxes if parse_background_indicator(str(box.name))]
+        if len(targets) == 1:
+            box = targets[0]
+            h, w = frame.shape[:2]
+            point = ((box.x + box.width / 2) / w, (box.y + box.height / 2) / h)
+        else:
+            point = BACKGROUND_INDICATOR_FALLBACK_POINT
+        return indicator, point
+
+    def _background_home(self, frame):
+        self._check_home_center = True
+        return self._read_home_confirmation_signals(frame, "PVP 后台巡检")[0]
+
+    def poll_background_pvp(self, *, allow_claim=True):
+        frame = self.capture_frame()
+        if frame is None or not self._background_home(frame):
+            return "unavailable"
+        indicator, _ = self._read_background_indicator(frame)
+        if indicator is None:
+            return "missing"
+        record = run_history.read_stage(self, BACKGROUND_STAGE)
+        pending = record.get("state") == "pending"
+        expected = record.get("evidence", {}).get("count")
+        self.info_set("PVP 后台进度", format_background_progress(indicator, expected))
+        if indicator.status == "running":
+            if pending:
+                self._save_background(record, "running", done_count=indicator.done,
+                                      observed_total=indicator.total)
+            return "running"
+        if not allow_claim:
+            return "pending"
+        result = self._claim_background_result(record if pending else None)
+        return "done" if result == "verified" else "pending"
+
+    def _claim_background_result(self, record=None):
+        """Open only a twice-confirmed completed icon; persist success after closing the report."""
+        for _ in range(2):
+            previous = None
+            for look in range(2):
+                if look:
+                    self.sleep(.4)
+                frame = self.capture_frame()
+                if frame is None or not self._background_home(frame):
+                    return "not_opened"
+                indicator, point = self._read_background_indicator(frame)
+                if indicator is None or indicator.status != "completed":
+                    return "not_opened"
+                if previous and previous.total != indicator.total:
+                    return "not_opened"
+                previous = indicator
+            sent = self.click_relocating_unsent(
+                lambda: self._click_completed_background_icon()
+            )
+            if sent is False:
+                return "not_opened"
+            deadline = monotonic() + 6.0
+            while monotonic() < deadline:
+                frame = self.capture_frame()
+                boxes = self._quick_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
+                text = normalize_ocr_text(" ".join(box.name for box in boxes))
+                # A different background mode may rotate into the shared icon.
+                cancels = [box for box in boxes if normalize_ocr_text(box.name) == "取消"]
+                if cancels and any(word in text for word in ("停止", "中止", "结束战斗")):
+                    box = cancels[0]
+                    h, w = frame.shape[:2]
+                    self.operate_click((box.x + box.width / 2) / w,
+                                       (box.y + box.height / 2) / h, after_sleep=.5,
+                                       name="取消停止后台战斗")
+                    return "aborted_stop_dialog"
+                if home_popup_kind(text) == "反复战斗结果":
+                    return self._close_background_report(record, frame, boxes, text)
+                self.sleep(.5)
+        return "not_opened"
+
+    def _click_completed_background_icon(self):
+        frame = self.capture_frame()
+        if frame is None or not self._background_home(frame):
+            return False
+        indicator, point = self._read_background_indicator(frame)
+        if indicator is None or indicator.status != "completed":
+            return False
+        return self.operate_click(*point, after_sleep=.5, require_fresh_target=True,
+                                  name="PVP 后台完成图标")
+
+    def _close_background_report(self, record, frame, boxes, text):
+        _, count, summary = home_popup_target("反复战斗结果", frame, boxes)
+        mirror = ("黄金竞技场" not in text and "黄金竞技" not in text
+                  and any(word in text for word in ("胜利分", "斗魂", "攻击战绩")))
+        expected = record.get("evidence", {}).get("count") if record else None
+        closed = False
+        home_frames = 0
+        clicks = 0
+        deadline = monotonic() + 8.0
+        while monotonic() < deadline:
+            if home_popup_kind(text) == "反复战斗结果":
+                home_frames = 0
+                point, _, _ = home_popup_target("反复战斗结果", frame, boxes)
+                if point and clicks < 3:
+                    self.operate_click(*point, after_sleep=.5, require_fresh_target=True,
+                                       name="关闭后台战报")
+                    clicks += 1
+            elif self._background_home(frame):
+                home_frames += 1
+                if home_frames >= 2:
+                    closed = True
+                    break
+            else:
+                home_frames = 0
+            self.sleep(.4)
+            frame = self.capture_frame()
+            boxes = self._quick_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
+            text = normalize_ocr_text(" ".join(box.name for box in boxes))
+        if not closed:
+            return "close_failed"
+        self.info_set("PVP 后台战报", summary or "战报次数未读清")
+        if not mirror:
+            return "other_mode"
+        if record:
+            if type(count) is not int or count != expected:
+                self._save_background(record, "partial", result_count=count, summary=summary)
+                return "partial"
+            self._save_background(record, "verified", result_count=count, summary=summary)
+        return "verified"
 
     def _finish_background_run(self):
         pending = self.background_pvp_pending()
@@ -453,28 +600,23 @@ class PVPTask(BaseBD2Task):
         if max_wait is None:
             max_wait = float(self.config.get("后台 PVP 最长等待分钟", 30)) * 60
         deadline = monotonic() + max(0, max_wait)
-        next_balance_check = monotonic() + 5 * 60
         home_recovered = False
+        missing_frames = 0
         while self.background_pvp_pending():
-            frame = self.capture_frame()
-            signals = self._read_home_confirmation_signals(frame, "PVP 后台等待")
+            state = self.poll_background_pvp()
             record = run_history.read_stage(self, BACKGROUND_STAGE)
             if record.get("state") != "pending":
                 break
-            interval = 25
-            if signals[0]:
-                indicator = self._quick_vision().ocr_text(
-                    frame, "PVP 后台完成标志", relative_roi=(.21, .135, .275, .197), ocr_scale=2,
-                )
-                if all(word in normalize_ocr_text(indicator) for word in ("完成", "自动战斗")):
-                    self._save_background(record, "done")
-                elif monotonic() >= next_balance_check and monotonic() < deadline:
-                    if not self._observe_background_balance(record):
-                        return False
-                    next_balance_check = monotonic() + 5 * 60
-            elif self.dismiss_home_announcement(frame, signals, "PVP 后台等待"):
-                interval = .5
-            elif not home_recovered and monotonic() < deadline:
+            missing_frames = missing_frames + 1 if state == "missing" else 0
+            if missing_frames >= 3:
+                if not self._observe_background_balance(record):
+                    return False
+                if self.background_pvp_pending():
+                    self.info_set("状态", "后台 PVP 图标消失且余额未吻合，可能已中断")
+                    return False
+            elif state == "running":
+                self.info_set("状态", f"PVP 后台进行中 {self.info.get('PVP 后台进度', '')}")
+            elif state == "unavailable" and not home_recovered and monotonic() < deadline:
                 home_recovered = True
                 if not self.prepare_home("PVP 后台等待"):
                     return False
@@ -484,7 +626,7 @@ class PVPTask(BaseBD2Task):
             if remaining <= 0:
                 self.info_set("状态", "后台 PVP 未确认完成")
                 return False
-            self.sleep(min(interval, remaining))
+            self.sleep(min(10, remaining))
         self.info_set("状态", "后台战斗已完成")
         return True
 

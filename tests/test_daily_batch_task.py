@@ -30,6 +30,7 @@ class _ChildTask:
         self.calls = calls
         self.result = result
         self.config = {"启用": False, "保留配置": 1}
+        self.background_pvp_pending = lambda: False
 
     def info_clear(self):
         pass
@@ -99,12 +100,55 @@ class DailyBatchTaskTest(unittest.TestCase):
                     (DailyBatchChild("领取每日及每周奖励", MissionRewardTask),), {},
                 )
                 self.assertTrue(task.run())
-                self.assertEqual(["wait", ("rewards", True)], calls)
+                self.assertEqual(
+                    ["wait", ("rewards", True)] + ([] if finished else ["wait"]), calls,
+                )
                 self.assertEqual(finished, close.run.called)
                 task.config["完成日常后自动关机"] = True
                 with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
                     task._maybe_shutdown_after_daily(["领取每日及每周奖励"])
                 self.assertEqual(finished, shutdown.called)
+
+    def test_background_pvp_continues_selected_children_and_claims_at_home_or_power_tail(self):
+        from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
+
+        class Work:
+            pass
+
+        for power, completed_at_home in ((False, False), (False, True), (True, False)):
+            with self.subTest(power=power, completed_at_home=completed_at_home):
+                calls = []
+                pending = True
+                pvp = mock.Mock()
+                pvp.background_pvp_pending.side_effect = lambda: pending
+
+                def poll(**_):
+                    nonlocal pending
+                    calls.append("poll")
+                    if completed_at_home:
+                        pending = False
+                    return "done" if not pending else "running"
+
+                def wait():
+                    nonlocal pending
+                    calls.append("wait")
+                    pending = False
+                    return True
+
+                pvp.poll_background_pvp.side_effect = poll
+                pvp.wait_background_pvp.side_effect = wait
+                work = _ChildTask("work", calls)
+                close = SimpleNamespace(config={AFTER_DAILY_KEY: power}, run=mock.Mock())
+                task, _ = self.make_task(
+                    {PVPTask: pvp, Work: work, CloseGameTask: close},
+                    (DailyBatchChild("work", Work),), {},
+                )
+                task._finish_child_at_home = mock.Mock(return_value=True)
+                self.assertTrue(task.run())
+                self.assertEqual(("work", True), calls[0])
+                self.assertEqual(1 if completed_at_home else 2, calls.count("poll"))
+                self.assertEqual(power, "wait" in calls)
+                self.assertEqual(power, close.run.called)
 
     def test_settlement_drives_mirror_wars_and_resumes_after_battle_failure(self):
         from src.tasks.auto_scheduler import _any_batch_child_due

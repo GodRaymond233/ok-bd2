@@ -382,6 +382,10 @@ class DailyBatchTask(BaseTask):
                 stop_remaining = child_result is False
                 if not stop_remaining:
                     at_home = self._finish_child_at_home(task)
+                    if at_home:
+                        pvp = self.executor.get_task_by_class(PVPTask)
+                        if pvp is not None and pvp.background_pvp_pending():
+                            pvp.poll_background_pvp(allow_claim=True)
                     if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
                         settled_for_run.append(child.config_key)
             except (TaskDisabledException, FinishedException):
@@ -418,12 +422,24 @@ class DailyBatchTask(BaseTask):
                 self.executor.reset_scene(check_enabled=False)
 
         self.info_set("当前子任务", "-")
+        pvp = self.executor.get_task_by_class(PVPTask)
+        if pvp is not None and pvp.background_pvp_pending():
+            pvp.poll_background_pvp(allow_claim=True)
+            close = self.executor.get_task_by_class(CloseGameTask)
+            close_requested = close is not None and close.config.get(AFTER_DAILY_KEY, False)
+            if pvp.background_pvp_pending() and (
+                self.config.get("完成日常后自动关机", False) or close_requested
+            ):
+                pvp.wait_background_pvp()
         publish_outcome()
         if failed:
             self.info_set("状态", "一键完成日常中止。")
             return False
 
-        self.info_set("状态", "一键完成日常完成。")
+        if pvp is not None and pvp.background_pvp_pending():
+            self.info_set("状态", "其他日常已完成，后台 PVP 仍待核验。")
+        else:
+            self.info_set("状态", "一键完成日常完成。")
         log_task_completion(
             self,
             f"一键完成日常完成：已执行 {len(completed)} 项，跳过 {len(skipped)} 项。",

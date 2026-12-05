@@ -26,6 +26,7 @@ from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.navigator_constants import CHAPTER_HOME_POINT
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
+from src.tasks.pvp_background import format_background_progress, parse_background_indicator
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, SKIP, BattleMenu
 from src.tasks.PVPTask import (
     BACKGROUND_STAGE,
@@ -68,6 +69,7 @@ def pvp_task(**config):
     task.log_warning = Mock()
     task.log_completion = Mock()
     task.sleep = Mock()
+    task.poll_background_pvp = Mock(return_value="missing")
     task._save_flow_diagnostic = Mock()
     return task
 
@@ -537,6 +539,7 @@ class PVPTaskTest(unittest.TestCase):
                 task.info = {}
                 task.info_set = task.info.__setitem__
                 task.log_info = Mock()
+                task.poll_background_pvp = Mock(return_value="missing")
                 task._ensure_pvp_hub = Mock(return_value=not entry_failed)
                 task.auto_return_main_home = Mock(return_value=recovered)
                 task._wait_result_and_leave = Mock()
@@ -994,12 +997,13 @@ class PVPTaskTest(unittest.TestCase):
         self.assertEqual(("background", 40), task._submit_auto_battle(40))
         record = run_history.read_stage(task, BACKGROUND_STAGE)
         self.assertEqual("running", record["evidence"]["phase"])
-        task._read_home_confirmation_signals = Mock(return_value=(True, {}, 240, "抽抽乐"))
-        vision = task._quick_vision = Mock()
-        vision.return_value.ocr_text.return_value = "自动战斗"
+        task.poll_background_pvp.return_value = "running"
         self.assertFalse(task.wait_background_pvp(max_wait=0))
         self.assertTrue(task.background_pvp_pending())
-        vision.return_value.ocr_text.return_value = "完成 自动战斗"
+        def verified():
+            task._save_background(run_history.read_stage(task, BACKGROUND_STAGE), "verified")
+            return "done"
+        task.poll_background_pvp.side_effect = verified
         self.assertTrue(task.wait_background_pvp(max_wait=0))
         self.assertFalse(task.background_pvp_pending())
         self.assertEqual(1, task.operate_click.call_count)
@@ -1007,7 +1011,7 @@ class PVPTaskTest(unittest.TestCase):
     def test_balance_reconciliation_requires_exact_delta_even_after_restart(self):
         task = pvp_task()
         for age, remaining, phase in (
-            (5, 30, "done"), (1000, 39, "running"), (901, 40, "running"),
+            (5, 30, "balance_verified"), (1000, 39, "running"), (901, 40, "running"),
         ):
             evidence = dict(phase="running", count=2, multiplier=5, balance=40, started=2000-age)
             run_history.save_stage(task, BACKGROUND_STAGE, "pending",
@@ -1019,6 +1023,156 @@ class PVPTaskTest(unittest.TestCase):
                 task._observe_background_balance(run_history.read_stage(task, BACKGROUND_STAGE))
             record = run_history.read_stage(task, BACKGROUND_STAGE)
             self.assertEqual(phase, record["evidence"]["phase"])
+
+    def test_background_indicator_uses_valid_actual_counts_and_completion_words(self):
+        for text, expected in (
+            ("0/40 自动战斗", ("running", 0, 40)),
+            ("17/40 自动战斗", ("running", 17, 40)),
+            ("40/40 自动战斗", ("completed", 40, 40)),
+            ("自动战斗 完成", ("completed", None, None)),
+            ("重複戰鬥 完成", ("completed", None, None)),
+            ("反复战斗结束", ("completed", None, None)),
+            ("自动战斗 50/40", ("running", None, None)),
+            ("自动战斗 0/0", ("running", None, None)),
+            ("自动战斗", ("running", None, None)),
+            ("每日任务 已完成 40/40", None),
+        ):
+            with self.subTest(text=text):
+                indicator = parse_background_indicator(text)
+                actual = (indicator.status, indicator.done, indicator.total) if indicator else None
+                self.assertEqual(expected, actual)
+        self.assertEqual("已完成 3/3", format_background_progress(
+            parse_background_indicator("自动战斗 完成"), 3,
+        ))
+
+    def _background_harness(self, *, count=40, mode="mirror", stopped=False, closes=True):
+        task = pvp_task(**{"PVP 后台模式": True})
+        del task.poll_background_pvp
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        stage = ["completed"]
+        frames = {name: np.full((1080, 1920, 3), index, np.uint8)
+                  for index, name in enumerate(("completed", "report", "clean", "stop"))}
+        task.capture_frame = lambda: frames[stage[0]]
+        task._background_home = lambda f: f is frames["completed"] or f is frames["clean"]
+        labels = [box("反复战斗结果", .5, .3), box(f"已完成{count}次的战斗", .5, .4),
+                  box("胜利分" if mode == "mirror" else "黄金竞技场", .5, .45),
+                  box("31胜9负", .5, .5)]
+        vision = Mock()
+        vision.ocr_boxes.side_effect = lambda frame, _, **kw: (
+            [box("自动战斗", .24, .18), box("完成", .24, .16)]
+            if frame is frames["completed"] else labels if frame is frames["report"]
+            else [box("停止后台战斗", .5, .4), box("取消", .4, .6)]
+            if frame is frames["stop"] else []
+        )
+        task._quick_vision = lambda: vision
+
+        def click(*_, name=None, after_sleep=0, **__):
+            if name == "PVP 后台完成图标":
+                stage[0] = "stop" if stopped else "report"
+            elif name == "关闭后台战报" and closes:
+                stage[0] = "clean"
+            elif name == "取消停止后台战斗":
+                stage[0] = "clean"
+            clock.sleep(after_sleep)
+
+        task.operate_click = Mock(side_effect=click)
+        run_history.save_stage(task, BACKGROUND_STAGE, "pending",
+                               scope=str(run_history.day_start_ts()), evidence={
+                                   "phase": "running", "count": 40, "multiplier": 1,
+                                   "balance": 40, "started": 1,
+                               })
+        return task, clock, stage
+
+    def test_background_claim_opens_completed_report_and_verifies_only_after_clean_home(self):
+        for count, mode, stopped, closes, outcome in (
+            (40, "mirror", False, True, "verified"),
+            (12, "mirror", False, True, "partial"),
+            (40, "other", False, True, "other_mode"),
+            (40, "mirror", True, True, "aborted_stop_dialog"),
+            (40, "mirror", False, False, "close_failed"),
+        ):
+            with self.subTest(outcome=outcome):
+                task, clock, stage = self._background_harness(
+                    count=count, mode=mode, stopped=stopped, closes=closes,
+                )
+                record = run_history.read_stage(task, BACKGROUND_STAGE)
+                with patch("src.tasks.PVPTask.monotonic", clock), \
+                     patch("src.utils.home_confirmation._result_close_point",
+                           return_value=(.7, .3)):
+                    self.assertEqual(outcome, task._claim_background_result(record))
+                current = run_history.read_stage(task, BACKGROUND_STAGE)
+                self.assertEqual(outcome != "verified", task.background_pvp_pending())
+                if outcome == "verified":
+                    self.assertEqual("clean", stage[0])
+                    self.assertEqual("verified", current["evidence"]["phase"])
+                if outcome == "partial":
+                    self.assertEqual(12, current["evidence"]["result_count"])
+                    task._observe_background_balance(current)
+                    self.assertTrue(task.background_pvp_pending())
+                names = [c.kwargs["name"] for c in task.operate_click.call_args_list]
+                if stopped:
+                    self.assertEqual(["PVP 后台完成图标", "取消停止后台战斗"], names)
+                self.assertLessEqual(names.count("关闭后台战报"), 3)
+
+    def test_background_running_and_unstable_completion_never_click_the_icon(self):
+        task, _, _ = self._background_harness()
+        running = parse_background_indicator("自动战斗 17/40")
+        task._read_background_indicator = Mock(return_value=(running, (.24, .18)))
+        self.assertEqual("running", task.poll_background_pvp())
+        self.assertEqual("17/40", task.info["PVP 后台进度"])
+        task.operate_click.assert_not_called()
+        task._read_background_indicator.side_effect = [
+            (parse_background_indicator("自动战斗 完成"), (.24, .18)),
+            (running, (.24, .18)),
+        ]
+        self.assertEqual("not_opened", task._claim_background_result())
+        task.operate_click.assert_not_called()
+
+        task, clock, _ = self._background_harness()
+        with patch("src.tasks.PVPTask.monotonic", clock), \
+             patch("src.utils.home_confirmation._result_close_point", return_value=(.7, .3)):
+            self.assertEqual("done", task.poll_background_pvp())
+        self.assertFalse(task.background_pvp_pending())
+
+    def test_background_precheck_prevents_reentry_and_respects_standalone_wait_choice(self):
+        for pending, state, wait in ((False, "running", False), (True, "running", False),
+                                     (True, "missing", True), (False, "pending", False)):
+            with self.subTest(pending=pending, state=state, wait=wait):
+                task = pvp_task(**{"等待后台完成再结束": wait})
+                self.history_path.unlink(missing_ok=True)
+                if pending:
+                    run_history.save_stage(task, BACKGROUND_STAGE, "pending",
+                                           scope=str(run_history.day_start_ts()),
+                                           evidence={"phase": "running", "count": 40})
+                task.poll_background_pvp.return_value = state
+                task.wait_background_pvp = Mock(return_value=True)
+                task._observe_background_balance = Mock()
+                task._ensure_pvp_hub = Mock()
+                self.assertEqual(state != "pending", task.run())
+                self.assertEqual(pending and wait, task.wait_background_pvp.called)
+                task._observe_background_balance.assert_not_called()
+                task._ensure_pvp_hub.assert_not_called()
+
+    def test_missing_indicator_requires_three_home_observations_before_balance_fallback(self):
+        for matched in (True, False):
+            with self.subTest(matched=matched):
+                task, clock, _ = self._background_harness()
+                task.poll_background_pvp = Mock(side_effect=["missing", "unavailable"] +
+                                                 ["missing"] * 3)
+                task.prepare_home = Mock(return_value=True)
+
+                def balance(record):
+                    if matched:
+                        task._save_background(record, "balance_verified")
+                    return True
+
+                task._observe_background_balance = Mock(side_effect=balance)
+                with patch("src.tasks.PVPTask.monotonic", clock):
+                    self.assertEqual(matched, task.wait_background_pvp(max_wait=100))
+                self.assertEqual(5, task.poll_background_pvp.call_count)
+                task._observe_background_balance.assert_called_once()
+                self.assertEqual([10] * 4, clock.sleeps)
 
     def test_skipping_cocktails_closes_menu_before_formation_and_confirms_home(self):
         task = pvp_task()
