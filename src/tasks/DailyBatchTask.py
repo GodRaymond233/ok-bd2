@@ -14,6 +14,7 @@ from src.icons import TaskIcon as FluentIcon
 from src.tasks.ActivityDailyTask import ACTIVITY_DAILY_NAME, ActivityDailyTask
 from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
+from src.tasks.DailySettlementTask import DailySettlementTask
 from src.tasks.DailyTask import DailyTask
 from src.tasks.equipment_daily import EQUIPMENT_DAILY_NAME
 from src.tasks.EquipmentDailyTask import EquipmentDailyTask
@@ -77,6 +78,7 @@ DAILY_BATCH_CHILDREN = (
     DailyBatchChild("公会、小屋、酒馆", DailyTask),
     DailyBatchChild("免费抽抽乐", FreeGachaTask),
     DailyBatchChild("快速狩猎", QuickHuntTask),
+    DailyBatchChild("每日结算", DailySettlementTask),
     DailyBatchChild("广场女神像", SquareGoddessTask),
     DailyBatchChild("跑图", MapCollectionTask),
     DailyBatchChild("跑商", MapTradeTask),
@@ -109,7 +111,7 @@ class DailyBatchTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.name = "一键完成日常"
         self.description = (
-            "按顺序执行已开启的公会、小屋、酒馆、抽抽乐、快速狩猎、"
+            "按顺序执行已开启的公会、小屋、抽抽乐、快速狩猎、每日结算、"
             "广场、跑图、跑商、PVP和每日活动，最后领取每日及每周奖励。"
         )
         self.icon = FluentIcon.COMPLETED
