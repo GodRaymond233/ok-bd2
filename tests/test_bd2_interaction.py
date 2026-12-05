@@ -87,6 +87,25 @@ def make_interaction():
 
 
 class InputTest(unittest.TestCase):
+    def test_invalid_window_context_blocks_pointer_dispatch(self):
+        interaction, _ = make_interaction()
+        interaction.hwnd_window = SimpleNamespace(top_hwnd=0, hwnd=0)
+        self.assertEqual((0, None, None), interaction.target_context())
+        interaction.hwnd_window.hwnd = 12
+        with patch.object(win_input.win32gui, "GetWindowRect",
+                          side_effect=win_input.WindowsError(1400, "window", "gone")):
+            self.assertEqual((12, None, None), interaction.target_context())
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task._input_target_context = lambda: (0., (12, None, None))
+        task.operate = Mock()
+        action = Mock()
+        for block in (False, True):
+            with self.subTest(block=block), self.assertRaises(InputTargetChanged):
+                task._operate_pointer_action(action, block=block, restore_cursor=False)
+        action.assert_not_called()
+        task.operate.assert_not_called()
+
     def test_unsent_retry_uses_one_budget_across_nested_actions(self):
         task = SimpleNamespace(info_set=Mock(), sleep=Mock())
         dispatched = []
@@ -375,7 +394,9 @@ class InputTest(unittest.TestCase):
         for changed in (False, True):
             with self.subTest(changed=changed):
                 interaction, _ = make_interaction()
-                interaction.target_context = Mock(return_value=(123,))
+                interaction.target_context = Mock(
+                    return_value=(123, (0, 0, 100, 100), (0, 0, 100, 100)),
+                )
                 interaction.wait_for_pointer_settle = Mock()
                 original = np.full((32, 32, 3), 100, np.uint8)
                 task = object.__new__(BaseBD2Task)
@@ -431,7 +452,9 @@ class InputTest(unittest.TestCase):
 
     def test_click_retry_uses_the_newly_recognized_target(self):
         interaction, _ = make_interaction()
-        interaction.target_context = Mock(return_value=(123,))
+        interaction.target_context = Mock(
+            return_value=(123, (0, 0, 100, 100), (0, 0, 100, 100)),
+        )
         interaction.wait_for_pointer_settle = Mock()
         task = object.__new__(BaseBD2Task)
         task._executor = SimpleNamespace(interaction=interaction)
@@ -449,7 +472,9 @@ class InputTest(unittest.TestCase):
         for covered in (True, False):
             with self.subTest(covered=covered):
                 interaction, _ = make_interaction()
-                interaction.target_context = Mock(return_value=(123,))
+                interaction.target_context = Mock(
+                    return_value=(123, (0, 0, 100, 100), (0, 0, 100, 100)),
+                )
                 interaction.wait_for_pointer_settle = Mock()
                 interaction.hwnd_window = SimpleNamespace(top_hwnd=123, hwnd=123)
                 interaction.capture = SimpleNamespace(get_abs_cords=lambda x, y: (x, y))
@@ -478,6 +503,9 @@ class InputTest(unittest.TestCase):
 
     def test_background_click_scroll_and_drag_send_only_window_input(self):
         interaction, calls = make_interaction()
+        interaction.target_context = Mock(
+            return_value=(123, (0, 0, 1920, 1080), (0, 0, 1920, 1080)),
+        )
         interaction.set_click_mode_provider(lambda: CLICK_MODE_BACKGROUND)
         with patch.object(PostMessageInteraction, "click", autospec=True) as post:
             interaction.click(320, 540, move_back=True, down_time=0.02)

@@ -62,7 +62,15 @@ def _execute(self):
                 communicate.task.emit(task)
             self._prepare_task_for_run(is_trigger_task)
             if cycled or self._frame is None:
-                if self.next_frame(time_out=4) is None and is_trigger_task:
+                try:
+                    frame = self.next_frame(time_out=4)
+                except CaptureException as error:
+                    if not is_trigger_task:
+                        raise
+                    logger.warning(f"trigger frame unavailable, skip this cycle: {error}")
+                    communicate.capture_error.emit()
+                    frame = None
+                if frame is None and is_trigger_task:
                     logger.info("no frame available, skip remaining trigger tasks")
                     self.trigger_task_index = len(self.trigger_tasks) - 1
                     continue

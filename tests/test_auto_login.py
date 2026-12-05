@@ -5,10 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import numpy as np
+from ok.task.exceptions import CaptureException
+from pywintypes import error as WindowsError
 
 from src.compat.executor_cleanup import _execute, _finish_task
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.scene.BD2Scene import BD2Scene
-from src.tasks.BaseBD2Task import HomeModalStuck
+from src.tasks.BaseBD2Task import FrameContextUnstable, GameFrameUnavailable, HomeModalStuck
 from src.tasks.DailyBatchTask import RUN_MODE_INCOMPLETE, DailyBatchTask
 from src.tasks.DailyTask import DailyTask
 from src.tasks.FreeGachaTask import FreeGachaTask
@@ -18,6 +21,7 @@ from src.tasks.trigger.AutoLoginTask import (
     TOUCH_TO_START_TEMPLATE,
     AutoLoginTask,
     MatchResult,
+    title_boot_screen,
 )
 from tests.helpers.modal_glyph import draw_close_glyph
 
@@ -38,7 +42,157 @@ class AutoLoginTest(unittest.TestCase):
         task.ocr = lambda **_: []
         task.capture_frame = Mock(return_value=np.zeros((108, 192, 3), np.uint8))
         task.operate_click = Mock()
+        task._title_on_screen = Mock(return_value=False)
         return task
+
+    def test_window_instability_preserves_the_switch_and_unknown_errors_propagate(self):
+        unsent_timeout = TimeoutError("锁屏，未发送")
+        unsent_timeout.input_not_dispatched = True
+        for error in (FrameContextUnstable("拖窗"), InputTargetChanged("窗口变化"), unsent_timeout):
+            with self.subTest(error=error):
+                task = self._task()
+                task._enabled = True
+                task._state = "clearing"
+                task._touch_candidate = (.7, .65)
+                task._home_bright_since = 1
+                task.capture_frame.side_effect = error
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=100):
+                    self.assertFalse(task.run())
+                self.assertTrue(task.enabled)
+                self.assertTrue(task.config["_enabled"])
+                self.assertEqual("clearing", task._state)
+                self.assertIsNone(task._touch_candidate)
+                self.assertIsNone(task._home_bright_since)
+                self.assertEqual(102, task._login_retry_not_before)
+                task.capture_frame.reset_mock()
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=101):
+                    task.run()
+                task.capture_frame.assert_not_called()
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=161):
+                    task.run()
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=164):
+                    task.run()
+                task._save_flow_diagnostic.assert_called_once_with("auto_login_window_unstable")
+                task.log_warning.assert_called_once()
+        for error in (ValueError("unknown"), TimeoutError("unclassified"),
+                      WindowsError(5, "window", "denied")):
+            task = self._task()
+            task.dismiss_home_announcement = Mock(side_effect=error)
+            with self.subTest(error=error), self.assertRaises(type(error)):
+                task.run()
+        task = self._task()
+        task.capture_frame.side_effect = RuntimeError("unknown capture bug")
+        with self.assertRaisesRegex(RuntimeError, "unknown capture bug"):
+            task.run()
+        for error in (CaptureException("capture lost"), GameFrameUnavailable("no frame"),
+                      WindowsError(1400, "window", "gone")):
+            task = self._task()
+            task.capture_frame.side_effect = error
+            task.run()
+            self.assertIn(call("阶段", "等待游戏启动"), task.info_set.call_args_list)
+
+    def test_unsent_login_and_download_clicks_are_reobserved_after_backoff(self):
+        for download in (False, True):
+            with self.subTest(download=download):
+                task = self._task()
+                if download:
+                    task._find_update_download_button = Mock(return_value=SimpleNamespace(
+                        x=80, y=60, width=6, height=4,
+                    ))
+                else:
+                    task._match = lambda _, spec: MatchResult(
+                        1. if spec is TOUCH_TO_START_TEMPLATE else -1., (0, 0), (1, 1),
+                    )
+                task.operate_click.side_effect = [InputTargetChanged("未发送"), None]
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=100):
+                    task.run()
+                self.assertEqual(1, task.operate_click.call_count)
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=103):
+                    task.run()
+                self.assertEqual(2, task.capture_frame.call_count)
+                self.assertEqual(2, task.operate_click.call_count)
+                self.assertEqual("downloading" if download else "waiting_loading", task._state)
+                self.assertIsNone(task._esc_home_wait_since)
+                self.assertEqual(0, task._esc_home_attempts)
+
+    def test_complete_window_changes_reset_each_login_state_but_dropouts_do_not(self):
+        for state in ("clearing", "waiting_loading", "modal_stuck", "waiting", "done"):
+            with self.subTest(state=state):
+                task = self._task()
+                task._state = state
+                task._enabled = True
+                task.trigger_interval = 0
+                window = SimpleNamespace(pid=1, hwnd=2)
+                task.executor.device_manager = SimpleNamespace(hwnd_window=window)
+                task._sync_session_window()
+                self.assertEqual((1, 2), task._session_window)
+                task._esc_home_wait_since = 10
+                task._auto_return_home_cooldown_until = 999
+                task._known_popup_attempts = {"old": 4}
+                task._login_retry_not_before = 99999999999
+                window.hwnd = 0
+                task._sync_session_window()
+                self.assertEqual(state, task._state)
+                self.assertEqual(state != "done", bool(task.login_pending))
+                window.pid, window.hwnd = 3, 4
+                self.assertTrue(task.should_trigger())
+                self.assertEqual("waiting", task._state)
+                self.assertEqual((3, 4), task._session_window)
+                self.assertIsNone(task._esc_home_wait_since)
+                self.assertEqual(0, task._auto_return_home_cooldown_until)
+                self.assertEqual({}, task._known_popup_attempts)
+                self.assertEqual(0, task._login_retry_not_before)
+        task = self._task()
+        task._state, task._enabled, task._esc_home_attempts = "clearing", False, 3
+        task.ensure_capture = Mock()
+        task.executor.interaction = SimpleNamespace(on_run=Mock())
+        task.executor.enqueue_onetime_task = Mock()
+        task.enable()
+        self.assertEqual("waiting", task._state)
+        self.assertEqual(0, task._esc_home_attempts)
+
+    def test_title_requires_both_signals_in_their_regions_across_resolutions(self):
+        for width, height in ((1280, 720), (1440, 810), (1600, 900), (1920, 1080), (2560, 1440)):
+            frame = np.zeros((height, width, 3), np.uint8)
+            version = SimpleNamespace(name="v2.40.16(FHD)", x=.14 * width, y=.04 * height,
+                                      width=.15 * width, height=.03 * height)
+            logo = SimpleNamespace(name="BROWN DUST II", x=.60 * width, y=.30 * height,
+                                   width=.24 * width, height=.10 * height)
+            for boxes, expected in (([version, logo], True), ([version], False),
+                                    ([logo], False), ([], False)):
+                with self.subTest(size=(width, height), expected=expected):
+                    self.assertEqual(expected, title_boot_screen(frame, boxes))
+            logo.y = .8 * height
+            self.assertFalse(title_boot_screen(frame, [version, logo]))
+            logo.y, version.y = .3 * height, .8 * height
+            self.assertFalse(title_boot_screen(frame, [version, logo]))
+
+    def test_title_bypasses_stale_modals_and_never_returns_home_during_fade(self):
+        for state, elapsed, expected in (("clearing", 20, "waiting"),
+                                        ("modal_stuck", 20, "waiting"),
+                                        ("waiting_loading", 2, "waiting_loading"),
+                                        ("waiting_loading", 10, "waiting_loading")):
+            with self.subTest(state=state, elapsed=elapsed):
+                task = self._task()
+                task._state = state
+                task._login_clicked_at = 100 - elapsed
+                task._title_on_screen.return_value = True
+                task._retry_title_prompt = Mock(return_value=False)
+                task._wait_browndustx_then_login = Mock(return_value=False)
+                task.dismiss_home_announcement = Mock(return_value=True)
+                task.auto_return_main_home = Mock()
+                with patch("src.tasks.trigger.AutoLoginTask.monotonic", return_value=100):
+                    task.run()
+                self.assertEqual(expected, task._state)
+                task.dismiss_home_announcement.assert_not_called()
+                task.auto_return_main_home.assert_not_called()
+        task = self._task()
+        task._esc_home_wait_since = 1
+        task.auto_return_main_home = Mock()
+        with patch("src.tasks.trigger.AutoLoginTask.title_boot_screen", return_value=True):
+            task.run()
+        self.assertIsNone(task._esc_home_wait_since)
+        task.auto_return_main_home.assert_not_called()
 
     def test_update_download_requires_context_and_a_paired_button(self):
         boxes = [

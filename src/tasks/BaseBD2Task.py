@@ -186,6 +186,14 @@ class HomeModalStuck(RuntimeError):
     """The home overlay is still intercepting input after bounded dismiss attempts."""
 
 
+class FrameContextUnstable(TimeoutError):
+    input_not_dispatched = True
+
+
+class GameFrameUnavailable(RuntimeError):
+    """The capture completed without a game frame."""
+
+
 class BaseBD2Task(BaseTask):
     DEFAULT_MOVE = False
     return_home_after_run = True
@@ -306,9 +314,9 @@ class BaseBD2Task(BaseTask):
                 self._frame_input_context = context
                 break
         else:
-            raise TimeoutError("截图期间游戏窗口或输入环境反复变化，未取得可用游戏画面。")
+            raise FrameContextUnstable("截图期间游戏窗口或输入环境反复变化，未取得可用游戏画面。")
         if frame is None:
-            raise RuntimeError("未能从 BD2 截取画面。")
+            raise GameFrameUnavailable("未能从 BD2 截取画面。")
 
         observe_frame(self, frame)
         scene = getattr(self.executor, "scene", None)
@@ -1302,6 +1310,20 @@ class BaseBD2Task(BaseTask):
             self._update_notice_clicks = 0
         return signals
 
+    def _reset_home_session_state(self):
+        self._auto_return_home_cooldown_until = 0.0
+        self._update_notice_clicks = 0
+        self._next_notice_click = 0.0
+        self._home_modal_unlocated = False
+        self._scene_home_point = None
+        self._check_home_center = False
+        self._blocking_modal_point = None
+        self._blocking_modal_repeats = 0
+        self._last_blocking_modal_at = 0.0
+        self._news_page_back_at = 0.0
+        self._last_home_modal_close_at = 0.0
+        self._reset_home_modal_attempts()
+
     def _reset_home_modal_attempts(self):
         self._home_center_sample = None
         self._known_popup_attempts = {}
@@ -1391,10 +1413,12 @@ class BaseBD2Task(BaseTask):
     ):
         """Retry a single action only when the physical mouse event did not begin."""
         interaction = getattr(self.executor, "interaction", None)
-        if not block or not isinstance(interaction, BD2Interaction):
+        if not isinstance(interaction, BD2Interaction):
             return self.operate(action, block=block, restore_cursor=restore_cursor)
 
         origin = self._input_target_context()
+        if origin[1] is None or origin[1][1] is None:
+            raise InputTargetChanged("游戏窗口不可用，本次操作尚未发送")
         read_frame = getattr(self.executor, "nullable_frame", None)
         reference = read_frame() if read_frame is not None else None
         if reference is None:
@@ -1403,6 +1427,8 @@ class BaseBD2Task(BaseTask):
 
         def guarded_action():
             current = self._input_target_context()
+            if current[1] is None or current[1][1] is None:
+                raise InputTargetChanged("游戏窗口不可用，本次操作尚未发送")
             if interrupted or current[0] != origin[0]:
                 if current[1] != origin[1]:
                     raise InputTargetChanged("等待期间游戏窗口已变化，本次操作尚未发送")
@@ -1415,6 +1441,9 @@ class BaseBD2Task(BaseTask):
                 if on_retry is not None:
                     on_retry()
             return action()
+
+        if not block:
+            return self.operate(guarded_action, block=False, restore_cursor=restore_cursor)
 
         input_retry = UnsentInputRetry()
         while True:

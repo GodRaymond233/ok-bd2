@@ -5,11 +5,13 @@ from time import monotonic
 import cv2
 import numpy as np
 from ok.core.events import communicate
-from ok.task.exceptions import FinishedException, TaskDisabledException
+from ok.task.exceptions import CaptureException, FinishedException, TaskDisabledException
+from pywintypes import error as WindowsError
 
 from src.diagnostics.runtime import task_error
 from src.icons import TaskIcon as FluentIcon
-from src.tasks.BaseBD2Task import BaseBD2Task, HomeModalStuck
+from src.interaction.BD2Interaction import InputTargetChanged
+from src.tasks.BaseBD2Task import BaseBD2Task, GameFrameUnavailable, HomeModalStuck
 from src.tasks.login_gate import login_ready, release_after_login
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.utils import task_vision
@@ -21,6 +23,36 @@ PRELOGIN_STATES = frozenset({"waiting", "browndustx", "waiting_update", "downloa
 DOWNLOAD_PROGRESS_PATTERN = re.compile(
     r"(?<!\d)(?:100(?:[.,]0+)?|\d{1,2}(?:[.,]\d+)?)\s*[%％]"
 )
+TITLE_VERSION_ROI = (0.0, 0.0, 0.40, 0.12)
+TITLE_LOGO_ROI = (0.50, 0.25, 0.95, 0.50)
+TITLE_VERSION_PATTERN = re.compile(r"v\d+\.\d+\.\d+", re.IGNORECASE)
+
+
+def _title_box_in_roi(frame, box, roi):
+    coordinates = [getattr(box, key, None) for key in ("x", "y", "width", "height")]
+    if any(value is None for value in coordinates):
+        return False
+    x, y, width, height = coordinates
+    frame_height, frame_width = frame.shape[:2]
+    return (roi[0] <= (x + width / 2) / frame_width <= roi[2]
+            and roi[1] <= (y + height / 2) / frame_height <= roi[3])
+
+
+def _title_version_visible(frame, boxes):
+    return any(TITLE_VERSION_PATTERN.search(str(getattr(box, "name", "")))
+               and _title_box_in_roi(frame, box, TITLE_VERSION_ROI) for box in boxes)
+
+
+def title_boot_screen(frame, boxes):
+    """The version and game logo must both occupy their title-screen regions."""
+    if not _title_version_visible(frame, boxes):
+        return False
+    return any(
+        ("browndust" in normalize_ocr_text(getattr(box, "name", ""), alnum_only=True)
+         or "棕色尘埃" in str(getattr(box, "name", "")))
+        and _title_box_in_roi(frame, box, TITLE_LOGO_ROI)
+        for box in boxes
+    )
 
 
 def touch_prompt_point(frame, boxes):
@@ -152,6 +184,8 @@ class AutoLoginTask(BaseBD2Task):
         self._match_pause_until = 0.0
         self._news_page_back_attempts = 0
         self._news_page_back_exhausted = False
+        self._window_unstable_since = None
+        self._window_unstable_warned = False
 
     def on_create(self):
         self._enabled = bool(self.config.get("_enabled", True))
@@ -163,7 +197,7 @@ class AutoLoginTask(BaseBD2Task):
         was_enabled = self._enabled
         super().enable()
         self.config["_enabled"] = True
-        if not was_enabled and self._finished:
+        if not was_enabled:
             self._reset_login_state("自动登录已重新启用，等待启动游戏后的画面识别。")
 
     def disable(self):
@@ -181,8 +215,7 @@ class AutoLoginTask(BaseBD2Task):
             if not all(window) or window == self.halted_window:
                 return False
             self.resume_session()
-        if self._finished and self._session_window != self._game_window():
-            self._reset_login_state("游戏窗口已更换，重新确认登录。")
+        self._sync_session_window()
         return not self._finished and monotonic() >= self._login_retry_not_before
 
     @property
@@ -193,6 +226,16 @@ class AutoLoginTask(BaseBD2Task):
         window = getattr(getattr(self.executor, "device_manager", None), "hwnd_window", None)
         return getattr(window, "pid", None), getattr(window, "hwnd", None)
 
+    def _sync_session_window(self):
+        window = self._game_window()
+        if not all(window):
+            return
+        if self._session_window is None:
+            self._session_window = window
+        elif window != self._session_window:
+            self._reset_login_state("游戏窗口已更换，重新确认登录。")
+            self._session_window = window
+
     def check_login_screen(self, frame, *, prompt_visible=False):
         if prompt_visible or self._passes(
             self._match(frame, TOUCH_TO_START_TEMPLATE), TOUCH_TO_START_TEMPLATE,
@@ -201,8 +244,9 @@ class AutoLoginTask(BaseBD2Task):
 
     @property
     def login_pending(self):
+        window = self._game_window()
         return self._enabled and self.halted_window is None and (
-            not self._finished or self._session_window != self._game_window()
+            not self._finished or (all(window) and self._session_window != window)
         )
 
     def halt_session(self):
@@ -224,6 +268,21 @@ class AutoLoginTask(BaseBD2Task):
     def run(self):
         try:
             return self._run_login()
+        except InputTargetChanged as error:
+            if not error.input_not_dispatched:
+                raise
+            return self._on_window_unstable()
+        except TimeoutError as error:
+            if not getattr(error, "input_not_dispatched", False):
+                raise
+            return self._on_window_unstable()
+        except (CaptureException, WindowsError) as error:
+            if isinstance(error, WindowsError) and error.winerror != 1400:
+                raise
+            self._touch_candidate = None
+            self._home_bright_since = None
+            self._set_stage("等待游戏启动")
+            return False
         except HomeModalStuck as error:
             self._state = "modal_stuck"
             self._login_retry_not_before = monotonic() + 60
@@ -231,18 +290,36 @@ class AutoLoginTask(BaseBD2Task):
             self.log_warning(str(error), notify=True)
             return False
 
+    def _on_window_unstable(self):
+        now = monotonic()
+        self._touch_candidate = None
+        self._home_bright_since = None
+        self._login_retry_not_before = now + 2.0
+        self._set_stage("等待游戏窗口稳定")
+        if self._window_unstable_since is None:
+            self._window_unstable_since = now
+        if not self._window_unstable_warned and now - self._window_unstable_since >= 60:
+            self._window_unstable_warned = True
+            self.log_warning("自动登录：游戏窗口或输入环境持续变化，等待稳定后继续。", notify=True)
+            self._save_flow_diagnostic("auto_login_window_unstable")
+        return False
+
     def _run_login(self):
-        if (self.halted_window is not None or self._finished
-                or monotonic() < self._login_retry_not_before):
+        if self.halted_window is not None:
+            return False
+        self._sync_session_window()
+        if self._finished or monotonic() < self._login_retry_not_before:
             return False
         try:
             frame = self.capture_frame()
-        except RuntimeError:
+        except GameFrameUnavailable:
             self._touch_candidate = None
             self._home_bright_since = None
             self._set_stage("等待游戏启动")
             return False
 
+        self._window_unstable_since = None
+        self._window_unstable_warned = False
         now = monotonic()
         signals = self._read_home_confirmation_signals(frame, "登录主页")
         confirmed, hits, brightness, gacha = signals
@@ -258,7 +335,8 @@ class AutoLoginTask(BaseBD2Task):
             self._set_stage("主页确认中")
             if now - self._home_bright_since >= float(self.config.get("主页连续确认秒数", 3.0)):
                 self.mark_logged_in()
-                self._session_window = self._game_window()
+                if self._session_window is None:
+                    self._session_window = self._game_window()
                 self._state = "done"
                 self._set_stage("已完成")
                 self._set_action("首页已稳定，自动登录结束。")
@@ -267,6 +345,20 @@ class AutoLoginTask(BaseBD2Task):
         self._home_bright_since = None
         if self._state != "modal_stuck" and self._login_wait_timed_out(now):
             self._handle_login_wait_timeout(now)
+            return False
+        if (self._state == "waiting_loading" and self._login_clicked_at is not None
+                and (self._login_retry_used or now - self._login_clicked_at > 25)):
+            self._login_retry_used = True
+            self._state = "waiting"
+        title = self._state not in PRELOGIN_STATES and self._title_on_screen(frame)
+        if title and self._state != "waiting_loading":
+            self._reset_login_state("已回到游戏标题画面，重新识别登录。")
+            return self._wait_browndustx_then_login(frame)
+        if title:
+            if (self._login_clicked_at is not None and now - self._login_clicked_at >= 6
+                    and self._retry_title_prompt(frame)):
+                return False
+            self._set_stage("登录加载中")
             return False
         if self.dismiss_home_announcement(frame, signals, "自动登录"):
             self._touch_candidate = None
@@ -277,10 +369,6 @@ class AutoLoginTask(BaseBD2Task):
             return False
         if self._state == "modal_stuck":
             self._reset_login_state("主页弹窗已移除，重新确认游戏画面。")
-        if (self._state == "waiting_loading" and self._login_clicked_at is not None
-                and (self._login_retry_used or now - self._login_clicked_at > 25)):
-            self._login_retry_used = True
-            self._state = "waiting"
         if self._state in PRELOGIN_STATES:
             return self._wait_browndustx_then_login(frame)
 
@@ -384,6 +472,10 @@ class AutoLoginTask(BaseBD2Task):
             self._set_stage("等待更新或登录页")
             self._set_action("Confirm 已处理，等待更新下载提示或 TOUCH TO START。")
         else:
+            if title_boot_screen(frame, boxes):
+                self._esc_home_wait_since = None
+                self._set_stage("游戏启动中")
+                return False
             if self._escape_news_page(frame, boxes=boxes, text=login_text):
                 return False
             if getattr(self, "_news_page_back_exhausted", False):
@@ -399,6 +491,20 @@ class AutoLoginTask(BaseBD2Task):
             f"touch={touch_to_start.score:.3f}, state={self._state}"
         )
         return False
+
+    def _title_on_screen(self, frame):
+        vision = self._quick_vision()
+        boxes = vision.ocr_boxes(
+            frame, "登录标题版本", relative_roi=TITLE_VERSION_ROI, target_height=0,
+            raise_on_error=True,
+        )
+        if not _title_version_visible(frame, boxes):
+            return False
+        boxes += vision.ocr_boxes(
+            frame, "登录标题标志", relative_roi=TITLE_LOGO_ROI, target_height=0,
+            raise_on_error=True,
+        )
+        return title_boot_screen(frame, boxes)
 
     def _handle_browndustx_confirm_match(self, confirm: MatchResult) -> None:
         self._login_retry_used = False
@@ -591,6 +697,8 @@ class AutoLoginTask(BaseBD2Task):
         self._home_bright_since = None
         self._login_clicked_at = monotonic()
         self._login_retry_not_before = 0.0
+        self._esc_home_wait_since = None
+        self._esc_home_attempts = 0
 
     def _login_wait_timed_out(self, now: float) -> bool:
         if self._login_clicked_at is None:
@@ -805,6 +913,7 @@ class AutoLoginTask(BaseBD2Task):
         self._state = "waiting"
         self._home_bright_since = None
         self._login_clicked_at = None
+        self._login_retry_not_before = 0.0
         self._last_confirm_click_at = 0.0
         self._last_download_click_at = 0.0
         self._esc_home_attempts = 0
@@ -815,7 +924,9 @@ class AutoLoginTask(BaseBD2Task):
         self._news_page_back_attempts = 0
         self._news_page_back_exhausted = False
         self._session_window = None
-        self._reset_home_modal_attempts()
+        self._reset_home_session_state()
+        self._window_unstable_since = None
+        self._window_unstable_warned = False
         self._news_page_loop_detected = False
         self._news_page_back_history = []
         self._set_stage("等待登录页")

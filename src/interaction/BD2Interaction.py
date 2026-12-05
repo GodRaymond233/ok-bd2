@@ -9,6 +9,7 @@ import win32con
 import win32gui
 from ok.device.intercation import INPUT, MOUSEINPUT, PostMessageInteraction, SendInput
 from ok.util.logger import Logger
+from pywintypes import error as WindowsError
 from win32api import GetCursorPos, SetCursorPos
 from winerror import ERROR_ACCESS_DENIED
 
@@ -98,10 +99,14 @@ class BD2Interaction(PostMessageInteraction):
             return None
         target = window.top_hwnd or window.hwnd
         # Window messages stay directed at the game while other apps gain focus.
-        return (
-            target,
-            win32gui.GetWindowRect(target), win32gui.GetClientRect(target),
-        )
+        if not target:
+            return target, None, None
+        try:
+            return target, win32gui.GetWindowRect(target), win32gui.GetClientRect(target)
+        except WindowsError as error:
+            if error.winerror != 1400:
+                raise
+            return target, None, None
 
     def post(self, message, wParam=0, lParam=0, hwnd=None):
         target = self.hwnd if hwnd is None else hwnd
@@ -358,9 +363,11 @@ class BD2Interaction(PostMessageInteraction):
                 return
             except Exception as error:
                 if attempt >= attempts:
-                    raise TimeoutError(
+                    timeout = TimeoutError(
                         "鼠标位置无法设置（输入桌面不可用），本次点击尚未发送"
-                    ) from error
+                    )
+                    timeout.input_not_dispatched = True
+                    raise timeout from error
                 logger.warning(f"place cursor retry {attempt}/{attempts}: {error}")
                 time.sleep(0.05)
 

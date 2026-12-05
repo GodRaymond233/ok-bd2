@@ -244,6 +244,30 @@ class InstalledGuardsTest(unittest.TestCase):
 
 
 class ExecutorCleanupTest(unittest.TestCase):
+    def test_pre_run_capture_failure_skips_only_trigger_tasks(self):
+        for trigger in (False, True):
+            with self.subTest(trigger=trigger):
+                executor, task = self.make_executor(trigger=trigger)
+                executor._frame = None
+                task.run = Mock()
+
+                def unavailable(**_):
+                    executor.exit_event.set()
+                    raise executor_cleanup.CaptureException("window unavailable")
+
+                executor.next_frame = unavailable
+                with (
+                    patch.object(executor_cleanup, "communicate") as events,
+                    patch.object(executor_cleanup, "_record_interrupted") as interrupted,
+                ):
+                    executor.execute()
+                self.assertEqual(0 if trigger else 1, task.disable.call_count)
+                self.assertEqual(0 if trigger else 1, interrupted.call_count)
+                task.run.assert_not_called()
+                self.assertFalse(task.running)
+                self.assertIsNone(executor.current_task)
+                events.capture_error.emit.assert_called_once()
+
     def make_executor(self, *, trigger=False):
         executor_cleanup.enable_executor_cleanup()
         executor = object.__new__(TaskExecutor)
