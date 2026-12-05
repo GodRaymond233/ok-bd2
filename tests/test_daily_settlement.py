@@ -305,6 +305,96 @@ class SettlementFlowTest(unittest.TestCase):
         self.assertTrue(self.task._reconcile_settlement(record, view))
         self.assertEqual(self.record["evidence"]["phase"], "verified_soft")
 
+    def test_submission_waits_for_delayed_and_multiple_rewards_or_stable_completion(self):
+        for gap, rewards in ((0.5, 1), (3.0, 1), (0, 0), (0.5, 2)):
+            with self.subTest(gap=gap, rewards=rewards):
+                self.record.clear()
+                clock = [0.0]
+                submitted = [None]
+                dismissed = []
+                page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                              box("0/180", .75, .028), box("0/60", .83, .028))
+                reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+                before = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                                box("6/180", .75, .028), box("0/60", .83, .028))
+                progress = screen(box("正在进行每日结算。"))
+
+                def read():
+                    if submitted[0] is None:
+                        return before
+                    since = dismissed[-1] if dismissed else submitted[0]
+                    elapsed = clock[0] - since
+                    if not dismissed and elapsed < 0.5:
+                        return progress
+                    if len(dismissed) < rewards and elapsed >= gap + 0.5:
+                        return reward
+                    return page
+
+                def click(*_, name=None, **__):
+                    if name == "每日结算 一键进行":
+                        submitted[0] = clock[0]
+                    elif name == "每日结算 关闭奖励":
+                        dismissed.append(clock[0])
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                self.task.sleep.side_effect = sleep
+                self.task._read.side_effect = read
+                self.task.operate_click.side_effect = click
+                self.task._finished = lambda view: view is page
+                rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
+                self.task._counts = lambda _: {**rice, ROW_STONE: 0}
+                self.task._costs = lambda _: {"rice": 6}
+                with patch("src.tasks.DailySettlementTask.monotonic",
+                           side_effect=lambda: clock[0]), \
+                     patch("src.tasks.DailySettlementTask.capture_reward_pages",
+                           side_effect=lambda _task, view, _read: view):
+                    self.assertTrue(self.task._one_click((6, 0), rice, (None, 0, 0), {}))
+                self.assertEqual(rewards, len(dismissed))
+                self.assertEqual("verified", self.record["evidence"]["phase"])
+                if not rewards:
+                    self.assertGreaterEqual(clock[0] - submitted[0], 5.0)
+
+    def test_late_reward_is_dismissed_only_during_current_submission(self):
+        reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+        page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                      box("0/180", .75, .028), box("0/60", .83, .028))
+        data = {"phase": "submitted", "before": [6, 0], "costs": [6, 0]}
+        for recovering in (False, True):
+            with self.subTest(recovering=recovering):
+                self.record.clear()
+                self.task.operate_click.reset_mock()
+                # Two observed reward frames make balance polling return promptly.
+                self.task._read.side_effect = (
+                    [reward, reward, reward, page, page] if not recovering else [reward] * 3
+                )
+                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
+                           side_effect=lambda _task, view, _read: view):
+                    result = self.task._reconcile_settlement(
+                        {"scope": "1", "evidence": data}, reward, recovering=recovering,
+                    )
+                self.assertEqual(not recovering, result)
+                if recovering:
+                    self.task.operate_click.assert_not_called()
+                    self.assertEqual({}, self.record)
+                else:
+                    self.task.operate_click.assert_called_once()
+                    self.assertEqual("verified", self.record["evidence"]["phase"])
+
+    def test_reward_dismissal_keeps_paid_unsent_and_popup_limit_guards(self):
+        reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+        paid = screen(box("购买"), box("取消", .4, .7))
+        for view, sent, popups in ((paid, True, 0), (reward, False, 0), (reward, True, 8)):
+            with self.subTest(paid=view.paid, sent=sent, popups=popups):
+                self.record.clear()
+                self.task._read.return_value = view
+                self.task.operate_click.return_value = sent
+                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
+                           side_effect=lambda _task, view, _read: view):
+                    self.assertIsNone(self.task._dismiss_reward_popup(reward, {}, popups))
+                self.assertEqual({}, self.record)
+
     def test_reserve_drop_is_a_hard_stop_even_when_free_balances_match(self):
         view = Mock(settlement_page=True)
         self.task._stable_balances = lambda _: (view, (0, 0))
@@ -458,6 +548,8 @@ class SettlementScreenTest(unittest.TestCase):
             screen(box("每日结算", 0.18, 0.04), box("键进行", 0.843, 0.949)).settlement_page
         )
         self.assertFalse(screen(box("每日结算", 0.145, 0.031)).settlement_page)
+        self.assertFalse(screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                                box("点击画面即可返回。", .5, .91)).settlement_page)
 
     def test_modal_reads_tabs_caves_and_lock_phrases(self):
         view = screen(

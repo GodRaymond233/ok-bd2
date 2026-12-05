@@ -61,6 +61,10 @@ RICE_STRATEGIES = (
 STONE_STRATEGIES = (STONE_LEAST, *STONE_ORDER, STONE_OFF)
 SETTLEMENT_SUBMISSION = "每日结算资源提交"
 ACKNOWLEDGED_SETTLEMENT = "已人工核对的结算记录号"
+NO_REWARD_SETTLE_CONFIRM_SECONDS = 5.0
+POST_REWARD_SETTLE_CONFIRM_SECONDS = 1.0
+REWARD_CAPTURE_SETTLE_SECONDS = 0.4
+MAX_REWARD_POPUPS = 8
 
 
 def cave_identity(label):
@@ -348,7 +352,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
     def _stable_balances(self, view, timeout=45):
         deadline = monotonic() + timeout
         previous = None
+        reward_frames = 0
         while True:
+            reward_frames = reward_frames + 1 if view.reward_dismiss else 0
+            if reward_frames >= 2:
+                return None
             current = view.balances() if view.settlement_page and not view.paid else None
             if current is not None and current == previous:
                 return view, current
@@ -783,7 +791,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         wait = float(self.config.get("每日结算执行等待秒数", 60))
         deadline = monotonic() + wait
         hard_deadline = deadline + wait
-        popups = 0
+        self._settlement_popups = 0
+        settled_since = None
+        settled_frames = 0
+        view = None
         while monotonic() < deadline:
             view = self._read()
             if view.paid:
@@ -792,28 +803,57 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     self._click(cancel, name="取消付费结算")
                 return self._stop("出现付费提示，已停止结算")
             if view.reward_dismiss:
-                if popups >= 8:
-                    return self._stop("奖励页面持续出现，稍后复核")
-                view = capture_reward_pages(self, view, self._read)
-                if view.paid:
-                    _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
-                    if cancel:
-                        self._click(cancel, name="取消付费结算")
-                    return self._stop("奖励期间出现付费提示")
-                if view.reward_dismiss:
-                    if self._click(view.reward_dismiss, name="每日结算 关闭奖励") is False:
-                        return self._stop("奖励关闭点击未发送")
-                elif not view.settlement_page:
-                    continue
-                popups += 1
-                record = self._record("rewarded", evidence)
+                settled_since, settled_frames = None, 0
+                result = self._dismiss_reward_popup(view, evidence, self._settlement_popups)
+                if result is None:
+                    return False
+                view, rewarded, self._settlement_popups = result
+                record = rewarded or record
+                deadline = min(hard_deadline, monotonic() + wait)
                 continue
             if view.contains("正在进行每日结算") or view.contains("进行中"):
+                settled_since, settled_frames = None, 0
                 deadline = min(hard_deadline, monotonic() + wait)
-            elif view.settlement_page and (popups or self._finished(view)):
-                break
+            elif view.settlement_page and (self._settlement_popups or self._finished(view)):
+                now = monotonic()
+                if settled_since is None:
+                    settled_since = now
+                settled_frames += 1
+                confirm_wait = (
+                    min(POST_REWARD_SETTLE_CONFIRM_SECONDS, wait * 0.25)
+                    if self._settlement_popups
+                    else min(NO_REWARD_SETTLE_CONFIRM_SECONDS, wait * 0.5)
+                )
+                if settled_frames >= 2 and now - settled_since >= confirm_wait:
+                    break
+            else:
+                settled_since, settled_frames = None, 0
             self.sleep(0.5)
-        return self._reconcile_settlement(record, self._read())
+        return self._reconcile_settlement(
+            record, view if view is not None and view.settlement_page else self._read()
+        )
+
+    def _dismiss_reward_popup(self, view, evidence, popups):
+        if popups >= MAX_REWARD_POPUPS:
+            self._stop("奖励页面持续出现，稍后复核")
+            return None
+        # The reward entrance flashes white before its item strip settles.
+        self.sleep(REWARD_CAPTURE_SETTLE_SECONDS)
+        view = self._read()
+        if not view.paid and view.reward_dismiss:
+            view = capture_reward_pages(self, view, self._read)
+        if view.paid:
+            _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
+            if cancel:
+                self._click(cancel, name="取消付费结算")
+            self._stop("奖励期间出现付费提示")
+            return None
+        if not view.reward_dismiss:
+            return view, None, popups
+        if self._click(view.reward_dismiss, name="每日结算 关闭奖励") is False:
+            self._stop("奖励关闭点击未发送")
+            return None
+        return view, self._record("rewarded", evidence), popups + 1
 
     def _probe_resource(self, view, rows):
         # Completed rows have no active menu. Only open an observed icon and
@@ -850,6 +890,20 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return "retry"
 
         ready = self._stable_balances(view)
+        if not recovering and ready is None and phase in ("submitted", "rewarded"):
+            view = self._read()
+            if not view.paid and view.reward_dismiss:
+                result = self._dismiss_reward_popup(
+                    view, data, getattr(self, "_settlement_popups", 0)
+                )
+                if result is None:
+                    return False
+                view, rewarded, self._settlement_popups = result
+                if rewarded:
+                    record = rewarded
+                    data = record["evidence"]
+                    phase = data["phase"]
+                ready = self._stable_balances(self._read())
         view = self._top(ready[0] if ready else self._read())
         after = ready[1] if ready else None
         reserves = data.get("reserves", {})

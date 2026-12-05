@@ -268,6 +268,7 @@ class SettlementScreen:
             and self.button is not None
             and not self.contains("正在进行每日结算")
             and not self.contains("reward")
+            and not self.contains("点击画面即可返回")
             and not self.contains("取消")
             and not self.modal_page
         )
