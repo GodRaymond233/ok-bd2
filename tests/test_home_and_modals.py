@@ -124,6 +124,7 @@ class SceneFixedHomePointTest(unittest.TestCase):
         for text in ("格鲁菲餐厅", "格鲁菲餐厅 Lv.18", "格鲁菲餐厅Lv.18"):
             with self.subTest(text=text):
                 self.assertEqual((0.9365, 0.0555), scene_fixed_home_point(text))
+        self.assertEqual((0.0895, 0.0463), scene_fixed_home_point("游戏卡珍藏集"))
         for text in ("我的小屋", "经营管理", "", None):
             with self.subTest(text=text):
                 self.assertIsNone(scene_fixed_home_point(text))
