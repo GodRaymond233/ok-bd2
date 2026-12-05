@@ -345,54 +345,75 @@ class SettlementTorchFlowTest(unittest.TestCase):
                     task._click.assert_not_called()
                     history.save_stage.assert_not_called()
 
-    def test_reconciles_older_records_by_attribute_and_difficulty(self):
-        for label, count, ok in (
-            ("风之洞穴极难", 0, True),
-            ("风 极难", 0, True),
-            ("水之洞穴极难", 0, False),
-            ("风之洞穴困难", 0, False),
-            ("风之洞穴", 0, False),
-            ("风之洞穴极难", 10, False),
-            ("风之洞穴极难", None, False),
-        ):
-            with self.subTest(label=label, count=count), patch(
+    def test_result_uses_current_balances_without_rechecking_the_spent_cave_label(self):
+        for balances, ok in (((0, 0), True), ((1, 0), True), ((0, 60), False), (None, False)):
+            with self.subTest(balances=balances), patch(
                 "src.tasks.DailySettlementTask.run_history",
             ) as history:
-                history.day_start_ts.return_value = 1.0
-                task = SimpleNamespace(_stop=Mock(return_value=False), info_set=Mock())
                 page = SimpleNamespace(
-                    settlement_page=True, modal_page=False, balances=lambda: (0, 0),
-                    row_sublabel=lambda _row: label, row_count=lambda _row: count,
+                    settlement_page=True, modal_page=False, contains=lambda _label: False,
+                    balances=lambda: balances,
                 )
-                record = {
-                    "scope": "1.0",
-                    "evidence": {"cave": "风之洞穴·极难", "before": [0, 60], "counts": [0, 10]},
-                }
-                self.assertEqual(ok, DailySettlementTask._reconcile_settlement(task, record, page))
+                task = SimpleNamespace(
+                    _wait_page=lambda predicate, _timeout: page if predicate(page) else None,
+                    _stop=Mock(return_value=False), info_set=Mock(),
+                )
+                evidence = {"before": [0, 60], "counts": [0, 10], "cave": "风·极难"}
+                record = {"scope": "1.0", "evidence": evidence}
+                self.assertEqual(
+                    ok, DailySettlementTask._finish_settlement(task, record, (0, 60), 0, 10),
+                )
                 if ok:
                     history.save_stage.assert_called_once_with(
-                        task, SETTLEMENT_SUBMISSION, "done", scope="1.0",
-                        evidence=record["evidence"],
+                        task, SETTLEMENT_SUBMISSION, "done", scope="1.0", evidence=evidence,
                     )
                 else:
                     history.save_stage.assert_not_called()
 
-    def test_existing_pending_is_reconciled_before_any_new_submission(self):
-        page = object()
-        pending = {"state": "pending"}
-        task = SimpleNamespace(
-            _enter_settlement=Mock(return_value=page),
-            _reconcile_settlement=Mock(return_value=False),
-            _spend_torches=Mock(), _one_click=Mock(),
-        )
-        with patch(
-            "src.tasks.DailySettlementTask.run_history.read_stage", return_value=pending,
-        ) as read:
-            self.assertFalse(DailySettlementTask._run_settlement(task))
-        read.assert_called_once_with(task, SETTLEMENT_SUBMISSION)
-        task._reconcile_settlement.assert_called_once_with(pending, page)
-        task._spend_torches.assert_not_called()
-        task._one_click.assert_not_called()
+    def test_old_submission_uses_todays_game_balances_and_continues(self):
+        for scope, balances, stable, proceed in (
+            ("1", (180, 60), False, True),
+            ("2", (180, 0), True, True),
+            ("2", (180, 0), False, False),
+        ):
+            with self.subTest(scope=scope, balances=balances, stable=stable), patch(
+                "src.tasks.DailySettlementTask.run_history",
+            ) as history:
+                page = SimpleNamespace(
+                    settlement_page=True, modal_page=False, contains=lambda _label: False,
+                    balances=lambda: balances,
+                )
+                pending = {"state": "pending", "scope": scope, "evidence": {}}
+                history.day_start_ts.return_value = 2
+                history.stage_owner.return_value = "DailySettlementTask"
+                history.read_stage.return_value = pending
+                task = SimpleNamespace(
+                    _enter_settlement=Mock(return_value=page), _stop=Mock(return_value=False),
+                    _wait_page=Mock(
+                        side_effect=lambda fn, _timeout: page if stable and fn(page) else None,
+                    ),
+                    _spend_torches=Mock(return_value=(None, 0)),
+                    _spend_rice=Mock(return_value=(ROW_HUNT, 30)),
+                    _one_click=Mock(return_value=True), _return_home=Mock(return_value=True),
+                    info_set=Mock(),
+                )
+                self.assertEqual(proceed, DailySettlementTask._run_settlement(task))
+                retire = history.default_store.return_value.retire_stages
+                if proceed:
+                    retire.assert_called_once_with(
+                        "DailySettlementTask", {SETTLEMENT_SUBMISSION: pending},
+                        "依据本轮游戏页面与当前余额重新生成结算计划",
+                    )
+                    task._spend_torches.assert_called_once_with(balances[1])
+                    task._one_click.assert_called_once_with(balances, (ROW_HUNT, 30), (None, 0))
+                else:
+                    retire.assert_not_called()
+                    task._one_click.assert_not_called()
+
+    def test_zero_torches_never_opens_stone_settings(self):
+        task = SimpleNamespace(config={}, info_set=Mock(), _open_stone_settings=Mock())
+        self.assertEqual((None, 0), DailySettlementTask._spend_torches(task, 0))
+        task._open_stone_settings.assert_not_called()
 
 
 class SettlementScreenTest(unittest.TestCase):

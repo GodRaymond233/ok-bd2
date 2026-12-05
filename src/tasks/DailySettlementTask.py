@@ -181,14 +181,25 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         view = self._enter_settlement()
         if view is None:
             return self._stop("点击每日结算入口后未确认页面")
-        pending = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
-        if pending.get("state") == "pending":
-            if not self._reconcile_settlement(pending, view):
-                return False
-            return self._return_home()
         balances = view.balances()
         if balances is None:
             return self._stop("顶部米饭/火把余量读不到，未执行任何消耗")
+
+        pending = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
+        if pending.get("state") == "pending":
+            if pending.get("scope") == str(run_history.day_start_ts()):
+                current = self._wait_page(
+                    lambda page: page.settlement_page and not page.modal_page
+                    and not page.contains("REWARD") and not page.contains("点击画面即可返回")
+                    and page.balances() == balances,
+                    4.0,
+                )
+                if current is None:
+                    return self._stop("游戏结算页面或资源余量尚未稳定，稍后可重新执行")
+            run_history.default_store().retire_stages(
+                run_history.stage_owner(self), {SETTLEMENT_SUBMISSION: pending},
+                "依据本轮游戏页面与当前余额重新生成结算计划",
+            )
         rice_before, torch_before = balances
         self.info_set("每日结算米饭", f"{rice_before}/180")
         self.info_set("每日结算火把", f"{torch_before}/60")
@@ -633,36 +644,31 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             self.info_set("每日结算一键进行", "无弹窗")
 
         if rice_count or torch_count:
-            return self._reconcile_settlement(pending, self._read())
+            return self._finish_settlement(pending, balances, rice_count, torch_count)
         self.info_set("每日结算消耗核对", "无资源消耗")
         return True
 
-    def _reconcile_settlement(self, record, view):
-        evidence = record.get("evidence") or {}
-        before = evidence.get("before")
-        counts = evidence.get("counts")
-        after = view.balances() if view.settlement_page and not view.modal_page else None
-        if (record.get("scope") != str(run_history.day_start_ts()) or after is None
-                or not isinstance(before, list) or not isinstance(counts, list)
-                or len(before) != 2 or len(counts) != 2):
-            return self._stop("存在待核对的结算记录，无法确认本次消耗")
-        for previous, count, current in zip(before, counts, after):
-            if (type(previous) is not int or type(count) is not int or count < 0
-                    or (count > 0 and not 0 <= current <= previous - count)
-                    or (count == 0 and current != previous)):
-                return self._stop("结算后的资源余量与预选次数不符，未重复提交")
-        rice_target = evidence.get("rice_target")
-        if counts[0] and (rice_target not in RICE_ROWS or view.row_count(rice_target) != 0):
-            return self._stop("结算后的米饭次数尚未清零，未重复提交")
-        if counts[1]:
-            expected = stone_cave_identity(evidence.get("cave"))
-            actual = stone_cave_identity(view.row_sublabel(ROW_STONE))
-            if expected is None or actual != expected or view.row_count(ROW_STONE) != 0:
-                return self._stop("结算后的圣石属性、难度或次数未通过核对，未重复提交")
-        self.info_set("每日结算米饭", f"{before[0]}→{after[0]}")
-        self.info_set("每日结算火把", f"{before[1]}→{after[1]}")
+    def _finish_settlement(self, record, before, rice_count, torch_count):
+        def settled(page):
+            if (not page.settlement_page or page.modal_page or page.contains("REWARD")
+                    or page.contains("点击画面即可返回")):
+                return False
+            after = page.balances()
+            if after is None:
+                return False
+            return all(
+                0 <= current <= previous - count if count else current >= previous
+                for current, previous, count in zip(after, before, (rice_count, torch_count))
+            )
+
+        result = self._wait_page(settled, 5.0)
+        if result is None:
+            return self._stop("已提交结算，但暂未看到游戏更新资源余量")
+        after_rice, after_torch = result.balances()
+        self.info_set("每日结算米饭", f"{before[0]}→{after_rice}")
+        self.info_set("每日结算火把", f"{before[1]}→{after_torch}")
         run_history.save_stage(
-            self, SETTLEMENT_SUBMISSION, "done", scope=record["scope"], evidence=evidence,
+            self, SETTLEMENT_SUBMISSION, "done", scope=record["scope"], evidence=record["evidence"],
         )
         self.info_set("每日结算消耗核对", "已核对")
         return True
