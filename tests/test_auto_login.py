@@ -1,9 +1,12 @@
+import json
 import threading
 import unittest
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import cv2
 import numpy as np
 from ok.task.exceptions import CaptureException
 from pywintypes import error as WindowsError
@@ -152,6 +155,14 @@ class AutoLoginTest(unittest.TestCase):
         self.assertEqual(0, task._esc_home_attempts)
 
     def test_title_requires_both_signals_in_their_regions_across_resolutions(self):
+        directory = Path(__file__).parent / "fixtures" / "auto_login"
+        cases = json.loads((directory / "title_screens.json").read_text(encoding="utf-8"))["cases"]
+        for case in cases:
+            with self.subTest(fixture=case["image"]):
+                frame = cv2.imread(str(directory / case["image"]))
+                self.assertIsNotNone(frame)
+                boxes = [SimpleNamespace(**box) for box in case["ocr"]]
+                self.assertTrue(title_boot_screen(frame, boxes))
         for width, height in ((1280, 720), (1440, 810), (1600, 900), (1920, 1080), (2560, 1440)):
             frame = np.zeros((height, width, 3), np.uint8)
             version = SimpleNamespace(name="v2.40.16(FHD)", x=.14 * width, y=.04 * height,

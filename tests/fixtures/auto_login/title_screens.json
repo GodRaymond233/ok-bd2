@@ -1,0 +1,89 @@
+{
+  "source": "BUG-20261205-03 / RPT-20261205-120537-A9692B2A and associated recording",
+  "redaction": "Client-only frames; UID covered by opaque rectangles before import.",
+  "ocr_engine": "ok-script 3.0.17 BaseTask.ocr, PP-OCRv6 small, OpenVINO CPU",
+  "cases": [
+    {
+      "image": "title_starting_client_1920x1080.png",
+      "sha256": "bb4c483f6d9ff367783481f457acb953ddc3fb8cc1a171f8d0772445da346da0",
+      "ocr": [
+        {
+          "name": "v2.40.16(FHD-817:831)",
+          "x": 264,
+          "y": 48,
+          "width": 256,
+          "height": 30
+        },
+        {
+          "name": "Oo",
+          "x": 272,
+          "y": 201,
+          "width": 46,
+          "height": 40
+        },
+        {
+          "name": "BROWNDUSTII",
+          "x": 1138,
+          "y": 309,
+          "width": 510,
+          "height": 152
+        },
+        {
+          "name": "棕色尘埃2",
+          "x": 1154,
+          "y": 435,
+          "width": 141,
+          "height": 39
+        },
+        {
+          "name": "游戏启动中",
+          "x": 1336,
+          "y": 694,
+          "width": 105,
+          "height": 26
+        }
+      ]
+    },
+    {
+      "image": "title_touch_to_start_client_1440x810.png",
+      "sha256": "7cd46bec60caff152f50b1a081f8bf23e64b44554da87f8f0f57d04cbbf86b6f",
+      "ocr": [
+        {
+          "name": "v2.40.16(FHD-817:831)",
+          "x": 200,
+          "y": 36,
+          "width": 190,
+          "height": 21
+        },
+        {
+          "name": "Q",
+          "x": 202,
+          "y": 150,
+          "width": 38,
+          "height": 33
+        },
+        {
+          "name": "BROWNDUSTII",
+          "x": 854,
+          "y": 234,
+          "width": 379,
+          "height": 107
+        },
+        {
+          "name": "棕色尘埃2",
+          "x": 867,
+          "y": 328,
+          "width": 102,
+          "height": 25
+        },
+        {
+          "name": "TOUCH TO START",
+          "x": 895,
+          "y": 505,
+          "width": 293,
+          "height": 44
+        }
+      ]
+    }
+  ]
+}
