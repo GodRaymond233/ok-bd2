@@ -315,6 +315,13 @@ class SettlementScreen:
         }
         return counts.pop() if len(counts) == 1 else None
 
+    def row_completed(self, name: str) -> bool:
+        row = self.row(name)
+        if row is None:
+            return False
+        _, point = self.find("完成", (0.89, row[1] - 0.01, 0.95, row[1] + 0.063))
+        return point is not None
+
     def row_sublabel(self, name: str) -> str:
         row = self.row(name)
         if row is None:
@@ -322,7 +329,7 @@ class SettlementScreen:
         bounds = (0.09, row[1] + 0.020, 0.30, row[1] + 0.060)
         return " ".join(text for text, _, _ in self.labels_in(bounds))
 
-    def balances(self):
+    def balances(self, *, allow_partial=False):
         """Return ``(rice, torch)`` current amounts, or None when unreadable."""
         pairs = []
         for text, x, y in self.labels_in(TOP_BAR_ROI):
@@ -331,6 +338,8 @@ class SettlementScreen:
                 pairs.append((x, y, pair[0], pair[1]))
         rice = next((pair for pair in pairs if pair[3] == 180), None)
         torch = next((pair for pair in pairs if pair[3] == 60), None)
+        if allow_partial:
+            return rice[2] if rice is not None else None, torch[2] if torch is not None else None
         if rice is None or torch is None:
             pairs.sort(key=lambda pair: pair[0])
             if len(pairs) >= 2:

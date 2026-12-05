@@ -345,23 +345,35 @@ class SettlementTorchFlowTest(unittest.TestCase):
                     task._click.assert_not_called()
                     history.save_stage.assert_not_called()
 
-    def test_result_uses_current_balances_without_rechecking_the_spent_cave_label(self):
-        for balances, ok in (((0, 0), True), ((1, 0), True), ((0, 60), False), (None, False)):
-            with self.subTest(balances=balances), patch(
+    def test_result_can_use_completed_row_when_a_reward_toast_covers_one_balance(self):
+        for balances, reward, completed, count, ok in (
+            ((0, 0), False, False, 0, True),
+            ((None, 0), True, True, 0, True),
+            ((None, 0), False, True, 0, False),
+            ((None, 0), True, False, 0, False),
+            ((None, 0), True, True, 30, False),
+            ((180, 0), True, True, 0, False),
+        ):
+            with self.subTest(balances=balances, reward=reward, count=count), patch(
                 "src.tasks.DailySettlementTask.run_history",
             ) as history:
                 page = SimpleNamespace(
                     settlement_page=True, modal_page=False, contains=lambda _label: False,
-                    balances=lambda: balances,
+                    balances=lambda **_: balances,
+                    row_completed=lambda row: completed and row == ROW_HUNT,
+                    row_count=lambda _row: count,
                 )
                 task = SimpleNamespace(
                     _wait_page=lambda predicate, _timeout: page if predicate(page) else None,
                     _stop=Mock(return_value=False), info_set=Mock(),
                 )
-                evidence = {"before": [0, 60], "counts": [0, 10], "cave": "风·极难"}
+                evidence = {"before": [180, 60], "counts": [30, 10], "cave": "风·极难"}
                 record = {"scope": "1.0", "evidence": evidence}
                 self.assertEqual(
-                    ok, DailySettlementTask._finish_settlement(task, record, (0, 60), 0, 10),
+                    ok, DailySettlementTask._finish_settlement(
+                        task, record, (180, 60), (ROW_HUNT, 30), (("风", "极难"), 10),
+                        saw_reward=reward,
+                    ),
                 )
                 if ok:
                     history.save_stage.assert_called_once_with(
@@ -428,6 +440,17 @@ class SettlementScreenTest(unittest.TestCase):
 
     def test_balances_are_unreadable_without_both_pairs(self):
         self.assertIsNone(screen(box("210/180", 0.757, 0.028)).balances())
+
+    def test_completion_toast_is_not_a_balance_and_row_status_is_local(self):
+        view = screen(
+            box("使用火把60／60完成！", .72, .045), box("0/60", .83, .045),
+            box("狩猎场", .17, .12), box("0次", .70, .12), box("完成", .91, .16),
+            box("圣石洞穴", .18, .46), box("10次", .70, .46),
+        )
+        self.assertIsNone(view.balances())
+        self.assertEqual((None, 0), view.balances(allow_partial=True))
+        self.assertTrue(view.row_completed(ROW_HUNT))
+        self.assertFalse(view.row_completed(ROW_STONE))
 
     def test_row_ignores_the_dot_suffix_and_reads_the_count(self):
         view = screen(
