@@ -3,9 +3,15 @@
 from dataclasses import dataclass
 from time import monotonic
 
-from src.tasks.daily_settlement_vision import TITLE_ROI, SettlementScreen
+from src.tasks.daily_settlement_vision import (
+    SETTLEMENT_ENTRY_REFERENCE_POINT,
+    TITLE_ROI,
+    SettlementScreen,
+)
 
 CHALLENGE_TITLE = "x?挑战玩法"
+CHALLENGE_CLICK_RETRY_SECONDS = 2.0
+CHALLENGE_CLICK_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -42,15 +48,24 @@ def challenge_row(view, name):
 
 def open_challenge_row(task, name) -> ChallengeRow | None:
     """Leave the named, twice-confirmed row on screen for the caller."""
-    if not task.prepare_home("挑战玩法入口"):
-        return None
-    frame = task.capture_frame()
-    if not task._frame_confirms_home(frame, "挑战玩法入口"):
-        return None
-    _, entry = read_screen(task, frame).find("每日结算", (0.04, 0.15, 0.28, 0.30))
-    if not entry or task.operate_click(*entry, after_sleep=0.5) is False:
-        return None
-    tab_clicked = False
+    view = read_screen(task, task.capture_frame())
+    if not (view.settlement_page or view.find(CHALLENGE_TITLE, TITLE_ROI)[1]):
+        if not task.prepare_home("挑战玩法入口"):
+            return None
+
+        def enter():
+            frame = task.capture_frame()
+            if not task._frame_confirms_home(frame, "挑战玩法入口"):
+                return False
+            _, entry = read_screen(task, frame).find(".{0,2}每日结算", (0.04, 0.12, 0.30, 0.37))
+            if entry:
+                return task.operate_click(*entry, after_sleep=0.5)
+            return task._click_reference(*SETTLEMENT_ENTRY_REFERENCE_POINT, after_sleep=0.5)
+
+        if task.click_relocating_unsent(enter) is False:
+            return None
+    tab_clicks = 0
+    last_tab_click = float("-inf")
     previous = None
     deadline = monotonic() + 12
     while monotonic() < deadline:
@@ -59,13 +74,20 @@ def open_challenge_row(task, name) -> ChallengeRow | None:
         if row and previous and row.balance == previous.balance:
             return row
         previous = row
-        if not tab_clicked and view.find("每日结算", TITLE_ROI)[1] and view.settlement_page:
+        if (view.settlement_page and tab_clicks < CHALLENGE_CLICK_ATTEMPTS
+                and monotonic() - last_tab_click >= CHALLENGE_CLICK_RETRY_SECONDS):
             # Second tab is the crossed-swords icon in the user's settlement capture.
-            if task.operate_click(0.09, 0.23, after_sleep=0.5) is False:
+            def switch_tab():
+                current = read_screen(task, task.capture_frame())
+                if not current.settlement_page:
+                    return True
+                return task.operate_click(0.09, 0.23, after_sleep=0.5)
+
+            if task.click_relocating_unsent(switch_tab) is False:
                 return None
-            tab_clicked = True
-        else:
-            task.sleep(0.35)
+            tab_clicks += 1
+            last_tab_click = monotonic()
+        task.sleep(0.35)
     return None
 
 

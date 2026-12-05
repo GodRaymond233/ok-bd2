@@ -18,10 +18,12 @@ from src.tasks.BaseBD2Task import (
     RANK_OVERLAY_TITLES,
     RECENT_CARTRIDGE_SPECIAL_PAGE_MAX_ACTIONS,
     BaseBD2Task,
-    CartridgeSpecialPageResult,
 )
 from src.tasks.challenge_page import (
+    CHALLENGE_CLICK_ATTEMPTS,
+    CHALLENGE_CLICK_RETRY_SECONDS,
     CHALLENGE_TITLE,
+    challenge_row,
     open_challenge_row,
     read_screen,
     return_from_challenge,
@@ -199,7 +201,7 @@ class PVPTask(BaseBD2Task):
                 "loading 消失等待秒数": 35.0,
                 "允许使用非免费鸡尾酒": False,
                 "挑战玩法余量预检": True,
-                "PVP 入口": QUICK_ROUTE,
+                "PVP 入口": CHALLENGE_ROUTE,
                 "PVP 后台模式": False,
                 "等待后台完成再结束": True,
                 "后台 PVP 最长等待分钟": 30,
@@ -207,7 +209,7 @@ class PVPTask(BaseBD2Task):
         )
         self.config_type["竞技场战斗倍数"] = {"min": 1, "max": 40, "step": 1}
         self.config_type["PVP 入口"] = {
-            "type": "drop_down", "options": [QUICK_ROUTE, CHALLENGE_ROUTE],
+            "type": "drop_down", "options": [CHALLENGE_ROUTE, QUICK_ROUTE],
         }
         self.config_type["后台 PVP 最长等待分钟"] = {"min": 1, "max": 120, "step": 1}
         self.config_description.update(
@@ -218,6 +220,7 @@ class PVPTask(BaseBD2Task):
                     "开战提示 AP 不足时降到 1 倍重试。"
                 ),
                 "PVP OCR 阈值": "镜中之战流程 OCR 使用的最低可信度。",
+                "PVP 入口": "默认从每日结算的挑战玩法直达，未确认入场时回退快速切换卡带。",
                 "PVP 后台模式": "仅用免费鸡尾酒，开战回到主页后继续一键日常。",
                 "等待后台完成再结束": "单独运行时等待后台战斗结果。",
                 "PVP 结算基准等待分钟": "1 倍自动战斗结算最长等待时间，实际等待为该值除以倍率。",
@@ -267,7 +270,8 @@ class PVPTask(BaseBD2Task):
         self.log_info(f"镜中之战：目标倍率 {target_multiplier}。")
 
         self._direct_formation = False
-        direct = self.config.get("PVP 入口") == CHALLENGE_ROUTE
+        direct = self.config.get("PVP 入口", CHALLENGE_ROUTE) == CHALLENGE_ROUTE
+        landing = None
         if direct or self.config.get("挑战玩法余量预检", True):
             row = open_challenge_row(self, "镜中之战")
             if row and row.balance == 0 and not self._allow_paid_cocktail():
@@ -277,13 +281,16 @@ class PVPTask(BaseBD2Task):
                 self.info_set("PVP 跳过原因", "免费鲜血鸡尾酒已耗尽")
                 self.info_set("状态", "挑战玩法确认免费鲜血鸡尾酒已耗尽，已跳过。")
                 return True
-            landing = None
-            if direct and row and self.operate_click(*row.go_point, after_sleep=.8) is not False:
-                landing = self._wait_direct_landing()
+            if direct and row:
+                landing = self._enter_pvp_from_challenge()
                 self._direct_formation = landing == "formation"
             if landing is None and not return_from_challenge(self):
                 return False
-        if not self._direct_formation and not self._ensure_pvp_hub():
+            if direct and landing is None:
+                self.log_info("镜中之战：挑战玩法直达未确认入场，回退快速切换卡带。")
+        if landing == "hub":
+            self._clear_pvp_hub_notice_if_present()
+        if landing is None and not self._ensure_pvp_hub():
             if self._skip_weekly_settlement():
                 return self._return_home_after_settlement()
             self.info_set("状态", "镜中之战失败：未能进入 PVP 箱庭。")
@@ -347,27 +354,42 @@ class PVPTask(BaseBD2Task):
         self.info_set("状态", "镜中之战结算期间返回主页失败。")
         return False
 
+    def _enter_pvp_from_challenge(self) -> str | None:
+        for _ in range(CHALLENGE_CLICK_ATTEMPTS):
+            def enter():
+                view = read_screen(self, self.capture_frame())
+                if not view.find(CHALLENGE_TITLE, (.07, .005, .26, .065))[1]:
+                    return True
+                row = challenge_row(view, "镜中之战")
+                if not row or view.paid or (row.balance == 0 and not self._allow_paid_cocktail()):
+                    return False
+                return self.operate_click(
+                    *row.go_point, after_sleep=CHALLENGE_CLICK_RETRY_SECONDS,
+                    name="镜中之战 立刻前往",
+                )
+
+            if self.click_relocating_unsent(enter) is False:
+                return None
+            view = read_screen(self, self.capture_frame())
+            if not view.find(CHALLENGE_TITLE, (.07, .005, .26, .065))[1]:
+                return self._wait_direct_landing()
+        return None
+
     def _wait_direct_landing(self) -> str | None:
-        hub_frames = 0
-        landing = None
+        landing = "hub"
 
-        def ready():
-            nonlocal hub_frames, landing
-            frame = self.capture_frame()
-            if frame is not None and self._passes(self._match(frame, PVP_MEDALS_TEMPLATE),
-                                                  PVP_MEDALS_TEMPLATE):
-                hub_frames += 1
-                landing = "hub" if hub_frames >= 2 else None
-            else:
-                hub_frames = 0
-                formation = frame is not None and is_pvp_formation(read_screen(self, frame))
-                landing = "formation" if formation else None
-            return landing is not None
+        def formation_ready(frame):
+            nonlocal landing
+            if frame is not None and is_pvp_formation(read_screen(self, frame)):
+                landing = "formation"
+                return True
+            return False
 
-        phase = self._handle_recent_cartridge_special_pages(
-            timeout=float(self.config.get("PVP 入场等待秒数", 30)), entry_ready=ready,
-        )
-        if phase != CartridgeSpecialPageResult.BLOCKED and ready():
+        if self._wait_for_pvp_hub_clearing_overlays(
+            float(self.config.get("PVP 入场等待秒数", 30)),
+            phase="PVP 直达入场", diagnostic="pvp_direct_entry_failed",
+            entry_ready=formation_ready,
+        ):
             return landing
         return None
 
@@ -551,6 +573,7 @@ class PVPTask(BaseBD2Task):
         phase: str,
         diagnostic: str,
         interval: float = 0.5,
+        entry_ready=None,
     ) -> bool:
         """Clear paired special-page controls before accepting a stable PVP hub."""
         end_at = monotonic() + max(0.0, timeout)
@@ -635,6 +658,8 @@ class PVPTask(BaseBD2Task):
                 continue
 
             candidate = None
+            if entry_ready is not None and entry_ready(frame):
+                return True
             self.info_set("当前阶段", "确认 PVP 箱庭")
             hub = self._match(frame, PVP_MEDALS_TEMPLATE)
             last_hub_score = hub.score

@@ -371,7 +371,7 @@ class NativeWidgetsTest(unittest.TestCase):
             "启用": True,
             "竞技场战斗倍数": 40,
             "PVP 后台模式": False,
-            "PVP 入口": "快速切换卡带",
+            "PVP 入口": "挑战玩法直达",
             "允许使用非免费鸡尾酒": False,
             "等待后台完成再结束": True,
             "挑战玩法余量预检": True,

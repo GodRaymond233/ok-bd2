@@ -20,7 +20,7 @@ from src.tasks.BaseBD2Task import (
     CartridgeSpecialPageResult,
 )
 from src.tasks.BD2MapCollectionProbeTask import BD2MapCollectionProbeTask
-from src.tasks.challenge_page import ChallengeRow
+from src.tasks.challenge_page import ChallengeRow, open_challenge_row
 from src.tasks.map_trade.models import MatchResult, ScreenState
 from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.navigator_constants import CHAPTER_HOME_POINT
@@ -29,6 +29,7 @@ from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, SKIP, BattleMenu
 from src.tasks.PVPTask import (
     BACKGROUND_STAGE,
+    CHALLENGE_ROUTE,
     PVP_AUTO_BATTLE_CANCEL_SCREEN_ROI,
     PVP_AUTO_BATTLE_CLICK_REFERENCE,
     PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS,
@@ -46,6 +47,7 @@ from src.tasks.PVPTask import (
     PVP_RESULT_CLOSE_SCREEN_POINT,
     PVP_RESULT_SCREEN_ROI,
     PVP_STAGE_CLICK_REFERENCE_OFFSET,
+    QUICK_ROUTE,
     REFERENCE_HEIGHT,
     REFERENCE_WIDTH,
     TEMPLATE_DIR,
@@ -54,11 +56,12 @@ from src.tasks.PVPTask import (
 from src.tasks.SquareGoddessTask import SquareGoddessTask
 from src.utils import task_vision
 from tests.helpers import FakeClock
+from tests.test_daily_settlement import box, screen
 
 
 def pvp_task(**config):
     task = object.__new__(PVPTask)
-    task.config = {"挑战玩法余量预检": False, **config}
+    task.config = {"挑战玩法余量预检": False, "PVP 入口": QUICK_ROUTE, **config}
     task.info = {}
     task.info_set = task.info.__setitem__
     task.log_info = Mock()
@@ -529,7 +532,8 @@ class PVPTaskTest(unittest.TestCase):
         for entry_failed, ap_retry, recovered in cases:
             with self.subTest(entry_failed=entry_failed, ap_retry=ap_retry, recovered=recovered):
                 task = object.__new__(PVPTask)
-                task.config = {"竞技场战斗倍数": 40, "挑战玩法余量预检": False}
+                task.config = {"竞技场战斗倍数": 40, "挑战玩法余量预检": False,
+                               "PVP 入口": QUICK_ROUTE}
                 task.info = {}
                 task.info_set = task.info.__setitem__
                 task.log_info = Mock()
@@ -859,41 +863,130 @@ class PVPTaskTest(unittest.TestCase):
         for balance, landing, recovered, expected in (
             (0, None, True, True), (40, "formation", False, True),
             (40, "hub", False, True), (40, None, True, True), (40, None, False, False),
+            (None, None, True, True),
         ):
-            task = pvp_task(**{"PVP 入口": "挑战玩法直达"})
-            row = ChallengeRow(balance, 40, (.89, .14))
-            task.operate_click = Mock()
-            task._wait_direct_landing = Mock(return_value=landing)
+            task = pvp_task()
+            task.config.pop("PVP 入口")
+            row = ChallengeRow(balance, 40, (.89, .14)) if balance is not None else None
+            task._enter_pvp_from_challenge = Mock(return_value=landing)
+            task._clear_pvp_hub_notice_if_present = Mock()
             task._ensure_pvp_hub = Mock(return_value=True)
             task._start_auto_battle = Mock(return_value=("started", 1))
             task._wait_result_and_leave = Mock(return_value=True)
             with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
                  patch("src.tasks.PVPTask.return_from_challenge", return_value=recovered) as leave:
                 self.assertIs(task.run(), expected)
-            self.assertEqual(not balance, bool(task.info.get("PVP 鸡尾酒耗尽")))
-            self.assertEqual(bool(balance), task.operate_click.called)
+            self.assertEqual(balance == 0, bool(task.info.get("PVP 鸡尾酒耗尽")))
+            self.assertEqual(bool(balance), task._enter_pvp_from_challenge.called)
             self.assertEqual(landing is None, leave.called)
             self.assertEqual(landing == "formation", task._direct_formation)
-            self.assertEqual(bool(balance and expected and landing != "formation"),
+            self.assertEqual(bool(balance != 0 and expected and landing is None),
                              task._ensure_pvp_hub.called)
-            self.assertEqual(int(bool(balance and expected)), task._start_auto_battle.call_count)
+            self.assertEqual(landing == "hub", task._clear_pvp_hub_notice_if_present.called)
+            self.assertEqual(int(bool(balance != 0 and expected)),
+                             task._start_auto_battle.call_count)
+
+    def test_direct_go_relocates_swallowed_clicks_and_bounds_retries(self):
+        for swallowed in (1, 3):
+            with self.subTest(swallowed=swallowed):
+                task = pvp_task(**{"PVP 入口": CHALLENGE_ROUTE})
+                task.capture_frame = Mock()
+                task.operate_click = Mock(return_value=True)
+                task._wait_direct_landing = Mock(return_value="hub")
+                challenge = screen(box("挑战玩法", .18, .04), box("镜中之战", .2, .12),
+                                   box("40/40", .78, .14), box("立刻前往", .89, .14))
+                moved = screen(box("挑战玩法", .18, .04), box("镜中之战", .2, .12),
+                               box("40/40", .78, .14), box("立刻前往", .91, .14))
+
+                def read(*_):
+                    count = task.operate_click.call_count
+                    return screen() if count > swallowed else moved if count else challenge
+
+                with patch("src.tasks.PVPTask.read_screen", side_effect=read):
+                    self.assertEqual("hub" if swallowed == 1 else None,
+                                     task._enter_pvp_from_challenge())
+                self.assertEqual(2 if swallowed == 1 else 3, task.operate_click.call_count)
+                self.assertEqual((.89, .14), task.operate_click.call_args_list[0].args)
+                self.assertEqual((.91, .14), task.operate_click.call_args_list[1].args)
+                self.assertEqual(swallowed == 1, task._wait_direct_landing.called)
+
+    def test_challenge_navigation_reuses_pages_and_retries_the_tab_on_fresh_frames(self):
+        settlement = screen(box("每日结算", .18, .04), box("一键进行", .81, .95))
+        challenge = screen(box("挑战玩法", .18, .04), box("镜中之战", .2, .12),
+                           box("40/40", .78, .14), box("立刻前往", .89, .14),
+                           box("恶魔城救赎之塔", .2, .34),
+                           box("10/10", .78, .36), box("立刻前往", .89, .36))
+        home = screen(box("x每日结算", .2, .33))
+        for initial, swallowed, name in (
+            (home, 0, "镜中之战"), (screen(), 0, "救赎之塔"),
+            (settlement, 1, "镜中之战"), (challenge, 0, "救赎之塔"),
+            (settlement, 3, "镜中之战"),
+        ):
+            with self.subTest(initial=initial.text, swallowed=swallowed, name=name):
+                task = pvp_task()
+                task.prepare_home = Mock(return_value=True)
+                task._frame_confirms_home = Mock(return_value=True)
+                task.capture_frame = Mock()
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                current = [initial]
+                tabs = []
+
+                def click(x, y, after_sleep=0):
+                    if (x, y) == (.09, .23):
+                        tabs.append(clock.now)
+                        if len(tabs) > swallowed:
+                            current[0] = challenge
+                    else:
+                        current[0] = settlement
+                    clock.sleep(after_sleep)
+
+                task.operate_click = Mock(side_effect=click)
+                task._click_reference = Mock(side_effect=lambda *_, **kw: click(.2, .18, **kw))
+                with patch("src.tasks.challenge_page.monotonic", clock), \
+                     patch("src.tasks.challenge_page.read_screen",
+                           side_effect=lambda *_: current[0]):
+                    row = open_challenge_row(task, name)
+                self.assertEqual(swallowed < 3, row is not None)
+                if initial in (settlement, challenge):
+                    task.prepare_home.assert_not_called()
+                else:
+                    task.prepare_home.assert_called_once()
+                self.assertLessEqual(len(tabs), 3)
+                self.assertTrue(all(b - a >= 2 for a, b in zip(tabs, tabs[1:])))
+                if initial is challenge:
+                    task.operate_click.assert_not_called()
+                if row:
+                    self.assertEqual(40 if name == "镜中之战" else 10, row.balance)
 
     def test_direct_landing_requires_consecutive_hub_frames_and_overlay_clearance(self):
-        task = pvp_task()
-        task.capture_frame = Mock(side_effect=["hub", None, "hub", "hub", "hub"])
-        task._match = lambda frame, spec: frame
-        task._passes = lambda frame, spec: frame == "hub" and spec == PVP_MEDALS_TEMPLATE
-
-        def overlays(*, entry_ready, **_):
-            self.assertEqual([False, False, False, True], [entry_ready() for _ in range(4)])
-            return CartridgeSpecialPageResult.HANDLED
-
-        task._handle_recent_cartridge_special_pages = overlays
-        self.assertEqual("hub", task._wait_direct_landing())
-        task._handle_recent_cartridge_special_pages = Mock(
-            return_value=CartridgeSpecialPageResult.BLOCKED
-        )
-        self.assertIsNone(task._wait_direct_landing())
+        for landing in ("hub", "formation", None):
+            with self.subTest(landing=landing):
+                task = pvp_task(**{"PVP 入场等待秒数": 8})
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                task.capture_frame = Mock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+                task.operate_click = Mock(
+                    side_effect=lambda *_, **kw: clock.sleep(kw["after_sleep"]),
+                )
+                pages = [boxes("赛季奖励", "点击画面即可返回"), boxes("段位下滑", "确认")]
+                task._pvp_special_page_ocr_boxes = lambda *_, **__: (
+                    pages[min(task.operate_click.call_count, 1)] if landing is None
+                    else pages[task.operate_click.call_count]
+                    if task.operate_click.call_count < 2 else []
+                )
+                task._match = Mock(return_value=SimpleNamespace(score=.99))
+                # A missing hub frame resets the stable observation window.
+                task._passes = Mock(side_effect=[True, False] + [True] * 20)
+                with patch("src.tasks.PVPTask.monotonic", clock), \
+                     patch("src.tasks.PVPTask.read_screen"), \
+                     patch("src.tasks.PVPTask.is_pvp_formation", side_effect=lambda _: (
+                         landing == "formation" and task.operate_click.call_count >= 2
+                     )):
+                    self.assertEqual(landing, task._wait_direct_landing())
+                self.assertEqual(3 if landing is None else 2, task.operate_click.call_count)
+                if landing == "hub":
+                    self.assertGreaterEqual(task._match.call_count, 7)
 
     def test_standalone_wait_timeout_and_completion_resume_the_same_record(self):
         task = auto_battle_harness(**{"PVP 后台模式": True})
