@@ -71,8 +71,31 @@ class NativeWidgetsTest(unittest.TestCase):
         ):
             dialog = VoicePatchDialog()
             self.assertFalse(dialog.download.isEnabled())
+            self.assertTrue(dialog.uninstall.isHidden())
+            # An empty leftover manifest must keep uninstall hidden and disabled.
+            import json
+
+            dialog.manifest_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "game_dir": str(directory),
+                        "files": {},
+                        "owns_bepinex": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dialog.refresh()
+            self.assertFalse(dialog.uninstall.isEnabled())
+            self.assertTrue(dialog.uninstall.isHidden())
+            dialog.mode_group._pick(1)
+            self.assertEqual("HybridFallback", dialog._selected_mode)
             dialog.consent.setChecked(True)
             self.assertTrue(dialog.download.isEnabled())
+            with patch("src.ui.voice_patch_dialog.os.startfile", side_effect=OSError("missing")):
+                dialog._open_game_folder()
+            self.assertIn("无法打开", dialog.status.text())
             executor.paused = False
             dialog.download.click()
             backend.assert_not_called()
@@ -80,6 +103,7 @@ class NativeWidgetsTest(unittest.TestCase):
             dialog.download.click()
             self.assertTrue(started.wait(2))
             self.assertFalse(dialog.download.isEnabled())
+            self.assertFalse(dialog.cancel_button.isHidden())
             event = QCloseEvent()
             dialog.closeEvent(event)
             self.assertFalse(event.isAccepted())
@@ -91,6 +115,7 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertIn("取消", dialog.status.text())
             executor.release_exclusive.assert_called_once_with(dialog.OWNER)
             self.assertTrue(dialog.download.isEnabled())
+            self.assertFalse(dialog.grab().isNull())
             dialog.close()
             dialog.deleteLater()
 

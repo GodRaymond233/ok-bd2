@@ -1,28 +1,71 @@
+from __future__ import annotations
+
 import os
 import threading
 from pathlib import Path
 
 from ok import og
-from ok.ui.qt.kit import Button, ComboBox, Label, theme
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QPainter
+from ok.ui.qt.kit import (
+    Button,
+    Card,
+    Label,
+    OptionGroup,
+    Pill,
+    ProgressRing,
+    StatusDot,
+    Switch,
+    confirm,
+    theme,
+)
+from ok.ui.qt.kit import (
+    icon as kit_icon,
+)
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
-    QProgressBar,
+    QLabel,
+    QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
 from src.compat.voice_patch import (
-    MODES,
+    BASE_HASHES,
+    PLUGIN,
     import_local_voice_patch,
     inspect_voice_patch,
     install_voice_patch,
+    manifest_has_managed_files,
     set_voice_patch_mode,
     uninstall_voice_patch,
 )
+
+MODE_CHOICES = (
+    (
+        "FullOriginal",
+        "原版语音",
+        "优先恢复谷歌版老声优日配；纯新角色无原版语音包时自动回退新版",
+        "推荐",
+    ),
+    (
+        "HybridFallback",
+        "混搭模式",
+        "保留新版已重录的有效语音，仅将 ≤ 50 KB 的静音空包补回原版",
+        None,
+    ),
+    (
+        "OfficialR18",
+        "官方默认",
+        "使用 002 无和谐客户端默认语音逻辑，不重定向语音路径",
+        None,
+    ),
+)
+MODE_KEYS = tuple(key for key, *_ in MODE_CHOICES)
+DEFAULT_HINT = "首次加载原版语音时，游戏会自动从官方 CDN 拉取缓存，进场可能略慢几秒。"
 
 
 class PatchWorker(QThread):
@@ -42,131 +85,594 @@ class PatchWorker(QThread):
             self.error = str(error)
 
 
+class _TintedBanner(QFrame):
+    """Subtle rounded callout bar painted directly from theme tokens."""
+
+    def __init__(self, tone: str = "warning", parent=None):
+        super().__init__(parent)
+        self._tone = tone
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(14, 10, 14, 10)
+        self._layout.setSpacing(8)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        self._icon = QLabel(self)
+        self._icon.setFixedSize(16, 18)
+        self._icon.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
+        self.message = Label("", "secondary", self, word_wrap=True)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        top.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignTop)
+        top.addWidget(self.message, 1, Qt.AlignmentFlag.AlignTop)
+        self._layout.addLayout(top)
+        theme.changed.connect(self._refresh_visuals)
+        self._refresh_visuals()
+
+    def body_layout(self) -> QVBoxLayout:
+        return self._layout
+
+    def set_banner(self, tone: str, text: str) -> None:
+        self._tone = tone
+        self.message.setText(text)
+        self._refresh_visuals()
+
+    def _refresh_visuals(self) -> None:
+        icon_name = "info" if self._tone == "info" else "alert"
+        color_key = "text_secondary" if self._tone == "info" else self._tone
+        self._icon.setPixmap(
+            kit_icon(icon_name, color_key, 1.9).pixmap(QSize(16, 16), self.devicePixelRatioF())
+        )
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._tone == "info":
+            fill = theme.color("surface_alt")
+            border = theme.color("border")
+        else:
+            accent = QColor(theme.color(self._tone))
+            fill = QColor(accent)
+            border = QColor(accent)
+            fill.setAlphaF(0.11 if theme.is_dark() else 0.08)
+            border.setAlphaF(0.42 if theme.is_dark() else 0.34)
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0)
+
+
+class _Hairline(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(1)
+        theme.changed.connect(self.update)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), theme.color("separator"))
+
+
+class _SwitchRow(QWidget):
+    """Clickable row pairing a title/description with a native Switch."""
+
+    def __init__(self, title: str, description: str = "", parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.switch = Switch(False, self)
+        self.title_label = Label(title, "strong", self, word_wrap=True)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.desc_label = Label(description, "caption", self, word_wrap=True)
+        self.desc_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.desc_label.setVisible(bool(description))
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+        text_col.addWidget(self.title_label)
+        text_col.addWidget(self.desc_label)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(14)
+        row.addLayout(text_col, 1)
+        row.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.switch.isEnabled()
+            and self.rect().contains(event.position().toPoint())
+            and not self.switch.geometry().contains(event.position().toPoint())
+        ):
+            self.switch.toggle()
+        super().mouseReleaseEvent(event)
+
+
+class _ElidedPathLabel(Label):
+    def __init__(self, parent=None):
+        super().__init__("", "mono", parent)
+        self._full = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_path(self, text: str) -> None:
+        self._full = text
+        self.setToolTip(text)
+        self._update_elide()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_elide()
+
+    def _update_elide(self) -> None:
+        width = max(120, self.width() - 2)
+        elided = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideMiddle, width)
+        self.setText(elided)
+
+
 class VoicePatchDialog(QDialog):
     OWNER = "002 语音补丁管理"
+    DIALOG_WIDTH = 596
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.OWNER)
-        self.resize(640, 580)
+        self.setFixedWidth(self.DIALOG_WIDTH)
         self.worker = None
         self.local_files = {}
         self.state = None
+        self._selected_mode = "FullOriginal"
+        self._status_tone = "neutral"
+        self._has_manifest = False
         self.manifest_path = (
             Path(og.config.get("config_folder", "configs")) / "voice_patch_manifest.json"
         )
-        self.summary = Label("", word_wrap=True)
-        self.summary.setTextFormat(Qt.PlainText)
-        self.notice = Label(
-            "可选的 BD2VoiceRestore 1.2.4 插件通过 BepInEx 在游戏进程内加载。"
-            "它会向 002 目录添加文件，并修改必要配置。请先关闭 002；001 可以保持运行。"
-            "第三方插件可能与游戏更新或其他 Mod 不兼容，使用风险由你自行决定。",
+
+        # ── Header ──────────────────────────────────────────────────────────
+        self.state_pill = Pill("检测中", "neutral", self)
+        title_line = QHBoxLayout()
+        title_line.setContentsMargins(0, 0, 0, 0)
+        title_line.setSpacing(10)
+        title_line.addWidget(Label("002 语音补丁", "subtitle", self))
+        title_line.addWidget(self.state_pill)
+        title_line.addStretch(1)
+
+        subtitle = Label("BD2VoiceRestore 1.2.4 (MIT) · 仅作用于 002 无和谐客户端", "caption", self)
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        title_col.addLayout(title_line)
+        title_col.addWidget(subtitle)
+
+        self.open_folder = Button("打开目录", "folder", "subtle", "small", parent=self)
+        self.open_folder.setToolTip("在资源管理器中打开 002 安装目录")
+        self.refresh_button = Button("", "refresh", "subtle", "small", parent=self)
+        self.refresh_button.setToolTip("重新检测 002 目录与补丁状态")
+        header_box = QWidget(self)
+        header_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        header = QHBoxLayout(header_box)
+        header.setContentsMargins(0, 0, 0, 2)
+        header.setSpacing(4)
+        header.addLayout(title_col, 1)
+        header.addWidget(self.open_folder, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignTop)
+
+        # ── Contextual Alert Banner (hidden when clean/normal) ──────────────
+        self.alert_banner = _TintedBanner("warning", self)
+        self.conflict_row = _SwitchRow(
+            "安装前自动停用旧版语音插件",
+            "将旧文件移至 BepInEx/disabled_plugins 备份，避免与 1.2.4 冲突",
+            self.alert_banner,
+        )
+        self.disable_old = self.conflict_row.switch
+        self.conflict_row.hide()
+        self.alert_banner.body_layout().addWidget(self.conflict_row)
+        self.alert_banner.hide()
+
+        # ── Environment Summary Card ────────────────────────────────────────
+        self.env_card = Card(self, look="inset")
+        self.env_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        env_col = QVBoxLayout(self.env_card)
+        env_col.setContentsMargins(16, 10, 16, 10)
+        env_col.setSpacing(8)
+
+        path_row = QHBoxLayout()
+        path_row.setContentsMargins(0, 0, 0, 0)
+        path_row.setSpacing(12)
+        path_key = Label("安装位置", "caption", self.env_card)
+        self.path_label = _ElidedPathLabel(self.env_card)
+        path_row.addWidget(path_key, 0, Qt.AlignmentFlag.AlignVCenter)
+        path_row.addWidget(self.path_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        env_col.addLayout(path_row)
+        env_col.addWidget(_Hairline(self.env_card))
+
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 0, 0, 0)
+        meta_row.setSpacing(18)
+
+        self.base_dot = StatusDot("neutral", self.env_card)
+        self.base_value = Label("", "secondary", self.env_card)
+        meta_row.addWidget(self._meta_item("插件底座", self.base_dot, self.base_value), 1)
+
+        self.keepalive_dot = StatusDot("neutral", self.env_card)
+        self.keepalive_value = Label("", "secondary", self.env_card)
+        keepalive_box = self._meta_item("场景保活", self.keepalive_dot, self.keepalive_value)
+        keepalive_box.setToolTip(
+            "对应 BepInEx.cfg [Chainloader] HideManagerGameObject = true，"
+            "防止游戏切场景后语音插件失效。"
+        )
+        meta_row.addWidget(keepalive_box, 1)
+        env_col.addLayout(meta_row)
+
+        # ── Voice Mode Option Cards ─────────────────────────────────────────
+        mode_head = QHBoxLayout()
+        mode_head.setContentsMargins(0, 0, 0, 0)
+        mode_head.setSpacing(8)
+        mode_head.addWidget(Label("语音模式", "section", self))
+        self.mode_hint = Label("安装后也可在游戏「设置 → 语言」热切换", "caption", self)
+        mode_head.addWidget(self.mode_hint)
+        mode_head.addStretch(1)
+        self.apply_mode = Button("保存模式", "check", "tonal", "small", parent=self)
+        self.apply_mode.hide()
+        mode_head.addWidget(self.apply_mode)
+
+        self.mode_group = OptionGroup(self)
+        self.mode_group.set_options(
+            [(title, desc, badge) for _k, title, desc, badge in MODE_CHOICES],
+            0,
+        )
+        self.mode_group.selected.connect(self._on_mode_selected)
+
+        mode_section = QVBoxLayout()
+        mode_section.setContentsMargins(0, 0, 0, 0)
+        mode_section.setSpacing(8)
+        mode_section.addLayout(mode_head)
+        mode_section.addWidget(self.mode_group)
+
+        # ── Staged Offline Import Strip (hidden until files imported) ───────
+        self.staged_card = Card(self, look="inset")
+        self.staged_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        staged_row = QHBoxLayout(self.staged_card)
+        staged_row.setContentsMargins(14, 7, 10, 7)
+        staged_row.setSpacing(8)
+        staged_row.addWidget(Label("离线已就绪", "caption", self.staged_card))
+        self.staged_plugin_pill = Pill("", "neutral", self.staged_card)
+        self.staged_base_pill = Pill("", "neutral", self.staged_card)
+        self.clear_local = Button("清除", "x", "subtle", "small", parent=self.staged_card)
+        staged_row.addWidget(self.staged_plugin_pill)
+        staged_row.addWidget(self.staged_base_pill)
+        staged_row.addStretch(1)
+        staged_row.addWidget(self.clear_local)
+        self.staged_card.hide()
+
+        # ── Risk Consent Card / Uninstall Maintenance Card ──────────────────
+        self.consent_card = Card(self, look="inset")
+        self.consent_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        consent_col = QVBoxLayout(self.consent_card)
+        consent_col.setContentsMargins(16, 10, 16, 10)
+        consent_col.setSpacing(9)
+        self.consent_note = Label(
+            "主程序与更新仓不含任何插件 DLL。确认后将从 CNB 镜像 / GitHub 官方源按需下载并校验 "
+            "SHA-256；仅向 002 目录写入 BepInEx 加载器与语音插件，使用风险由你自行承担。",
+            "caption",
+            self.consent_card,
             word_wrap=True,
         )
-        self.consent = QCheckBox("我已了解并同意安装此第三方插件")
-        self.disable_old = QCheckBox("将检测到的旧语音插件移至 disabled_plugins 备份，避免冲突")
-        self.restore_cfg = QCheckBox("卸载时恢复安装前的 HideManagerGameObject 设置")
-        self.mode = ComboBox()
-        for value, label in MODES.items():
-            self.mode.addItem(label, value)
-        mode_info = Label(
-            "原版：有旧语音则优先使用，缺失时回退新版。混搭：保留新版有效语音，"
-            "将小于等于 50 KB 的空包回退原版。官方：使用游戏默认语音。",
-            word_wrap=True,
+        self.consent_note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.consent_sep = _Hairline(self.consent_card)
+        self.consent_row = _SwitchRow(
+            "我已了解风险并同意安装第三方开源插件",
+            "操作前请先关闭 002 客户端（001 可保持运行）",
+            self.consent_card,
         )
-        self.download = Button("下载并安装", variant="primary")
-        self.import_button = Button("导入本地文件")
-        self.install_local = Button("安装已导入文件")
-        self.apply_mode = Button("保存语音模式")
-        self.uninstall = Button("一键卸载")
-        self.open_folder = Button("打开 002 目录")
-        self.refresh_button = Button("刷新状态")
-        self.cancel_button = Button("取消操作")
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.hide()
-        self.status = Label("首次加载原版语音时，游戏可能需要从官方 CDN 下载缓存。", word_wrap=True)
-        self.status.setTextFormat(Qt.PlainText)
+        self.consent = self.consent_row.switch
+        consent_col.addWidget(self.consent_note)
+        consent_col.addWidget(self.consent_sep)
+        consent_col.addWidget(self.consent_row)
+
+        self.restore_card = Card(self, look="inset")
+        self.restore_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        restore_col = QVBoxLayout(self.restore_card)
+        restore_col.setContentsMargins(16, 9, 16, 9)
+        self.restore_row = _SwitchRow(
+            "卸载时恢复安装前的场景保活配置",
+            "还原 BepInEx.cfg 中的场景保活项；若装有其他 Mod 建议保持关闭",
+            self.restore_card,
+        )
+        self.restore_row.setToolTip(
+            "对应 BepInEx.cfg [Chainloader] HideManagerGameObject，卸载时还原为安装前的值。"
+        )
+        self.restore_cfg = self.restore_row.switch
+        restore_col.addWidget(self.restore_row)
+        self.restore_card.hide()
+
+        # ── Live Progress / Quiet Status Strip ──────────────────────────────
+        self.status_bar = QWidget(self)
+        self.status_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        status_row = QHBoxLayout(self.status_bar)
+        status_row.setContentsMargins(2, 0, 2, 0)
+        status_row.setSpacing(8)
+        self.spinner = ProgressRing(16, self.status_bar)
+        self.spinner.hide()
+        self.status = Label(DEFAULT_HINT, "caption", self.status_bar, word_wrap=True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.cancel_button = Button("取消", "x", "subtle", "small", parent=self.status_bar)
+        self.cancel_button.hide()
+        status_row.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addWidget(self.cancel_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # ── Single Balanced Footer Action Bar ───────────────────────────────
+        self.uninstall = Button("卸载补丁", "trash", "danger", parent=self)
+        self.uninstall.hide()
+        self.import_button = Button("导入本地包", "file", "secondary", parent=self)
+        self.import_button.setToolTip("离线导入官方 BD2VoiceRestore.dll、插件 ZIP 或 BepInEx ZIP")
+        self.install_local = Button("安装已导入", "check", "primary", parent=self)
+        self.install_local.hide()
+        self.download = Button("下载并安装", "download", "primary", parent=self)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(8)
+        footer.addWidget(self.uninstall)
+        footer.addWidget(self.import_button)
+        footer.addStretch(1)
+        footer.addWidget(self.install_local)
+        footer.addWidget(self.download)
+
+        # ── Assemble Dialog ─────────────────────────────────────────────────
         layout = QVBoxLayout(self)
-        for widget in (
-            self.summary,
-            self.notice,
-            self.consent,
-            self.disable_old,
-            self.mode,
-            mode_info,
-        ):
-            layout.addWidget(widget)
-        for buttons in (
-            (self.download, self.import_button, self.install_local),
-            (self.apply_mode, self.uninstall),
-            (self.open_folder, self.refresh_button, self.cancel_button),
-        ):
-            row = QHBoxLayout()
-            for button in buttons:
-                row.addWidget(button)
-            layout.addLayout(row)
-        for widget in (self.restore_cfg, self.progress, self.status):
-            layout.addWidget(widget)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(11)
+        layout.addWidget(header_box)
+        layout.addWidget(self.alert_banner)
+        layout.addWidget(self.env_card)
+        layout.addLayout(mode_section)
+        layout.addWidget(self.staged_card)
+        layout.addWidget(self.consent_card)
+        layout.addWidget(self.restore_card)
+        layout.addWidget(_Hairline(self))
+        layout.addWidget(self.status_bar)
+        layout.addLayout(footer)
+
+        # ── Signals ─────────────────────────────────────────────────────────
         self.consent.toggled.connect(self.update_actions)
         self.download.clicked.connect(lambda: self.install(False))
         self.install_local.clicked.connect(lambda: self.install(True))
         self.import_button.clicked.connect(self.import_file)
+        self.clear_local.clicked.connect(self._clear_local_files)
         self.apply_mode.clicked.connect(self.save_mode)
         self.uninstall.clicked.connect(self.remove_patch)
-        self.open_folder.clicked.connect(lambda: os.startfile(str(self.state.game_dir)))
+        self.open_folder.clicked.connect(self._open_game_folder)
         self.refresh_button.clicked.connect(self.refresh)
         self.cancel_button.clicked.connect(self.cancel_work)
+
         theme.install(self)
-        theme.changed.connect(self.update)
+        theme.changed.connect(self._on_theme_changed)
         self.refresh()
 
-    def paintEvent(self, _event):
+    def _meta_item(self, title: str, dot: StatusDot, value_label: Label) -> QWidget:
+        box = QWidget(self.env_card)
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+        col.addWidget(Label(title, "caption", box))
+        val_row = QHBoxLayout()
+        val_row.setContentsMargins(0, 0, 0, 0)
+        val_row.setSpacing(6)
+        val_row.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        val_row.addWidget(value_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        col.addLayout(val_row)
+        return box
+
+    def _on_theme_changed(self) -> None:
+        self._apply_status_style()
+        self.update()
+
+    def _set_status(self, text: str, tone: str = "neutral") -> None:
+        self._status_tone = tone
+        self.status.setText(text)
+        self._apply_status_style()
+
+    def _apply_status_style(self) -> None:
+        if self._status_tone in ("success", "warning", "danger"):
+            self.status.setStyleSheet(f"color: {theme.color(self._status_tone).name()};")
+        else:
+            self.status.setStyleSheet("")
+
+    def _fit_height(self) -> None:
+        layout = self.layout()
+        layout.invalidate()
+        layout.activate()
+        hint = (
+            layout.heightForWidth(self.DIALOG_WIDTH)
+            if layout.hasHeightForWidth()
+            else layout.sizeHint().height()
+        )
+        if hint > 0:
+            self.setFixedHeight(hint)
+
+    def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), theme.color("window"))
 
-    def refresh(self):
+    def _on_mode_selected(self, index: int) -> None:
+        if 0 <= index < len(MODE_KEYS):
+            self._selected_mode = MODE_KEYS[index]
+            self.update_actions()
+
+    def _open_game_folder(self) -> None:
+        if self.state is None:
+            return
+        try:
+            os.startfile(str(self.state.game_dir))
+        except OSError as error:
+            self._set_status(f"无法打开 002 目录：{error}", "danger")
+
+    def _clear_local_files(self) -> None:
+        self.local_files.clear()
+        self._set_status("已清除暂存的本地文件。", "neutral")
+        self.update_actions()
+
+    def refresh(self) -> None:
         if self.worker is not None:
             return
         try:
-            self.state = inspect_voice_patch()
-            state = self.state
-            self.summary.setText(
-                f"002 目录：{state.game_dir}\n底座：{state.framework}"
-                f" · 语音插件：{'已安装 1.2.4' if state.installed else '未安装'}"
-                f"\nHideManagerGameObject：{state.hide_manager or '未设置'}"
-                + ("\n002 正在运行，请先关闭游戏。" if state.running else "")
-                + (f"\n{state.blocked}" if state.blocked else "")
-                + ("\n旧插件：" + "、".join(state.conflicts) if state.conflicts else "")
-            )
-            self.disable_old.setVisible(bool(state.conflicts))
-            index = self.mode.findData(state.mode)
-            self.mode.setCurrentIndex(max(0, index))
+            state = inspect_voice_patch()
+            self.state = state
+            self._has_manifest = manifest_has_managed_files(self.manifest_path, state.game_dir)
+            self.path_label.set_path(str(state.game_dir))
+
+            if state.framework == "未安装":
+                self.base_dot.set_tone("neutral")
+                self.base_value.setText("未安装（将自动下载）")
+            elif state.framework.startswith("BepInEx 5 Mono"):
+                self.base_dot.set_tone("success")
+                self.base_value.setText(state.framework)
+            else:
+                self.base_dot.set_tone("danger")
+                self.base_value.setText("不兼容或不完整")
+
+            if (state.hide_manager or "").lower() == "true":
+                self.keepalive_dot.set_tone("success")
+                self.keepalive_value.setText("已开启")
+            else:
+                self.keepalive_dot.set_tone("neutral" if not state.installed else "warning")
+                self.keepalive_value.setText("安装时自动开启" if not state.installed else "未开启")
+
+            # Header pill & contextual alert banner
+            alerts = []
+            banner_tone = "warning"
+            if state.blocked:
+                self.state_pill.setText("环境受阻")
+                self.state_pill.set_tone("danger")
+                banner_tone = "danger"
+                alerts.append(state.blocked)
+            elif state.running:
+                self.state_pill.setText("002 运行中")
+                self.state_pill.set_tone("warning")
+                alerts.append(
+                    "检测到 002 正在运行，请先关闭后再安装、切换模式或卸载（001 可保持运行）。"
+                )
+            elif state.installed:
+                self.state_pill.setText("已安装 v1.2.4")
+                self.state_pill.set_tone("success")
+            else:
+                self.state_pill.setText("未安装")
+                self.state_pill.set_tone("neutral")
+
+            if state.conflicts:
+                alerts.append("检测到旧语音插件：" + "、".join(state.conflicts))
+            self.conflict_row.setVisible(bool(state.conflicts))
+            if alerts:
+                self.alert_banner.set_banner(banner_tone, "\n".join(alerts))
+                self.alert_banner.show()
+            else:
+                self.alert_banner.hide()
+
+            mode_index = MODE_KEYS.index(state.mode) if state.mode in MODE_KEYS else 0
+            self._selected_mode = MODE_KEYS[mode_index]
+            self.mode_group.set_current(mode_index)
         except (OSError, ValueError) as error:
             self.state = None
-            self.summary.setText(str(error))
+            self._has_manifest = False
+            self.state_pill.setText("未就绪")
+            self.state_pill.set_tone("danger")
+            self.path_label.set_path("未检测到 002 目录")
+            self.base_dot.set_tone("neutral")
+            self.base_value.setText("—")
+            self.keepalive_dot.set_tone("neutral")
+            self.keepalive_value.setText("—")
+            self.conflict_row.hide()
+            self.alert_banner.set_banner("danger", str(error))
+            self.alert_banner.show()
         self.update_actions()
 
-    def update_actions(self, *_args):
+    def update_actions(self, *_args) -> None:
         busy = self.worker is not None
-        ready = self.state is not None and not self.state.running and not self.state.blocked
+        state = self.state
+        ready = state is not None and not state.running and not state.blocked
+        installed = bool(state is not None and state.installed)
+        clean = bool(state is not None and state.framework == "未安装")
         consent = self.consent.isChecked()
-        self.download.setEnabled(not busy and ready and consent)
-        self.install_local.setEnabled(not busy and ready and consent and bool(self.local_files))
-        self.import_button.setEnabled(not busy)
-        installed = ready and self.state.installed
-        self.apply_mode.setEnabled(not busy and installed)
-        self.uninstall.setEnabled(not busy and ready and self.manifest_path.is_file())
-        self.mode.setEnabled(not busy)
-        self.disable_old.setEnabled(not busy)
+
+        # Staged offline import pills
+        has_local = bool(self.local_files)
+        has_plugin = PLUGIN in self.local_files
+        has_base = BASE_HASHES.keys() <= self.local_files.keys()
+        offline_complete = has_plugin and (not clean or has_base)
+        self.staged_card.setVisible(has_local)
+        if has_local:
+            self.staged_plugin_pill.setText("插件 1.2.4" if has_plugin else "缺少插件 DLL")
+            self.staged_plugin_pill.set_tone("success" if has_plugin else "warning")
+            self.staged_base_pill.setVisible(clean or has_base)
+            self.staged_base_pill.setText("BepInEx 底座" if has_base else "还需底座 ZIP")
+            self.staged_base_pill.set_tone("success" if has_base else "warning")
+        self.clear_local.setEnabled(not busy)
+
+        # Collapse long consent disclaimer once v1.2.4 is already installed
+        self.consent_note.setVisible(not installed)
+        self.consent_sep.setVisible(not installed)
+        self.consent_row.desc_label.setText(
+            "仅在校验 / 重装或离线安装时需要开启（001 可保持运行）"
+            if installed
+            else "操作前请先关闭 002 客户端（001 可保持运行）"
+        )
+
+        # Save mode button only when installed
+        mode_dirty = installed and self._selected_mode != state.mode
+        self.apply_mode.setVisible(installed)
+        self.apply_mode.setEnabled(not busy and ready and mode_dirty)
+        self.apply_mode.set_variant("primary" if mode_dirty else "tonal")
+        self.apply_mode.setText("保存模式" if mode_dirty else "已生效")
+        self.mode_hint.setVisible(not installed)
+
+        # Maintenance row only when manifest tracks files
+        self.restore_card.setVisible(self._has_manifest)
         self.restore_cfg.setEnabled(not busy)
+
+        # Footer action hierarchy
+        self.uninstall.setVisible(self._has_manifest)
+        self.uninstall.setEnabled(not busy and ready and self._has_manifest)
+        self.import_button.setEnabled(not busy)
+        self.import_button.set_variant("subtle" if self._has_manifest else "secondary")
+        self.import_button.setText("导入离线包" if self._has_manifest else "导入本地包")
+
+        self.install_local.setVisible(has_local)
+        self.install_local.setEnabled(not busy and ready and consent and offline_complete)
+        if has_local and not offline_complete:
+            missing = "插件 DLL" if not has_plugin else "BepInEx 5.4.23.3 x64 ZIP"
+            self.install_local.setToolTip(f"还需要导入 {missing}")
+        else:
+            self.install_local.setToolTip("仅使用已校验的本地文件离线安装")
+
+        if installed:
+            self.download.setText("校验 / 重装")
+            self.download.set_icon("refresh")
+            self.download.set_variant("secondary")
+        else:
+            self.download.setText("在线下载安装" if has_local else "下载并安装")
+            self.download.set_icon("download")
+            self.download.set_variant("secondary" if offline_complete else "primary")
+        self.download.setEnabled(not busy and ready and consent)
+
+        self.mode_group.setEnabled(not busy)
+        self.disable_old.setEnabled(not busy)
         self.consent.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
-        self.open_folder.setEnabled(not busy and self.state is not None)
+        self.open_folder.setEnabled(not busy and state is not None)
+        self.spinner.setVisible(busy)
+        self.cancel_button.setVisible(busy)
         self.cancel_button.setEnabled(busy)
-        self.progress.setVisible(busy)
+        self._fit_height()
 
-    def start_work(self, operation):
+    def start_work(self, operation) -> None:
         if self.worker is not None:
             return
         executor, app = og.executor, og.app
@@ -182,19 +688,20 @@ class VoicePatchDialog(QDialog):
                 for task in executor.onetime_tasks
             )
         ):
-            self.status.setText("请先结束任务、启动或问题报告，并暂停执行器。")
+            self._set_status("请先结束任务、启动或问题报告，并暂停执行器。", "warning")
             return
         if not executor.acquire_exclusive(self.OWNER):
-            self.status.setText("其他操作正在控制程序，请稍后重试。")
+            self._set_status("其他操作正在控制程序，请稍后重试。", "warning")
             return
         if executor.current_task is not None or executor.current_job:
             executor.release_exclusive(self.OWNER)
-            self.status.setText("请等待任务结束后重试。")
+            self._set_status("请等待任务结束后重试。", "warning")
             return
         try:
             self.worker = PatchWorker(operation, self)
-            self.worker.progress.connect(self.status.setText)
+            self.worker.progress.connect(lambda msg: self._set_status(msg, "neutral"))
             self.worker.finished.connect(self.finished_work)
+            self._set_status("正在处理，请稍候…", "neutral")
             self.update_actions()
             self.worker.start()
         except Exception as error:
@@ -202,26 +709,44 @@ class VoicePatchDialog(QDialog):
             if self.worker is not None:
                 self.worker.deleteLater()
                 self.worker = None
-            self.status.setText(str(error))
+            self._set_status(str(error), "danger")
             self.update_actions()
 
-    def finished_work(self):
+    def finished_work(self) -> None:
         worker = self.worker
         self.worker = None
         og.executor.release_exclusive(self.OWNER)
-        if isinstance(worker.result, dict):
+        if worker.error:
+            tone = "warning" if "取消" in worker.error else "danger"
+            self._set_status(worker.error, tone)
+        elif isinstance(worker.result, dict):
             self.local_files.update(worker.result)
-            self.status.setText("本地文件已校验。可继续导入其他文件，然后点击“安装已导入文件”。")
+            clean = self.state is not None and self.state.framework == "未安装"
+            ready_offline = PLUGIN in self.local_files and (
+                not clean or BASE_HASHES.keys() <= self.local_files.keys()
+            )
+            if ready_offline:
+                self._set_status(
+                    "本地文件 SHA-256 校验通过，勾选同意后即可点击「安装已导入」。",
+                    "success",
+                )
+            else:
+                need = (
+                    "BD2VoiceRestore.dll"
+                    if PLUGIN not in self.local_files
+                    else "BepInEx 底座 ZIP"
+                )
+                self._set_status(f"已校验部分文件，还需继续导入 {need}。", "warning")
         else:
-            self.status.setText(worker.error or str(worker.result))
+            self._set_status(str(worker.result), "success")
         worker.deleteLater()
         self.refresh()
 
-    def install(self, offline):
+    def install(self, offline: bool) -> None:
         if not self.state or not self.consent.isChecked():
             return
         game_dir = self.state.game_dir
-        mode = self.mode.currentData()
+        mode = self._selected_mode
         disable = self.disable_old.isChecked()
         files = dict(self.local_files)
         self.start_work(
@@ -238,7 +763,7 @@ class VoicePatchDialog(QDialog):
             )
         )
 
-    def import_file(self):
+    def import_file(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self,
             "导入插件 DLL、插件包或 BepInEx 底座",
@@ -248,9 +773,9 @@ class VoicePatchDialog(QDialog):
         if path:
             self.start_work(lambda cancel, _progress: import_local_voice_patch(path, cancel=cancel))
 
-    def save_mode(self):
+    def save_mode(self) -> None:
         if self.state:
-            root, mode = self.state.game_dir, self.mode.currentData()
+            root, mode = self.state.game_dir, self._selected_mode
             self.start_work(
                 lambda _cancel, _progress: set_voice_patch_mode(
                     root,
@@ -259,11 +784,13 @@ class VoicePatchDialog(QDialog):
                 )
             )
 
-    def remove_patch(self):
-        from ok.ui.qt.kit import confirm
-
+    def remove_patch(self) -> None:
         if self.state and confirm(
-            self, "卸载语音补丁", "将按安装清单卸载；其他 Mod 和已改动文件会保留。"
+            self,
+            "卸载 002 语音补丁",
+            "将按安装清单移除脚本写入的插件文件；其他 Mod 与已修改的配置文件会自动保留。",
+            ok_text="确认卸载",
+            danger=True,
         ):
             root, restore = self.state.game_dir, self.restore_cfg.isChecked()
             self.start_work(
@@ -275,18 +802,18 @@ class VoicePatchDialog(QDialog):
                 )
             )
 
-    def cancel_work(self):
+    def cancel_work(self) -> None:
         if self.worker is not None:
             self.worker.cancel.set()
-            self.status.setText("正在取消，请等待当前请求结束或写入回滚完成。")
+            self._set_status("正在取消，等待当前请求结束或回滚完成…", "warning")
 
-    def reject(self):
+    def reject(self) -> None:
         if self.worker is not None:
             self.cancel_work()
         else:
             super().reject()
 
-    def closeEvent(self, event):
+    def closeEvent(self, event) -> None:
         if self.worker is not None:
             self.cancel_work()
             event.ignore()

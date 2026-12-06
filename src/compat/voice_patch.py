@@ -116,9 +116,10 @@ BASE_HASHES = {
         "9d1495f147ac93c4f81f84538c1a326e8f8a6aefc78d6289d798f3ce1162c5e9"
     ),
 }
+_V3_LOADER_SHA = "cf9dd372ca0ddbe01153502c49f8f756197bb260001792fe766f6c0242dc7fc0"
 _KNOWN_LOADERS = {
     BASE_HASHES["winhttp.dll"],
-    "cf9dd372ca0ddbe01153502c49f8f756197bb260001792fe766f6c0242dc7fc0",
+    _V3_LOADER_SHA,
 }
 _KNOWN_CORES = {
     BASE_HASHES["BepInEx/core/BepInEx.dll"],
@@ -128,6 +129,26 @@ _KNOWN_PRELOADERS = {
     BASE_HASHES["BepInEx/core/BepInEx.Preloader.dll"],
     "d247b6a3b9a04f0d96105cda2961864a404aedb9193c59663aac5fa153d6ffbd",
 }
+
+
+def _format_progress(name: str, current: int, total: int) -> str:
+    cur_kb = max(1, (current + 1023) // 1024)
+    if total > 0:
+        tot_kb = max(cur_kb, (total + 1023) // 1024)
+        return f"正在下载 {name}… {cur_kb} / {tot_kb} KB"
+    return f"正在下载 {name}… {cur_kb} KB"
+
+
+def manifest_has_managed_files(manifest_path, game_dir) -> bool:
+    """Return True only when the manifest exists for ``game_dir`` and still tracks files."""
+    if game_dir is None:
+        return False
+    try:
+        path = _local_path(manifest_path)
+        record = _manifest(path, Path(game_dir))
+    except (OSError, VoicePatchError):
+        return False
+    return bool(record and record.get("files"))
 
 
 def _sha(data):
@@ -204,7 +225,7 @@ def download_asset(key, *, cache_dir=None, channel=None, cancel=None, progress=N
             started = time.monotonic()
             with opener.open(request, timeout=20) as response, part.open("wb") as stream:
                 _validate_url(response.geturl())
-                declared = int(response.headers.get("Content-Length", 0))
+                declared = int(response.headers.get("Content-Length") or 0)
                 if declared > asset.limit:
                     raise VoicePatchError("下载文件超过大小上限")
                 count = 0
@@ -220,7 +241,7 @@ def download_asset(key, *, cache_dir=None, channel=None, cancel=None, progress=N
                         raise VoicePatchError("下载文件超过大小上限")
                     stream.write(block)
                     if progress:
-                        progress(f"正在下载 {asset.name}：{count} 字节")
+                        progress(_format_progress(asset.name, count, declared))
             data = part.read_bytes()
             if _sha(data) != asset.sha256:
                 raise VoicePatchError("下载文件 SHA-256 不匹配")
@@ -439,22 +460,25 @@ def inspect_voice_patch(game_dir=None):
         or (root / "BepInEx/patchers").exists()
     ):
         framework = "不兼容或不完整"
-        target = (
-            _ini_value(doorstop, "General", "target_assembly")
-            or _ini_value(doorstop, "UnityDoorstop", "targetAssembly")
-            or ""
-        )
-        enabled = (
-            _ini_value(doorstop, "General", "enabled")
-            or _ini_value(doorstop, "UnityDoorstop", "enabled")
-            or ""
-        )
+        v4_target = _ini_value(doorstop, "General", "target_assembly") or ""
+        v4_enabled = _ini_value(doorstop, "General", "enabled") or ""
+        v3_target = _ini_value(doorstop, "UnityDoorstop", "targetAssembly") or ""
+        v3_enabled = _ini_value(doorstop, "UnityDoorstop", "enabled") or ""
+        loader_sha = _sha(loader) if loader is not None else ""
+        if loader_sha == _V3_LOADER_SHA:
+            target, enabled, doorstop_label = v3_target, v3_enabled, "Doorstop v3"
+        elif loader_sha == BASE_HASHES["winhttp.dll"] and _V3_LOADER_SHA in _KNOWN_LOADERS:
+            target, enabled, doorstop_label = v4_target, v4_enabled, "Doorstop v4"
+        else:
+            target = v4_target or v3_target
+            enabled = v4_enabled or v3_enabled
+            doorstop_label = "Doorstop v4" if v4_target else "Doorstop v3"
         core = _read(_safe(root, "BepInEx/core/BepInEx.dll"))
         preloader = _read(_safe(root, "BepInEx/core/BepInEx.Preloader.dll"))
         harmony = _read(_safe(root, "BepInEx/core/0Harmony.dll"))
         if (
             loader is not None
-            and _sha(loader) in _KNOWN_LOADERS
+            and loader_sha in _KNOWN_LOADERS
             and target.replace("\\", "/").casefold() == "bepinex/core/bepinex.preloader.dll"
             and enabled.lower() == "true"
             and core
@@ -464,9 +488,10 @@ def inspect_voice_patch(game_dir=None):
             and harmony
             and _sha(harmony) == BASE_HASHES["BepInEx/core/0Harmony.dll"]
         ):
-            framework = "BepInEx 5 Mono（兼容）"
+            framework = f"BepInEx 5 Mono（{doorstop_label}）"
         else:
-            blocked = "检测到未知加载器或不兼容的 BepInEx，保留现有文件，请先手动处理"
+            if not blocked:
+                blocked = "检测到未知加载器或不兼容的 BepInEx，保留现有文件，请先手动处理"
     conflicts = []
     plugins = _safe(root, "BepInEx/plugins")
     if plugins.exists():
@@ -481,11 +506,12 @@ def inspect_voice_patch(game_dir=None):
             if (
                 path.name.casefold() == "bd2voicerestore.dll"
                 and path.relative_to(root).as_posix() != PLUGIN
+                and not blocked
             ):
                 blocked = "检测到其他位置的 BD2VoiceRestore，请先手动整理，避免重复加载"
     plugin = _read(_safe(root, PLUGIN))
     installed = plugin is not None and _sha(plugin) == ASSETS["plugin"].sha256
-    if plugin is not None and not installed:
+    if plugin is not None and not installed and not blocked:
         blocked = "已有不同版本或未知的语音插件，请先备份并手动移除"
     mode = _ini_value(_read(_safe(root, VOICE_CONFIG)), "General", "Mode") or "FullOriginal"
     return PatchState(
@@ -775,7 +801,9 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
                     path.rmdir()
             except OSError as error:
                 cleanup_errors.append(str(error))
-        message = "语音补丁已卸载。旧插件备份保留在 disabled_plugins，不会自动重新启用。"
+        message = "语音补丁已卸载。"
+        if record.get("disabled_plugins"):
+            message += " 旧插件备份保留在 disabled_plugins，不会自动重新启用。"
         if not remove_base:
             message += " 已保留现有 BepInEx 底座。"
         if retained:

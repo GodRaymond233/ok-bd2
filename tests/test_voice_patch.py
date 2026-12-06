@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -103,11 +104,14 @@ class VoicePatchTest(unittest.TestCase):
         for mode in vp.MODES:
             vp.set_voice_patch_mode(self.root, mode, manifest_path=self.manifest)
             self.assertEqual(mode, vp.inspect_voice_patch(self.root).mode)
-        vp.uninstall_voice_patch(self.root, manifest_path=self.manifest)
+        msg = vp.uninstall_voice_patch(self.root, manifest_path=self.manifest)
+        self.assertNotIn("disabled_plugins", msg)
+        self.assertFalse(vp.manifest_has_managed_files(self.manifest, self.root))
         self.assertFalse((self.root / "winhttp.dll").exists())
         self.assertFalse((self.root / vp.PLUGIN).exists())
         self.assertFalse((self.root / "BepInEx").exists())
         self.install()
+        self.assertTrue(vp.manifest_has_managed_files(self.manifest, self.root))
         self.assertTrue(vp.inspect_voice_patch(self.root).installed)
         self.network.assert_not_called()
 
@@ -246,7 +250,8 @@ class VoicePatchTest(unittest.TestCase):
         backup = self.root / record["disabled_plugins"][0]["backup"]
         self.assertEqual(b"legacy", backup.read_bytes())
         self.assertEqual(".disabled", backup.suffix)
-        vp.uninstall_voice_patch(self.root, manifest_path=self.manifest)
+        msg = vp.uninstall_voice_patch(self.root, manifest_path=self.manifest)
+        self.assertIn("disabled_plugins", msg)
         self.assertTrue(backup.exists())
         self.install()
 
@@ -262,9 +267,36 @@ class VoicePatchTest(unittest.TestCase):
             self.install()
         self.assertEqual(b"unknown proxy", loader.read_bytes())
         loader.unlink()
+        # Reject mismatched Doorstop v3/v4 loader paired with opposite ini schema.
+        v3_bytes = b"doorstop v3 loader"
+        v3_sha = vp._sha(v3_bytes)
+        v4_sha = vp.BASE_HASHES["winhttp.dll"]
+        for name, data in self.files.items():
+            self.put(name, data)
+        with (
+            patch.object(vp, "_V3_LOADER_SHA", v3_sha),
+            patch.object(vp, "_KNOWN_LOADERS", {v4_sha, v3_sha}),
+        ):
+            self.put("winhttp.dll", v3_bytes)
+            self.assertIn("不兼容", vp.inspect_voice_patch(self.root).blocked)
+            self.put("winhttp.dll", self.files["winhttp.dll"])
+            self.put(
+                "doorstop_config.ini",
+                b"[UnityDoorstop]\nenabled=true\n"
+                b"targetAssembly=BepInEx\\core\\BepInEx.Preloader.dll\n",
+            )
+            self.assertIn("不兼容", vp.inspect_voice_patch(self.root).blocked)
+        for name in ("winhttp.dll", "doorstop_config.ini", ".doorstop_version"):
+            path = self.root / name
+            if path.exists():
+                path.unlink()
+        shutil.rmtree(self.root / "BepInEx", ignore_errors=True)
         self.put("GameAssembly.dll", b"IL2CPP")
         with self.assertRaisesRegex(vp.VoicePatchError, "IL2CPP"):
             self.install()
+        # IL2CPP block reason must not be masked by an incompatible loader present beside it.
+        self.put("winhttp.dll", b"unknown proxy")
+        self.assertIn("IL2CPP", vp.inspect_voice_patch(self.root).blocked)
 
     def test_running_client_is_identified_by_full_executable_path(self):
         old = SimpleNamespace(
