@@ -489,6 +489,41 @@ class GlutalkTest(unittest.TestCase):
             available_task_point(entries, WIDTH, HEIGHT, AVAILABLE_TASK_DEFAULT_KEYWORDS)[0]
         )
 
+    def test_extra_purchased_encounters_are_added_to_the_free_counter(self):
+        # Real header text from the 2026-12-05 failure: free quota 0, two extra.
+        for text in (
+            "GLU TALK 今日的剩余相遇 | 0 +2 X 未读消息1",
+            "今日的剩余相遇0+2",
+            "今日的剩余相遇 0 ＋2",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(2, remaining_encounters(text))
+                self.assertFalse(is_exhausted(text))
+        # A plain digit keeps the original behaviour: nothing left to spend.
+        self.assertEqual(0, remaining_encounters(REAL_GLUTALK_TEXT))
+        self.assertTrue(is_exhausted(REAL_GLUTALK_TEXT))
+        # A countdown must never be mistaken for the extra counter.
+        self.assertEqual(0, remaining_encounters("今日的剩余相遇0 36:18"))
+        self.assertIsNone(remaining_encounters("今日的剩余相遇"))
+
+    def test_encounter_entry_is_clicked_when_extra_encounters_remain(self):
+        task = make_probe_task()
+        task.log_warning = Mock()
+        task.operate_click = Mock()
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        title = "GLU TALK 今日的剩余相遇 | 0 +2 X 未读消息1"
+        encounter = [
+            box("相遇事件 EP.03", 600, 540),
+            box("第3次相遇", 600, 570),
+            box("进行相遇事件", 600, 620),
+        ]
+        task._read = Mock(side_effect=[(frame, encounter, title)] * 6)
+        with patch.object(importlib.import_module("src.tasks.GlutalkTask"),
+                          "monotonic", return_value=1.0):
+            task._advance_stage(1)
+        self.assertTrue(task.operate_click.called)
+        self.assertNotIn("未确认有剩余相遇次数", str(task.info.get("状态", "")))
+
     def test_unread_badge_skips_malformed_digits_and_keeps_valid_candidate(self):
         boxes = [box("⑨1454289", 1950, 1030), box("１", 1950, 1190)]
         point, evidence = unread_badge_point(boxes, REAL_W, REAL_H, unread=1)

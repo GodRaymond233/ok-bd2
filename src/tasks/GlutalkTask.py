@@ -214,10 +214,14 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         parsed = remaining_encounters(text)
         if parsed is not None:
             return parsed
-        # Fallback: direct single-digit recognition (det=False) between '|' and '+'.
+        # Fallback: direct single-line recognition (det=False) covering the free
+        # digit AND the extra "+N" counter, e.g. "0 +2". Measured on a real
+        # 3840x2160 header crop (784x186) scaled 4.9x: digit 0 at x 477-497,
+        # "+2" at x 523-575, glyph rows 71-101 -> the old 0.733-0.747 window cut
+        # the "+2" in half, so the extra encounters were never read.
         digit_crop = frame[
-            int(height * 0.236) : int(height * 0.272),
-            int(width * 0.733) : int(width * 0.747),
+            int(height * 0.228) : int(height * 0.276),
+            int(width * 0.728) : int(width * 0.782),
         ]
         if not digit_crop.size:
             return None
@@ -231,9 +235,13 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             return None
         if reads:
             raw, confidence = reads[0]
-            cleaned = str(raw).strip().strip("|｜丨+＋").strip()
-            if confidence >= 0.80 and cleaned in ("0", "1", "2", "3"):
-                return int(cleaned)
+            if confidence >= 0.80:
+                parsed = remaining_encounters(f"剩余相遇{raw}")
+                if parsed is not None:
+                    return parsed
+                cleaned = str(raw).strip().strip("|｜丨+＋").strip()
+                if cleaned in ("0", "1", "2", "3"):
+                    return int(cleaned)
         return None
 
     def _report_counters(self, text: str, frame=None) -> tuple[int | None, int | None]:

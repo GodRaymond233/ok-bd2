@@ -99,7 +99,12 @@ CLOSE_RELATIVE_ROI = (0.72, 0.20, 0.84, 0.32)
 CHOICE_KEYWORDS = ("选择", "选项", "确认", "确定", "下一步")
 DISMISS_KEYWORDS = ("点击画面即可返回", "关闭", "返回")
 
-_REMAINING_RE = re.compile(r"剩余相遇\s*[|｜丨:：]*\s*([0-3０-３])(?!\d)")
+# 「今日的剩余相遇 | 0 +2」：免费次数与额外补充次数要相加。OCR 常把竖线读成
+# |｜丨 或 :：，补充次数也可能读成 ＋2 / + 2。纯数字结尾仍是原行为。
+_REMAINING_RE = re.compile(
+    r"剩余相遇\s*[|｜丨:：]*\s*([0-3０-３])(?!\d)"
+    r"(?:\s*[+＋]\s*([0-9０-９]+))?"
+)
 _UNREAD_RE = re.compile(r"未读消息\s*(\d+)")
 _DIALOGUE_END_RE = re.compile(
     r"(?:ep\d+)?[.．、]?\s*对话结[束来東]|对话完[成毕]",
@@ -164,10 +169,21 @@ def matched_keywords(text: object, keywords) -> tuple[str, ...]:
 
 
 def remaining_encounters(text: object) -> int | None:
-    """Parse "今日的剩余相遇0" -> 0. None when OCR did not read the counter."""
+    """Parse "今日的剩余相遇0" -> 0 and "今日的剩余相遇 | 0 +2" -> 2.
+
+    The free counter and the extra purchased counter are added together; the
+    extra count is optional so a plain digit still resolves on its own.
+    None when OCR did not read the counter.
+    """
     # Keep OCR box separators: "剩余相遇0 36:18" must not become quota 36.
     match = _REMAINING_RE.search(str(text))
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    free = int(match.group(1))
+    extra = match.group(2)
+    if extra is None:
+        return free
+    return free + int(extra)
 
 
 def unread_count(text: object) -> int | None:
@@ -328,6 +344,10 @@ def classify_talk_page(text: object) -> TalkView:
 
 
 def is_exhausted(text: object) -> bool:
+    # "今日的剩余相遇0+2" still contains the "剩余相遇0" keyword, but the extra
+    # purchased encounters make it usable; a readable positive count wins.
+    if (remaining_encounters(text) or 0) > 0:
+        return False
     return bool(matched_keywords(text, EXHAUSTED_KEYWORDS))
 
 
