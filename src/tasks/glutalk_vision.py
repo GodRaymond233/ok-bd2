@@ -100,6 +100,7 @@ CHOICE_KEYWORDS = ("选择", "选项", "确认", "确定", "下一步")
 DISMISS_KEYWORDS = ("点击画面即可返回", "关闭", "返回")
 
 _REMAINING_RE = re.compile(r"剩余相遇\s*[|｜丨:：]*\s*([0-3０-３])(?!\d)")
+_EXTRA_RE = re.compile(r"[+＋]\s*(\d{1,2})(?!\d|\s*[:：])")
 _UNREAD_RE = re.compile(r"未读消息\s*(\d+)")
 _DIALOGUE_END_RE = re.compile(
     r"(?:ep\d+)?[.．、]?\s*对话结[束来東]|对话完[成毕]",
@@ -167,7 +168,14 @@ def remaining_encounters(text: object) -> int | None:
     """Parse "今日的剩余相遇0" -> 0. None when OCR did not read the counter."""
     # Keep OCR box separators: "剩余相遇0 36:18" must not become quota 36.
     match = _REMAINING_RE.search(str(text))
-    return int(match.group(1)) if match else None
+    if match is None:
+        return None
+    free = int(match.group(1))
+    tail = str(text)[match.end():].lstrip()
+    if tail.startswith(("+", "＋")):
+        extra = _EXTRA_RE.match(tail)
+        return free + int(extra.group(1)) if extra else None
+    return free
 
 
 def unread_count(text: object) -> int | None:
@@ -328,6 +336,8 @@ def classify_talk_page(text: object) -> TalkView:
 
 
 def is_exhausted(text: object) -> bool:
+    if _REMAINING_RE.search(str(text)):
+        return remaining_encounters(text) == 0
     return bool(matched_keywords(text, EXHAUSTED_KEYWORDS))
 
 
@@ -639,7 +649,7 @@ def encounter_confirmation_point(
 ) -> tuple[tuple[float, float] | None, str]:
     """Confirm only the observed free encounter dialog with a positive quota."""
     prompt = False
-    quota = None
+    quotas = set()
     confirms = []
     for box in boxes:
         name = _norm(getattr(box, "name", ""))
@@ -650,12 +660,30 @@ def encounter_confirmation_point(
             prompt = True
         match = re.fullmatch(r"可进行次数(\d+)次", name)
         if match and _inside(point, (.35, .45, .65, .60)):
-            quota = int(match.group(1))
+            quotas.add(int(match.group(1)))
         if name in ("确认", "确定") and _inside(point, (.50, .58, .64, .68)):
             confirms.append(point)
-    if not prompt or quota is None or not 1 <= quota <= 3 or len(confirms) != 1:
-        return None, "相遇确认窗缺少明确提示、免费次数或唯一确认按钮"
+    if not prompt or len(quotas) != 1 or len(confirms) != 1:
+        return None, "相遇确认窗缺少明确提示、次数或唯一确认按钮"
+    quota = quotas.pop()
+    if not 1 <= quota <= 99:
+        return None, "相遇确认窗的可进行次数无效"
     return confirms[0], f"确认相遇事件，可进行次数{quota}次"
+
+
+def encounter_popup(text: object) -> bool:
+    normalized = _norm(text)
+    return "是否要进行相遇事件" in normalized or (
+        "跳过对话" in normalized and "可通过格鲁talk简介相遇事件" in normalized
+    )
+
+
+def popup_cancel_point(boxes, width, height):
+    points = [
+        point for box in boxes if _norm(getattr(box, "name", "")) == "取消"
+        and (point := _point(box, width, height)) and _inside(point, (.30, .52, .70, .76))
+    ]
+    return points[0] if len(points) == 1 else None
 
 
 def dialogue_decision(

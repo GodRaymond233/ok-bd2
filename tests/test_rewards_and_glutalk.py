@@ -16,6 +16,7 @@ from src.tasks.glutalk_vision import (
     classify_talk_page,
     close_button_point,
     dialogue_decision,
+    encounter_confirmation_point,
     home_talk_entry,
     is_exhausted,
     remaining_encounters,
@@ -764,9 +765,9 @@ class GlutalkTest(unittest.TestCase):
                 task.config["格鲁TALK OCR 阈值"] = 0.42
                 frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
                 task.ocr = Mock(
-                    return_value=[] if fallback else [box("今日的剩余相遇|3 +", 10, 10)]
+                    return_value=[] if fallback else [box("今日的剩余相遇|0 +3", 10, 10)]
                 )
-                digit_ocr = Mock(return_value=[[("｜3＋", 0.96)]])
+                digit_ocr = Mock(return_value=[[("｜0＋3", 0.96)]])
                 task._executor = SimpleNamespace(ocr_lib=lambda: SimpleNamespace(ocr=digit_ocr))
                 remaining, unread = task._report_counters(
                     "GLU TALK 今日的剩余相遇 未读消息1", frame=frame
@@ -776,6 +777,38 @@ class GlutalkTest(unittest.TestCase):
                 self.assertEqual(int(fallback), digit_ocr.call_count)
                 if fallback:
                     self.assertEqual({"det": False, "cls": False}, digit_ocr.call_args.kwargs)
+
+    def test_quota_and_confirmation_require_complete_counts(self):
+        for raw, expected in (("０ ＋２", 2), ("3+3", 6), ("0 +", None),
+                              ("0 + 36:18", None), ("0 36:18", 0)):
+            with self.subTest(raw=raw):
+                text = f"今日的剩余相遇{raw}"
+                self.assertEqual(expected, remaining_encounters(text))
+                self.assertEqual(expected == 0, is_exhausted(text))
+        controls = [box("是否要进行相遇事件", 450, 450), box("确认", 510, 600)]
+        for raw, valid in (("6", True), ("0", False), ("100", False)):
+            boxes = [*controls, box(f"可进行次数{raw}次", 450, 510)]
+            self.assertEqual(valid, encounter_confirmation_point(boxes, 1000, 1000)[0] is not None)
+
+    def test_close_unlock_modal_and_list_before_home_confirmation(self):
+        task = make_probe_task()
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        unlock = (frame, [], "获得好感度特效 主界面设置")
+        popup = (frame, [box("取消", 400, 600)], "是否要进行相遇事件")
+        chat = (frame, [box("X", 725, 236)], "GLU TALK 未读消息1")
+        home = (frame, [], "主页")
+        task._read = Mock(side_effect=[unlock, popup, popup, chat, chat, home])
+        task._click_top_left_back = Mock(return_value=True)
+        task.recover_daily_home = Mock(return_value=True)
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._safe_return_home())
+        task._click_top_left_back.assert_called_once()
+        self.assertEqual(["格鲁TALK弹窗取消", "格鲁TALK关闭"],
+                         [c.kwargs["name"] for c in task.operate_click.call_args_list])
+        task.recover_daily_home.assert_called_once()
 
     def test_restart_from_home_retries_close_and_reopen(self):
         task = make_probe_task(仅探测模式=False, 重进后等待秒数=0.0, 页面等待秒数=12.0)

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from logging import getLogger
 from time import monotonic
@@ -35,9 +36,11 @@ from src.tasks.glutalk_vision import (
     dialogue_decision,
     dialogue_ended,
     encounter_button_point,
+    encounter_popup,
     episode_number,
     home_talk_entry,
     new_fate_character_point,
+    popup_cancel_point,
     remaining_encounters,
     reply_button_point,
     reply_message_state,
@@ -69,10 +72,6 @@ STORY_SKIP_TEMPLATE = TemplateSpec(
 TALK_TEMPLATE = TemplateSpec(
     "格鲁TALK快进", "image/UI_talk.png", 0.72,
     relative_roi=(0.45, 0.68, 1.0, 1.0),
-)
-UNLOCK_BACK_TEMPLATE = TemplateSpec(
-    "格鲁TALK特效解锁返回", "back_return_bar_arrow.png", .78,
-    relative_roi=(0.0, 0.0, .15, .12),
 )
 
 # 2026-11-17 实机测得的另一种插图页：右侧中部的关闭「×」（OCR 读作 C，
@@ -207,7 +206,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             return None
         crop = frame[
             int(height * 0.22) : int(height * 0.29),
-            int(width * 0.62) : int(width * 0.77),
+            int(width * 0.62) : int(width * 0.785),
         ]
         if not crop.size:
             return None
@@ -229,10 +228,10 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         parsed = remaining_encounters(text)
         if parsed is not None:
             return parsed
-        # Fallback: direct single-digit recognition (det=False) between '|' and '+'.
+        # Read the free and extra counts together, stopping at the title-bar X.
         digit_crop = frame[
-            int(height * 0.236) : int(height * 0.272),
-            int(width * 0.733) : int(width * 0.747),
+            int(height * 0.228) : int(height * 0.276),
+            int(width * 0.728) : int(width * 0.782),
         ]
         if not digit_crop.size:
             return None
@@ -246,13 +245,24 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             return None
         if reads:
             raw, confidence = reads[0]
-            cleaned = str(raw).strip().strip("|｜丨+＋").strip()
-            if confidence >= 0.80 and cleaned in ("0", "1", "2", "3"):
-                return int(cleaned)
+            cleaned = str(raw).strip().rstrip(" xX×").lstrip("|｜丨 ").strip()
+            if confidence >= 0.80 and re.fullmatch(r"[0-3０-３](?:\s*[+＋]\s*\d{1,2})?", cleaned):
+                return remaining_encounters(f"剩余相遇{cleaned}")
         return None
 
-    def _report_counters(self, text: str, frame=None) -> tuple[int | None, int | None]:
-        remaining = remaining_encounters(text)
+    def _report_counters(self, text: str, frame=None, boxes=None) -> tuple[int | None, int | None]:
+        header = text
+        if frame is not None and boxes is not None:
+            height, width = frame.shape[:2]
+            title_boxes = sorted(
+                (b for b in boxes if .61 <= (b.x + b.width / 2) / width <= .79
+                 and .22 <= (b.y + b.height / 2) / height <= .29), key=lambda b: b.x,
+            )
+            header = " ".join(b.name for b in title_boxes)
+        remaining = remaining_encounters(header)
+        full_count = remaining_encounters(text)
+        if full_count is not None and remaining != full_count:
+            remaining = None
         if remaining is None and frame is not None and "剩余相遇" in str(text):
             remaining = self._read_remaining_encounters_crop(frame)
         unread = unread_count(text)
@@ -268,31 +278,57 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
     def return_home_after_run(self):
         return self.waits_for_login
 
+    def _exit_unlock(self, frame, attempt):
+        if not self._click_top_left_back(frame, attempt):
+            self.operate_click(*UNLOCK_CLOSE_POINT, name="格鲁TALK特效页关闭", after_sleep=0.3)
+
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
         """Close the GLU TALK overlay with bounded retries before home recovery."""
-        for _ in range(max_attempts):
+        attempts = {"unlock": 0, "popup": 0, "list": 0}
+        for _ in range(max_attempts * 3 + 1):
             if monotonic() >= deadline:
                 return False
             frame, boxes, text = self._read()
             if frame is None:
                 self.sleep(min(0.4, max(0.0, deadline - monotonic())))
                 continue
-            if classify_talk_page(text).page != "list":
+            page = classify_talk_page(text).page
+            if page not in attempts:
                 return True
             height, width = frame.shape[:2]
-            close = close_button_point(boxes, width, height, frame=frame)
-            if close is None:
-                self.sleep(min(0.4, max(0.0, deadline - monotonic())))
-                continue
-            if monotonic() >= deadline:
+            if attempts[page] >= max_attempts:
                 return False
-            self.operate_click(*close, name="格鲁TALK关闭")
+            if page == "unlock":
+                self._exit_unlock(frame, attempts[page] + 1)
+            else:
+                if page == "list":
+                    close = close_button_point(boxes, width, height, frame=frame)
+                    name = "格鲁TALK关闭"
+                elif encounter_popup(text):
+                    close = popup_cancel_point(boxes, width, height)
+                    name = "格鲁TALK弹窗取消"
+                else:
+                    reward = dialogue_decision(text, boxes, width, height, allow_choice=False)
+                    if reward is None or reward.kind != "dismiss_reward":
+                        return False
+                    close, name = reward.point, "格鲁TALK奖励关闭"
+                if close is None:
+                    self.sleep(min(0.4, max(0.0, deadline - monotonic())))
+                    continue
+                if monotonic() >= deadline:
+                    return False
+                self.operate_click(*close, name=name)
+            attempts[page] += 1
             self.sleep(min(0.6, max(0.0, deadline - monotonic())))
             end_at = min(deadline, monotonic() + 3.0)
             while monotonic() < end_at:
                 current_frame, _, current_text = self._read()
-                if current_frame is not None and classify_talk_page(current_text).page != "list":
-                    return True
+                if current_frame is not None:
+                    next_page = classify_talk_page(current_text).page
+                    if next_page not in attempts:
+                        return True
+                    if next_page != page:
+                        break
                 self.sleep(min(0.4, max(0.0, end_at - monotonic())))
         return False
 
@@ -302,7 +338,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             return False
         if not self._close_talk_window(max_attempts=2):
             return False
-        return self.auto_return_main_home()
+        return self.recover_daily_home()
 
     def _fail(self, stage: str) -> bool:
         self.info_set("状态", f"格鲁TALK 失败：{stage}。")
@@ -321,7 +357,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         view = classify_talk_page(text)
         self.info_set("页面判断", view.page)
         self._diagnose(view.diagnostics)
-        remaining, unread = self._report_counters(text, frame=frame)
+        remaining, unread = self._report_counters(text, frame=frame, boxes=boxes)
         reply, reply_evidence = reply_button_point(boxes, width, height, frame=frame)
         badge, badge_evidence = unread_badge_point(
             boxes, width, height, unread=unread, frame=frame,
@@ -464,7 +500,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 break
             self.info_set("页面判断", view.page)
             self._diagnose(view.diagnostics)
-            remaining, unread = self._report_counters(text, frame=frame)
+            remaining, unread = self._report_counters(text, frame=frame, boxes=boxes)
             action: TalkAction | None = None
 
             if view.page == "unlock":
@@ -478,18 +514,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 self._click_total += 1
                 idle = 0
                 self.info_set("推进点击数", self._click_total)
-                if self._click_template(frame, UNLOCK_BACK_TEMPLATE):
-                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点左上返回条")
-                elif unlock_attempts == 1:
-                    self.info_set("解锁页处理", "第 1 次：点击右侧关闭位")
-                    self.operate_click(
-                        *UNLOCK_CLOSE_POINT, name="格鲁TALK特效页关闭", after_sleep=0.3,
-                    )
-                else:
-                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点击画面中央")
-                    self.operate_click(
-                        0.5, 0.5, name="格鲁TALK特效页中央", after_sleep=0.3,
-                    )
+                self._exit_unlock(frame, unlock_attempts)
                 self.sleep(interval)
                 continue
 
@@ -793,7 +818,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             if frame is None:
                 self.sleep(min(0.5, max(0.0, end_at - monotonic())))
                 continue
-            remaining, _ = self._report_counters(text, frame=frame)
+            remaining, _ = self._report_counters(text, frame=frame, boxes=boxes)
             if self._has_new_stage(
                 text, boxes, frame.shape[1], frame.shape[0], remaining,
             ):
@@ -865,12 +890,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
 
         self._close_retries_exhausted = False
         self.info_set("状态", "开始检查格鲁TALK 可对话会话。")
-        frame, _, text = self._read()
+        frame, boxes, text = self._read()
         view = classify_talk_page(text)
         self.info_set("页面判断", view.page)
         self._diagnose(view.diagnostics)
-        self._report_counters(text, frame=frame)
-        if view.page in ("list", "unlock"):
+        self._report_counters(text, frame=frame, boxes=boxes)
+        if view.page in ("list", "unlock") or (view.page == "popup" and encounter_popup(text)):
             self.info_set(
                 "当前阶段", "退出好感度特效解锁页" if view.page == "unlock"
                 else "已在格鲁TALK页面，直接检查",
