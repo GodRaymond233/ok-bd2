@@ -654,10 +654,18 @@ def reply_button_point(
     return point, f"回复按钮：{name}"
 
 
+ENCOUNTER_CONFIRM_MAX_QUOTA = 99
+
+
 def encounter_confirmation_point(
     boxes, width: int, height: int,
 ) -> tuple[tuple[float, float] | None, str]:
-    """Confirm only the observed free encounter dialog with a positive quota."""
+    """Confirm only the observed encounter dialog with a positive quota.
+
+    2026-12-06 实机：免费 3 次之外还能额外补充（标题栏「3 +3」），弹窗写的是
+    「可进行次数：6次」，旧的 1~3 上限会拒绝确认、把整轮卡死在弹窗上。上限放宽
+    到 ENCOUNTER_CONFIRM_MAX_QUOTA；「至少 1 次」仍然保留，避免在 0 次时误确认。
+    """
     prompt = False
     quota = None
     confirms = []
@@ -673,9 +681,47 @@ def encounter_confirmation_point(
             quota = int(match.group(1))
         if name in ("确认", "确定") and _inside(point, (.50, .58, .64, .68)):
             confirms.append(point)
-    if not prompt or quota is None or not 1 <= quota <= 3 or len(confirms) != 1:
-        return None, "相遇确认窗缺少明确提示、免费次数或唯一确认按钮"
+    if (
+        not prompt or quota is None
+        or not 1 <= quota <= ENCOUNTER_CONFIRM_MAX_QUOTA
+        or len(confirms) != 1
+    ):
+        return None, "相遇确认窗缺少明确提示、可进行次数或唯一确认按钮"
     return confirms[0], f"确认相遇事件，可进行次数{quota}次"
+
+
+def popup_cancel_point(
+    boxes, width: int, height: int,
+) -> tuple[float, float] | None:
+    """Locate the single 取消 button of a modal dialog shown over GLU TALK.
+
+    Used when the window has to be left (or a stray dialog blocks it): cancel is
+    free, whereas 确认 may spend an encounter.
+    """
+    candidates = []
+    for box in boxes:
+        if _norm(getattr(box, "name", "")) != "取消":
+            continue
+        point = _point(box, width, height)
+        if point is None or not _inside(point, (.30, .52, .70, .76)):
+            continue
+        candidates.append(point)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def talk_window_visible(text: object) -> bool:
+    """True while the OCR frame still belongs to the GLU TALK window.
+
+    A modal dialog keeps the window (and its dimming overlay) on screen even
+    though the page is no longer the conversation list; treating "not list" as
+    "closed" left home recovery staring at a dimmed home screen forever.
+    """
+    page = classify_talk_page(text).page
+    if page == "list":
+        return True
+    if page in ("popup", "unlock"):
+        return bool(matched_keywords(text, INNER_PAGE_KEYWORDS))
+    return False
 
 
 def dialogue_decision(

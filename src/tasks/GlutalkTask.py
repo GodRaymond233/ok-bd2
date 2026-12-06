@@ -37,9 +37,11 @@ from src.tasks.glutalk_vision import (
     episode_number,
     home_talk_entry,
     new_fate_character_point,
+    popup_cancel_point,
     remaining_encounters,
     reply_button_point,
     reply_message_state,
+    talk_window_visible,
     unavailable_contact,
     unread_badge_point,
     unread_count,
@@ -262,7 +264,11 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         return self.waits_for_login
 
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
-        """Close the GLU TALK overlay with bounded retries before home recovery."""
+        """Close the GLU TALK overlay with bounded retries before home recovery.
+
+        弹窗（相遇确认、奖励、跳过确认）挡在窗口上时页面不再是列表页，但窗口连同
+        变暗遮罩仍在；先点「取消」关掉弹窗（不消耗次数），再点标题栏 X 关窗口。
+        """
         for _ in range(max_attempts):
             if monotonic() >= deadline:
                 return False
@@ -270,28 +276,49 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             if frame is None:
                 self.sleep(min(0.4, max(0.0, deadline - monotonic())))
                 continue
-            if classify_talk_page(text).page != "list":
+            if not talk_window_visible(text):
                 return True
             height, width = frame.shape[:2]
-            close = close_button_point(boxes, width, height, frame=frame)
-            if close is None:
-                self.sleep(min(0.4, max(0.0, deadline - monotonic())))
-                continue
-            if monotonic() >= deadline:
-                return False
-            self.operate_click(*close, name="格鲁TALK关闭")
+            cancelled = False
+            if classify_talk_page(text).page != "list":
+                cancel = popup_cancel_point(boxes, width, height)
+                if cancel is not None:
+                    if monotonic() >= deadline:
+                        return False
+                    self.operate_click(*cancel, name="格鲁TALK弹窗取消")
+                    cancelled = True
+            if not cancelled:
+                close = close_button_point(boxes, width, height, frame=frame)
+                if close is None:
+                    self.sleep(min(0.4, max(0.0, deadline - monotonic())))
+                    continue
+                if monotonic() >= deadline:
+                    return False
+                self.operate_click(*close, name="格鲁TALK关闭")
             self.sleep(min(0.6, max(0.0, deadline - monotonic())))
             end_at = min(deadline, monotonic() + 3.0)
             while monotonic() < end_at:
                 current_frame, _, current_text = self._read()
-                if current_frame is not None and classify_talk_page(current_text).page != "list":
-                    return True
+                if current_frame is not None:
+                    if not talk_window_visible(current_text):
+                        return True
+                    if cancelled and classify_talk_page(current_text).page == "list":
+                        break
                 self.sleep(min(0.4, max(0.0, end_at - monotonic())))
         return False
 
     def _safe_return_home(self) -> bool:
         self.info_set("当前阶段", "返回主页")
         if getattr(self, "_close_retries_exhausted", False):
+            return False
+        if not self._close_talk_window(max_attempts=2):
+            return False
+        if self.auto_return_main_home():
+            return True
+        # 返回主页流程可能只是从插图页退回了格鲁TALK列表页：窗口还在，必须先关掉
+        # 再试一次，否则它不认识格鲁TALK窗口，只会反复点返回。
+        frame, _, text = self._read()
+        if frame is None or not talk_window_visible(text):
             return False
         if not self._close_talk_window(max_attempts=2):
             return False
@@ -416,6 +443,9 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         tab_attempts = 0
         encounter_attempts = 0
         encounter_confirm_attempts = 0
+        # 章节结束后聊天窗仍留着「发送消息」建议，点它没有反应：把这条回复记进
+        # 停滞集合后不再点它，转而寻找其它未读会话。
+        stalled_replies: set[str] = set()
         unreadable_quota = 0
         unlock_attempts = 0
         conversation_attempts: dict[tuple[float, float], int] = {}
@@ -556,7 +586,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     self.config.get("自动发送回复", True)
                 ):
                     self.info_set("回复证据", reply_evidence)
-                    if current_reply is not None:
+                    if current_reply is not None and reply_evidence not in stalled_replies:
                         action = TalkAction("reply", current_reply, reply_evidence)
                 if action is None and remaining is not None and remaining > 0:
                     target, character = new_fate_character_point(
@@ -623,7 +653,9 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                         # 在这里直接判失败，整轮白跑。本轮已经点过回复按钮且现在
                         # 读不到回复按钮，就按「本段结束」收尾：上层会关窗回主页
                         # 再重开，由 _has_new_stage 判断是否还有下一段。
-                        if clicks > 0 and current_reply is None:
+                        if clicks > 0 and (
+                            current_reply is None or reply_evidence in stalled_replies
+                        ):
                             self.info_set(
                                 "状态",
                                 f"第 {stage} 段对话已无回复按钮，按本段结束处理。",
@@ -644,6 +676,18 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     self.sleep(interval)
                     continue
                 if replies.observe(reply_state):
+                    if ended:
+                        # 「EPn. 对话结束」已在画面：这条回复只是章节结束后残留的
+                        # 「发送消息」建议，点不动是正常的。换下一条会话继续。
+                        stalled_replies.add(action.evidence)
+                        replies.reset()
+                        self.info_set(
+                            "状态",
+                            f"第 {stage} 段已出现章节结束标记，跳过无效回复"
+                            f"（{action.evidence}）。",
+                        )
+                        self.sleep(interval)
+                        continue
                     self.info_set("状态", f"第 {stage} 段对话卡住：同一回复连续 5 次无进展。")
                     self.log_warning(
                         f"格鲁TALK 第 {stage} 段：{action.evidence}，连续 5 次无进展。"
@@ -695,8 +739,16 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         else:
             self.info_set("当前阶段", "对话结束：返回主界面并重新打开格鲁TALK")
             if not self._close_talk_window(deadline=deadline):
-                self._close_retries_exhausted = True
-                return False
+                # 插图页/弹窗不是列表页，_close_talk_window 会直接放行；此时窗口
+                # 其实还在，必须让返回主页流程处理，返回后若仍在窗口内再关一次。
+                if not self.auto_return_main_home(notify_failure=False):
+                    self._close_retries_exhausted = True
+                    return False
+                frame, _, text = self._read()
+                if frame is not None and talk_window_visible(text):
+                    if not self._close_talk_window(deadline=deadline):
+                        self._close_retries_exhausted = True
+                        return False
         home_name = "重进格鲁TALK前主页确认"
         home_wait = min(float(self.config.get("主页确认等待秒数", 10.0)), deadline - monotonic())
         if home_wait <= 0 or not self.prepare_home(home_name, timeout=home_wait, recover=False):
@@ -831,7 +883,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         self.info_set("页面判断", view.page)
         self._diagnose(view.diagnostics)
         self._report_counters(text, frame=frame)
-        if view.page in ("list", "unlock"):
+        if talk_window_visible(text) or view.page == "unlock":
             self.info_set(
                 "当前阶段", "退出好感度特效解锁页" if view.page == "unlock"
                 else "已在格鲁TALK页面，直接检查",

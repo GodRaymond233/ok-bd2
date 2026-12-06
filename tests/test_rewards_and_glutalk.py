@@ -15,6 +15,7 @@ from src.tasks.glutalk_vision import (
     classify_talk_page,
     close_button_point,
     dialogue_decision,
+    encounter_confirmation_point,
     home_talk_entry,
     is_exhausted,
     remaining_encounters,
@@ -457,6 +458,58 @@ class SeasonPassViewTest(unittest.TestCase):
 
 
 class GlutalkTest(unittest.TestCase):
+    def test_encounter_confirm_accepts_the_extra_purchased_quota(self):
+        # 2026-12-06: free 3 + extra 3 -> the dialog reads 可进行次数：6次.
+        boxes = [
+            box("是否要进行相遇事件?", 700, 500),
+            box("可进行次数：6次", 700, 520),
+            box("取消", 900, 640),
+            box("确认", 1100, 640),
+        ]
+        point, evidence = encounter_confirmation_point(boxes, WIDTH, HEIGHT)
+        self.assertIsNotNone(point)
+        self.assertIn("6", evidence)
+        exceeded = [boxes[0], box("可进行次数：0次", 700, 520), boxes[2], boxes[3]]
+        self.assertIsNone(encounter_confirmation_point(exceeded, WIDTH, HEIGHT)[0])
+
+    def test_close_talk_window_cancels_a_blocking_dialog_before_the_x(self):
+        task = make_probe_task()
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        popup_text = (
+            "GLU TALK 今日的剩余相遇3 +3 X 未读消息1 "
+            "是否要进行相遇事件? 可进行次数：6次 取消 确认"
+        )
+        popup = [
+            box("是否要进行相遇事件?", 700, 500),
+            box("取消", 620, 600),
+            box("确认", 800, 600),
+            box("X", 1540, 300),
+        ]
+        task._read = Mock(side_effect=[
+            (frame, popup, popup_text),
+            (frame, [], "GLU TALK 今日的剩余相遇3 未读消息0"),
+            (frame, [box("X", 1540, 300)], "GLU TALK 今日的剩余相遇3 未读消息0"),
+            (frame, [], "我的小屋 好友 公会 抽抽乐"),
+        ])
+        task.operate_click = Mock()
+        self.assertTrue(task._close_talk_window())
+        names = [call.kwargs.get("name") for call in task.operate_click.call_args_list]
+        self.assertEqual("格鲁TALK弹窗取消", names[0])
+        self.assertIn("格鲁TALK关闭", names)
+
+    def test_stalled_reply_after_the_chapter_marker_is_skipped_not_failed(self):
+        task = make_probe_task()
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        text = "GLU TALK 今日的剩余相遇3 EP4. 对话结束 未读消息0 发送消息"
+        stale = [box("发送消息", 650, 690), box("嗯，可以。", 700, 800)]
+        task._read = Mock(return_value=(frame, stale, text))
+        task.operate_click = Mock()
+        with patch.object(importlib.import_module("src.tasks.GlutalkTask"),
+                          "monotonic", return_value=1.0):
+            result = task._advance_stage(1)
+        self.assertNotEqual("failed", result)
+        self.assertEqual(5, task.operate_click.call_count)
+
     def test_observed_home_and_talk_list_only_target_the_unread_conversation(self):
         point = home_talk_entry([box("经营管理格鲁TALK", 248, 580, 379, 45)], 2560, 1440)
         self.assertIsNotNone(point)
