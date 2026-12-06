@@ -554,7 +554,7 @@ class GlutalkTest(unittest.TestCase):
                 if not expected:
                     self.assertIn("重进后仍未推进", task.info["状态"])
 
-    def test_scan_stays_incomplete_when_deadline_expires_after_a_completed_episode(self):
+    def test_scan_stops_when_no_progress_after_a_completed_episode(self):
         task = make_probe_task(整轮最长秒数=10.0)
         clock = FakeClock()
 
@@ -568,7 +568,52 @@ class GlutalkTest(unittest.TestCase):
         with patch("src.tasks.GlutalkTask.monotonic", clock):
             self.assertFalse(task._scan())
         self.assertEqual(1, task.info["完成对话数"])
-        self.assertIn("整轮对话等待超时", task.info["状态"])
+        self.assertIn("整轮长时间没有推进", task.info["状态"])
+
+    def test_scan_extends_the_round_window_while_stages_keep_progressing(self):
+        task = make_probe_task(整轮最长秒数=10.0)
+        clock = FakeClock()
+        calls = []
+
+        def advance(stage, _hard_deadline):
+            calls.append(stage)
+            if stage <= 5:
+                task._click_total += 1
+                clock.sleep(8.0)
+                return "ended"
+            return "idle"
+
+        task._advance_stage = Mock(side_effect=advance)
+        task._restart_from_home = Mock(return_value=True)
+        task._wait_for_next_stage = Mock(side_effect=lambda _: len(calls) < 6)
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._scan())
+        self.assertEqual(5, task.info["完成对话数"])
+        self.assertEqual(40.0, clock.now)
+
+    def test_advance_stage_keeps_going_while_replies_progress(self):
+        module = importlib.import_module("src.tasks.GlutalkTask")
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        task = make_probe_task(每段对话最长秒数=10.0)
+        clock = FakeClock()
+        task.operate_click = Mock(return_value=True)
+        task.sleep = lambda _seconds: clock.sleep(3.0)
+
+        def read():
+            count = task.operate_click.call_count
+            if count >= 4:
+                return frame, [], "GLU TALK 未读消息0 EP2.对话结束"
+            boxes = [
+                box("发送消息", 650, 690),
+                box("好的", 660, 750),
+                box(f"新消息{count}", 620, 540),
+            ]
+            return frame, boxes, "GLU TALK 今日的剩余相遇0 未读消息1"
+
+        task._read = read
+        with patch.object(module, "monotonic", clock):
+            self.assertEqual("ended", task._advance_stage(1))
+        self.assertEqual(4, task.operate_click.call_count)
 
     def test_reply_button_accepts_ellipsis_ocr_and_sky_blue_pill_fallback(self):
         send_box = [box("发送消息", int(0.56 * WIDTH), int(0.70 * HEIGHT))]

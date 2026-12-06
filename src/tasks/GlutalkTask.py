@@ -109,6 +109,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             "页面等待秒数": 12.0,
             "每段对话最长秒数": 90.0,
             "整轮最长秒数": 300.0,
+            "整轮硬性上限秒数": 1800.0,
             "回复点击间隔秒数": 0.8,
             "每段结束后回主页重进": True,
             "重进后等待秒数": 2.0,
@@ -138,7 +139,17 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 "留空则安全停止、不点击任何条目。"
             ),
             "使用跳过按钮": "识别到 UI_Skip / UI_talk 或「跳过」文字时点击以快进剧情。",
-            "整轮最长秒数": "整轮对话推进的时间上限，到期后返回主页。",
+            "每段对话最长秒数": (
+                "本段对话连续这么久没有新的推进就停止；每次成功点击都会重新计时。"
+            ),
+            "整轮最长秒数": (
+                "整轮连续这么久没有任何推进才停止；只要还在推进就自动续期，"
+                "不再按固定总时长截断。"
+            ),
+            "整轮硬性上限秒数": (
+                "安全上限：即使一直在推进，单次运行也不会超过这个总时长。"
+                "正常对话远达不到，填 0 表示不限制。"
+            ),
             "自动发送回复": (
                 "格鲁TALK 聊天页右下角出现回复按钮时自动点击以推进剧情。"
                 "关闭后只会点开未读会话，不会替你发送回复。"
@@ -379,7 +390,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             frame, STORY_SKIP_TEMPLATE,
         )
 
-    def _advance_stage(self, stage: int, deadline: float = float("inf")) -> str:
+    def _advance_stage(self, stage: int, hard_deadline: float = float("inf")) -> str:
         """Advance one EP.
 
         Returns ``ended`` / ``home`` / ``idle`` / ``limit`` / ``failed``.
@@ -391,6 +402,10 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         2026-11-17 实机：点完最后一条回复后，游戏有时不显示任何结束提示，
         直接把格鲁TALK 窗口关掉退回主页；这种帧返回 ``home``，由上层重开窗口，
         不再当成「页面判定持续未知」停机。
+
+        2026-12-06：时间不再按「这一段总共多久」硬切。``end_at`` 是「连续多久
+        没有推进」的期限，每次成功点击都会重新计时；只要画面还在变化就继续跑，
+        只有长时间点不动时才停。``hard_deadline`` 只是防止异常循环的安全上限。
         """
         self.info_set("对话阶段", stage)
         self.info_set("当前阶段", f"第 {stage} 段对话推进中")
@@ -399,7 +414,13 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         timeout = max(10.0, float(self.config.get("每段对话最长秒数", 90.0)))
         idle_limit = max(1, int(self.config.get("无动作判定轮数", 6)))
         interval = max(0.2, float(self.config.get("回复点击间隔秒数", 0.8)))
-        end_at = min(deadline, monotonic() + timeout)
+        end_at = min(hard_deadline, monotonic() + timeout)
+
+        def mark_progress():
+            """每成功推进一次就续期；没有推进时才让本段超时。"""
+            nonlocal end_at
+            end_at = min(hard_deadline, monotonic() + timeout)
+
         clicks = 0
         replies = RepeatedAction()
         idle = 0
@@ -458,6 +479,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 replies.reset()
                 clicks += 1
                 self._click_total += 1
+                mark_progress()
                 idle = 0
                 self.info_set("推进点击数", self._click_total)
                 if self._click_template(frame, UNLOCK_BACK_TEMPLATE):
@@ -485,6 +507,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 replies.reset()
                 clicks += 1
                 self._click_total += 1
+                mark_progress()
                 idle = 0
                 self.info_set("推进点击数", self._click_total)
                 self.sleep(interval)
@@ -508,6 +531,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                         replies.reset()
                         clicks += 1
                         self._click_total += 1
+                        mark_progress()
                         idle = 0
                         self.info_set("推进点击数", self._click_total)
                         self.sleep(interval)
@@ -666,14 +690,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 conversation_attempts[key] = conversation_attempts.get(key, 0) + 1
             clicks += 1
             self._click_total += 1
+            mark_progress()
             idle = 0
             self.info_set("推进点击数", self._click_total)
             self.sleep(interval)
 
-        if monotonic() >= deadline:
-            reason = "整轮对话等待超时，尚未完成全部对话"
+        if monotonic() >= hard_deadline:
+            reason = "达到整轮最长运行时间上限，尚未完成全部对话"
         else:
-            reason = "本段对话等待超时，尚未确认结束"
+            reason = f"本段对话连续 {timeout:g} 秒没有推进"
         self.info_set("状态", f"格鲁TALK 未完成：{reason}。")
         self.log_warning(f"格鲁TALK：{reason}，停止本次运行。")
         return "limit"
@@ -758,8 +783,16 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         return False
 
     def _scan(self) -> bool:
-        """Episode loop: one EP ends -> back to home -> reopen GLU TALK."""
-        deadline = monotonic() + max(10.0, float(self.config.get("整轮最长秒数", 300.0)))
+        """Episode loop: one EP ends -> back to home -> reopen GLU TALK.
+
+        ``整轮最长秒数`` 现在表示「连续这么久没有任何推进才停」：每完成一段
+        有推进的对话就重新计时，正常聊天不会再被固定总时长截断。
+        ``整轮硬性上限秒数`` 只是防止异常循环的安全阀。
+        """
+        idle_window = max(10.0, float(self.config.get("整轮最长秒数", 300.0)))
+        hard_limit = float(self.config.get("整轮硬性上限秒数", 1800.0))
+        hard_deadline = monotonic() + hard_limit if hard_limit > 0 else float("inf")
+        deadline = min(hard_deadline, monotonic() + idle_window)
         self._click_total = 0
         self._last_episode = None
         self.info_set("完成对话数", 0)
@@ -771,7 +804,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         while True:
             stage += 1
             before_clicks = self._click_total
-            result = self._advance_stage(stage, deadline)
+            result = self._advance_stage(stage, hard_deadline)
             if result in ("failed", "limit"):
                 return False
             already_home = result == "home"
@@ -780,6 +813,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 if result in ("ended", "home"):
                     completed += 1
                     self.info_set("完成对话数", completed)
+                deadline = min(hard_deadline, monotonic() + idle_window)
             elif rechecked_without_progress:
                 if result == "idle":
                     break
@@ -791,13 +825,19 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 rechecked_without_progress = True
             if not bool(self.config.get("每段结束后回主页重进", True)):
                 break
+            if monotonic() >= hard_deadline:
+                self.info_set("状态", "格鲁TALK 未完成：达到整轮最长运行时间上限。")
+                return False
             if monotonic() >= deadline:
-                self.info_set("状态", "格鲁TALK 未完成：整轮对话等待超时。")
+                self.info_set("状态", "格鲁TALK 未完成：整轮长时间没有推进。")
                 return False
             reopened = self._restart_from_home(already_home=already_home, deadline=deadline)
             next_stage = reopened and self._wait_for_next_stage(deadline)
+            if monotonic() >= hard_deadline:
+                self.info_set("状态", "格鲁TALK 未完成：达到整轮最长运行时间上限。")
+                return False
             if monotonic() >= deadline:
-                self.info_set("状态", "格鲁TALK 未完成：整轮对话等待超时。")
+                self.info_set("状态", "格鲁TALK 未完成：整轮长时间没有推进。")
                 return False
             if not reopened:
                 message = "格鲁TALK 未完成：对话结束后未能回到主界面并重进。"
