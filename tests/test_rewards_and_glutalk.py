@@ -650,6 +650,37 @@ class GlutalkTest(unittest.TestCase):
                 if fallback:
                     self.assertEqual({"det": False, "cls": False}, digit_ocr.call_args.kwargs)
 
+    def test_effect_unlock_page_clicks_the_back_chevron_not_the_screen_centre(self):
+        # 2026-12-05: the effect illustration page could only be left with the
+        # top-left back chevron; clicking the bar centre or the screen centre did
+        # nothing and the task gave up.
+        task = make_probe_task()
+        task.log_warning = Mock()
+        task.operate_click = Mock()
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        unlock = "获得好感度特效！ 主界面设置"
+        task._read = Mock(side_effect=[(frame, [], unlock)] * 6)
+        task._click_top_left_back = Mock(return_value=True)
+        with patch.object(importlib.import_module("src.tasks.GlutalkTask"),
+                          "monotonic", return_value=1.0):
+            task._advance_stage(1)
+        self.assertTrue(task._click_top_left_back.called)
+        self.assertIn("返回箭头", str(task.info.get("解锁页处理", "")))
+        for click in task.operate_click.call_args_list:
+            self.assertNotIn("特效页中央", str(click))
+
+    def test_return_home_closes_the_talk_window_when_it_survives_the_first_pass(self):
+        task = make_probe_task()
+        task.log_warning = Mock()
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        listing = "GLU TALK 今日的剩余相遇0 未读消息0"
+        task._read = Mock(return_value=(frame, [], listing))
+        task._close_talk_window = Mock(return_value=True)
+        task.auto_return_main_home = Mock(side_effect=[False, True])
+        self.assertTrue(task._safe_return_home())
+        self.assertEqual(2, task._close_talk_window.call_count)
+        self.assertEqual(2, task.auto_return_main_home.call_count)
+
     def test_restart_from_home_retries_close_and_reopen(self):
         task = make_probe_task(仅探测模式=False, 重进后等待秒数=0.0, 页面等待秒数=12.0)
         task.operate_click = Mock()

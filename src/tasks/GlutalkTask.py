@@ -69,13 +69,8 @@ TALK_TEMPLATE = TemplateSpec(
     "格鲁TALK快进", "image/UI_talk.png", 0.72,
     relative_roi=(0.45, 0.68, 1.0, 1.0),
 )
-UNLOCK_BACK_TEMPLATE = TemplateSpec(
-    "格鲁TALK特效解锁返回", "back_return_bar_arrow.png", .78,
-    relative_roi=(0.0, 0.0, .15, .12),
-)
-
 # 2026-11-17 实机测得的另一种插图页：右侧中部的关闭「×」（OCR 读作 C，
-# 中心约 (0.924, 0.564)），只在没有左上返回条时使用。
+# 中心约 (0.924, 0.564)），只在左上返回箭头模板未命中时使用。
 UNLOCK_CLOSE_POINT = (0.924, 0.564)
 
 UNLOCK_ATTEMPTS = 3
@@ -287,6 +282,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             return False
         if not self._close_talk_window(max_attempts=2):
             return False
+        if self.auto_return_main_home():
+            return True
+        # 返回主页流程可能只是从插图页退回了格鲁TALK列表页：窗口还在，必须先关掉
+        # 再试一次，否则它不认识格鲁TALK窗口，只会反复点返回。
+        frame, _, text = self._read()
+        if frame is None or classify_talk_page(text).page != "list":
+            return False
+        if not self._close_talk_window(max_attempts=2):
+            return False
         return self.auto_return_main_home()
 
     def _fail(self, stage: str) -> bool:
@@ -450,7 +454,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             action: TalkAction | None = None
 
             if view.page == "unlock":
-                # 特效插图可能隐藏返回条，右侧有关闭位。每次点击后重新判定页面。
+                # 特效插图页只能靠左上返回箭头退出：模板整条左边是空白，几何中心点不动，
+                # 真正可点的是右端箭头（与自动返回主页同一套点击）。右侧关闭位只作备选。
                 if unlock_attempts >= UNLOCK_ATTEMPTS:
                     self.info_set("状态", "好感度特效解锁页多次尝试仍无法退出，停止。")
                     return "failed"
@@ -460,17 +465,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 self._click_total += 1
                 idle = 0
                 self.info_set("推进点击数", self._click_total)
-                if self._click_template(frame, UNLOCK_BACK_TEMPLATE):
-                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点左上返回条")
-                elif unlock_attempts == 1:
-                    self.info_set("解锁页处理", "第 1 次：点击右侧关闭位")
+                if self._click_top_left_back(frame, unlock_attempts):
+                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点左上返回箭头")
+                else:
+                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点击右侧关闭位")
                     self.operate_click(
                         *UNLOCK_CLOSE_POINT, name="格鲁TALK特效页关闭", after_sleep=0.3,
-                    )
-                else:
-                    self.info_set("解锁页处理", f"第 {unlock_attempts} 次：点击画面中央")
-                    self.operate_click(
-                        0.5, 0.5, name="格鲁TALK特效页中央", after_sleep=0.3,
                     )
                 self.sleep(interval)
                 continue
