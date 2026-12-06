@@ -85,6 +85,13 @@ def open_backup_dialog():
     manage_backups()
 
 
+def open_voice_patch_dialog():
+    from src.ui.task_dialogs import open_dialog
+    from src.ui.voice_patch_dialog import VoicePatchDialog
+
+    open_dialog(VoicePatchDialog, ())
+
+
 basic_options = create_basic_options()
 basic_options.validator = validate_basic_option
 basic_options.default_config = dict(basic_options.default_config or {})
@@ -105,6 +112,9 @@ basic_options.config_type[LAUNCH_MODE] = {"type": "drop_down", "options": [START
 basic_options.config_type[LAUNCH_TARGET] = {"group": "Game"}
 basic_options.config_type[LAUNCH_CLIENT] = {"type": "drop_down", "options": list(CLIENT_GAME_IDS), "group": "Game"}
 basic_options.config_type[SHOW_CLIENT_SWITCH] = {"group": "Game"}
+basic_options.config_type["002 语音补丁"] = {
+    "type": "button", "callback": open_voice_patch_dialog, "group": "Game",
+}
 basic_options.config_type["游戏窗口校准"] = {
     "type": "button", "callback": open_resolution_dialog, "group": "Game",
 }

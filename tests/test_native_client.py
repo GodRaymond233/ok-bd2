@@ -32,6 +32,68 @@ class NativeWidgetsTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_voice_patch_dialog_consent_background_cancel_and_executor_lock(self):
+        from PySide6.QtGui import QCloseEvent
+
+        from src.compat.voice_patch import Cancelled, PatchState
+        from src.ui.voice_patch_dialog import VoicePatchDialog
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = PatchState(directory, "未安装", False, "FullOriginal", None, (), False)
+        executor = SimpleNamespace(
+            paused=True,
+            current_task=None,
+            current_job=None,
+            exclusive_owner=None,
+            onetime_tasks=[],
+            acquire_exclusive=Mock(return_value=True),
+            release_exclusive=Mock(),
+        )
+        runtime = SimpleNamespace(
+            config={"config_folder": str(directory)},
+            executor=executor,
+            app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)),
+        )
+        started = threading.Event()
+
+        def install(_root, *, cancel, progress, **kwargs):
+            self.assertTrue(kwargs["confirmed"])
+            started.set()
+            if not cancel.wait(3):
+                raise RuntimeError("test cancellation timed out")
+            progress("cancelled")
+            raise Cancelled("操作已取消")
+
+        with (
+            patch("src.ui.voice_patch_dialog.og", runtime),
+            patch("src.ui.voice_patch_dialog.inspect_voice_patch", return_value=state),
+            patch("src.ui.voice_patch_dialog.install_voice_patch", side_effect=install) as backend,
+        ):
+            dialog = VoicePatchDialog()
+            self.assertFalse(dialog.download.isEnabled())
+            dialog.consent.setChecked(True)
+            self.assertTrue(dialog.download.isEnabled())
+            executor.paused = False
+            dialog.download.click()
+            backend.assert_not_called()
+            executor.paused = True
+            dialog.download.click()
+            self.assertTrue(started.wait(2))
+            self.assertFalse(dialog.download.isEnabled())
+            event = QCloseEvent()
+            dialog.closeEvent(event)
+            self.assertFalse(event.isAccepted())
+            deadline = time.monotonic() + 3
+            while dialog.worker is not None and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.assertIsNone(dialog.worker)
+            self.assertIn("取消", dialog.status.text())
+            executor.release_exclusive.assert_called_once_with(dialog.OWNER)
+            self.assertTrue(dialog.download.isEnabled())
+            dialog.close()
+            dialog.deleteLater()
+
     def test_launch_client_controls_sync_with_settings_and_lock_during_start(self):
         from ok.ui.qt.kit import Button
         from ok.ui.qt.kit.options import OptionGroup

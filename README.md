@@ -20,7 +20,7 @@
 > [!CAUTION]
 > 本软件为开源、免费的外部辅助工具，仅用于个人学习、研究 Python、计算机视觉、OCR 与 UI 自动化。
 >
-> - **工作原理**：程序通过识别用户界面、截图和模拟输入与游戏交互，不读取或修改游戏内存，不修改游戏文件。
+> - **工作原理**：核心自动化通过截图识别与鼠标点击操作游戏，不读取或修改游戏内存。可选的「002 语音补丁」由用户确认后单独下载、部署第三方 BepInEx 插件，会向游戏目录写入文件，并在游戏进程内修改语音选包逻辑。
 > - **使用风险**：自动化工具可能违反游戏、平台或发行方服务条款。使用本项目产生的账号、数据、收益或其他后果，由使用者自行承担。
 > - **项目关系**：本项目与 BrownDust II 的开发商、发行商及相关平台没有从属、授权、认可或合作关系。
 > - **商业行为**：本项目不提供也不认可代练、售卖脚本、商业托管或其他营利性用途。
@@ -33,8 +33,10 @@
 
 This project is a free and open-source external tool intended for personal
 learning and research around Python, computer vision, OCR, and UI automation. It
-interacts with the game through screenshots and simulated input only. It does
-not read or modify game memory and does not modify game files.
+performs core automation through screenshots and mouse input. The optional 002 voice
+patch manager downloads and installs third-party BepInEx plugins only after explicit
+confirmation; those plugins add files to the game directory and alter voice selection
+inside the game process.
 
 Automation tools may violate the game's, platform's, or publisher's terms of
 service. You are solely responsible for any account, data, reward, or other
@@ -58,6 +60,7 @@ BrownDust II.
 - **每日跑商**：在第六章商店进出货，收藏进度按周记录，出售价目表实时更新。
 - **每周跑图**：单独按周管理卡带地图采集，保留每日额度与断点续跑进度。
 - **状态查看**：提供自动登录状态页，显示阶段、匹配分数、OCR 文本和最后动作。
+- **可选 002 语音补丁**：在「设置 → 游戏 → 002 语音补丁」管理 BD2VoiceRestore 1.2.4，支持原版／混搭／官方语音模式、按需下载或本地 DLL/ZIP 导入、卸载。请先关闭 002 并暂停任务；已有其他 Mod 时会保留兼容底座。主安装包和自动更新不包含插件 DLL，下载文件按固定 SHA-256 校验。国内渠道优先 CNB 镜像，国际渠道优先 GitHub，失败时切换备用源。首次进游戏可能需要等待官方语音缓存下载。
 - **调试辅助**：`main_debug.py` 额外加载截图 OCR 探针、地图读取测试、基础检查与诊断任务，便于排查适配问题。
 
 ## 运行环境

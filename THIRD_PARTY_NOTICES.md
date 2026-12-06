@@ -102,6 +102,23 @@ and `tower_altar_marker.png` are derived from the PC screenshots
 `recognition-assets/template-assets/event/reward_hand.png` from commit
 `0b58668ce715cd2f38233a9b4ab35563ea40937a` (GPL-3.0).
 
+## Optional 002 Voice Patch
+
+The opt-in manager downloads these unmodified release assets separately from the
+application and update payload. It checks pinned SHA-256 identities before deployment.
+Existing compatible BepInEx installations are retained. No third-party plugin DLL is
+included in this repository's application payload.
+
+- **BD2VoiceRestore 1.2.4**, Copyright (c) 2026 Haoo-7, MIT.
+  Source and release: https://github.com/Haoo-7/BD2VoiceRestore/tree/v1.2.4
+  License: `LICENSES/BD2VoiceRestore-1.2.4.txt`.
+- **BepInEx 5.4.23.3**, LGPL-2.1; the upstream release contains additional
+  dependencies with their own terms. The manager deploys the upstream x64 Mono
+  runtime files without changes and omits XML developer documentation.
+  Corresponding source: https://github.com/BepInEx/BepInEx/tree/v5.4.23.3
+  License: `LICENSES/BepInEx-5.4.23.3.txt`. Preserve upstream component notices
+  when redistributing the separately hosted runtime archive.
+
 ## Game And Platform Materials
 
 BrownDust II names, UI screenshots, icons, and template images belong to their
