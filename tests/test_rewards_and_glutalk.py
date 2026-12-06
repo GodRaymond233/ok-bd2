@@ -698,6 +698,53 @@ class GlutalkTest(unittest.TestCase):
         self.assertEqual(1, task.info["完成对话数"])
         self.assertIn("整轮对话等待超时", task.info["状态"])
 
+    def test_four_progressing_episodes_share_idle_and_absolute_limits(self):
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        for hard, episodes, success in ((1800, 4, True), (35, 0, False), (0, 23, False)):
+            with self.subTest(hard=hard):
+                task = make_probe_task(整轮硬性上限秒数=hard, 回复点击间隔秒数=16)
+                task.operate_click = Mock(return_value=True)
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                stage = 1
+                stage_start = 0
+
+                def reopen(**kwargs):
+                    nonlocal stage, stage_start
+                    stage += 1
+                    stage_start = task.operate_click.call_count
+                    return True
+
+                def read():
+                    count = task.operate_click.call_count - stage_start
+                    if count == 5:
+                        return frame, [], f"GLU TALK 未读消息0 EP{stage}.对话结束"
+                    boxes = [box("发送消息", 600, 680), box("好的", 640, 750),
+                             box(f"消息{count}", 570, 520)]
+                    return frame, boxes, "GLU TALK 未读消息1"
+
+                task._read = read
+                task._restart_from_home = reopen
+                task._wait_for_next_stage = lambda _: stage <= episodes
+                with patch("src.tasks.GlutalkTask.monotonic", clock):
+                    self.assertEqual(success, task._scan())
+                if success:
+                    self.assertEqual((4, 320), (task.info["完成对话数"], clock.now))
+                else:
+                    self.assertIn("硬性", task.info["状态"])
+                    self.assertEqual(hard or 1800, clock.now)
+
+    def test_unchanged_skip_stops_even_with_a_changing_timer(self):
+        task = make_probe_task()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        task._click_skip_template = Mock(return_value=True)
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        task._read = lambda: (frame, [], f"跳过 倒计时 {clock.now}")
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertEqual("failed", task._advance_stage(1))
+        self.assertEqual(5, task._click_skip_template.call_count)
+
     def test_reply_button_accepts_ellipsis_ocr_and_sky_blue_pill_fallback(self):
         send_box = [box("发送消息", int(0.56 * WIDTH), int(0.70 * HEIGHT))]
         # Layer 1: pure punctuation reply ("...") recognized by OCR below 发送消息.
