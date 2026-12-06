@@ -20,6 +20,7 @@ from src.tasks.DailyBatchTask import (
 )
 from src.tasks.login_gate import defer_until_login, release_after_login
 from src.tasks.MapCollectionTask import MapCollectionTask
+from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.PVPTask import PVPTask
 from src.tasks.run_history import BEIJING_TZ, RunHistoryStore, set_default_store
 
@@ -41,6 +42,29 @@ class _ChildTask:
 
 
 class DailyBatchTaskTest(unittest.TestCase):
+    def test_cartridge_children_wait_for_pending_pvp_before_starting(self):
+        for cls in (MapCollectionTask, MapTradeTask):
+            for finished in (True, False):
+                with self.subTest(cls=cls.__name__, finished=finished):
+                    calls = []
+                    pending = True
+                    pvp = mock.Mock()
+                    pvp.background_pvp_pending.side_effect = lambda: pending
+
+                    def wait():
+                        nonlocal pending
+                        calls.append("wait")
+                        pending = not finished
+                        return finished
+
+                    pvp.wait_background_pvp.side_effect = wait
+                    work = _ChildTask(cls.__name__, calls)
+                    task, _ = self.make_task(
+                        {PVPTask: pvp, cls: work}, (DailyBatchChild("卡带任务", cls),), {},
+                    )
+                    self.assertEqual(finished, task.run())
+                    self.assertEqual(["wait"] + ([(cls.__name__, True)] if finished else []), calls)
+
     def test_deferred_activity_continues_other_children_without_completion_or_shutdown(self):
         calls = []
         activity = _ChildTask("每日活动", calls, result=False)
