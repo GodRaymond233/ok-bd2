@@ -26,7 +26,13 @@ from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.navigator_constants import CHAPTER_HOME_POINT
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
-from src.tasks.pvp_background import format_background_progress, parse_background_indicator
+from src.tasks.pvp_background import (
+    format_background_progress,
+    home_background_pvp_state,
+    is_mirror_wars_repeat_result,
+    parse_background_indicator,
+    stop_auto_battle_cancel_point,
+)
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, SKIP, BattleMenu
 from src.tasks.PVPTask import (
     BACKGROUND_STAGE,
@@ -1034,6 +1040,16 @@ class PVPTaskTest(unittest.TestCase):
             ("反复战斗结束", ("completed", None, None)),
             ("自动战斗 50/40", ("running", None, None)),
             ("自动战斗 0/0", ("running", None, None)),
+            ("131 0/40 自动战斗", ("running", 0, 40)),
+            ("自动战斗 22/40 3", ("running", 22, 40)),
+            ("4 0/40 自动战斗", ("running", 0, 40)),
+            ("自动战斗 0 / 40", ("running", 0, 40)),
+            ("自动战斗 (22/40)", ("running", 22, 40)),
+            ("自动战斗 22/40.", ("running", 22, 40)),
+            ("自动战斗 19%40", ("running", None, None)),
+            ("自动战斗 19740", ("running", None, None)),
+            ("自动战斗 07/40", ("running", None, None)),
+            ("自动战斗 1/40 2/40", ("running", None, None)),
             ("自动战斗", ("running", None, None)),
             ("每日任务 已完成 40/40", None),
         ):
@@ -1062,7 +1078,8 @@ class PVPTaskTest(unittest.TestCase):
         vision.ocr_boxes.side_effect = lambda frame, _, **kw: (
             [box("自动战斗", .24, .18), box("完成", .24, .16)]
             if frame is frames["completed"] else labels if frame is frames["report"]
-            else [box("停止后台战斗", .5, .4), box("取消", .4, .6)]
+            else [box("停止自动战斗", .5, .4), box("自动战斗进度", .5, .5),
+                  box("取消", .457, .6), box("确认", .545, .6)]
             if frame is frames["stop"] else []
         )
         task._quick_vision = lambda: vision
@@ -1134,6 +1151,42 @@ class PVPTaskTest(unittest.TestCase):
              patch("src.utils.home_confirmation._result_close_point", return_value=(.7, .3)):
             self.assertEqual("done", task.poll_background_pvp())
         self.assertFalse(task.background_pvp_pending())
+
+    def test_completion_counts_must_match_record_even_on_final_click_read(self):
+        for count_text, expected, final_text in (
+            ("2/2", 40, "2/2"), ("40/40", None, "40/40"),
+            ("40/40", 40, "2/2"),
+        ):
+            with self.subTest(count_text=count_text, expected=expected, final_text=final_text):
+                task, _, _ = self._background_harness()
+                initial = parse_background_indicator(f"自动战斗 {count_text}")
+                final = parse_background_indicator(f"自动战斗 {final_text}")
+                task._read_background_indicator = Mock(side_effect=[
+                    (initial, (.24, .18)), (initial, (.24, .18)), (final, (.24, .18)),
+                ])
+                record = {"evidence": {"count": expected}} if expected else None
+                self.assertEqual("not_opened", task._claim_background_result(record))
+                task.operate_click.assert_not_called()
+
+    def test_stop_dialog_requires_distinct_buttons_and_mirror_result_requires_mode_evidence(self):
+        titles = [box("停止自动战斗", .5, .4), box("自动战斗进度", .5, .5)]
+        cancel, confirm = box("取消", .457, .6), box("确认", .545, .6)
+        for labels, expected in (
+            ([*titles, cancel, confirm], "ready"),
+            ([box("是否要停止黄金竞技场自动战斗", .5, .4), *titles[1:], cancel, confirm], "ready"),
+            ([*titles, box("取消确认", .5, .6)], "pending"),
+            ([*titles, cancel, cancel, confirm], "pending"),
+            ([titles[0], cancel, confirm], "pending"),
+            ([*titles, box("取消", .545, .6), box("确认", .457, .6)], "pending"),
+            ([], "absent"),
+        ):
+            with self.subTest(labels=labels):
+                state, point = stop_auto_battle_cancel_point(labels, 1920, 1080)
+                self.assertEqual(expected, state)
+                self.assertEqual((.457, .6) if expected == "ready" else None, point)
+        for text, expected in (("胜利分2712", True), ("斗魂奖牌", True),
+                               ("攻击战绩", False), ("黄金竞技胜利分", False)):
+            self.assertEqual(expected, is_mirror_wars_repeat_result(text))
 
     def test_background_precheck_prevents_reentry_and_respects_standalone_wait_choice(self):
         for pending, state, wait in ((False, "running", False), (True, "running", False),

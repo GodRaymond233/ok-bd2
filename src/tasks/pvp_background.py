@@ -5,6 +5,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
+from src.utils.ocr_utils import normalize_ocr_text
+
 BACKGROUND_INDICATOR_ROI = (0.21, 0.135, 0.275, 0.197)
 BACKGROUND_INDICATOR_FALLBACK_POINT = (0.242, 0.166)
 
@@ -18,21 +20,84 @@ class BackgroundIndicator:
 
 
 def parse_background_indicator(text: str) -> BackgroundIndicator | None:
-    compact = "".join(unicodedata.normalize("NFKC", text).split()).translate(
+    normalized = unicodedata.normalize("NFKC", text).translate(
         str.maketrans("自動戰鬥重複結束", "自动战斗重复结束")
     )
+    compact = "".join(normalized.split())
     if not any(word in compact for word in ("自动战斗", "重复战斗", "反复战斗")):
         return None
-    counts = re.findall(r"(?<!\d)(\d{1,3})[/／](\d{1,3})(?!\d)", compact)
+    cleaned = re.sub(r"[^0-9/\s]", " ", normalized)
+    cleaned = re.sub(r"\s*/\s*", "/", cleaned)
+    counts = set()
+    for token in cleaned.split():
+        match = re.fullmatch(r"(\d{1,3})/(\d{1,3})", token)
+        if not match or any(len(n) > 1 and n.startswith("0") for n in match.groups()):
+            continue
+        n, limit = map(int, match.groups())
+        if 0 <= n <= limit and limit > 0:
+            counts.add((n, limit))
     done = total = None
     if len(counts) == 1:
-        n, limit = map(int, counts[0])
-        if 0 <= n <= limit and limit > 0:
-            done, total = n, limit
+        done, total = counts.pop()
     completed = any(word in compact for word in ("完成", "结束")) or (
         total is not None and done == total
     )
     return BackgroundIndicator("completed" if completed else "running", done, total, text)
+
+
+def can_claim_background(indicator, expected_total=None) -> bool:
+    return indicator is not None and indicator.status == "completed" and (
+        any(word in unicodedata.normalize("NFKC", indicator.text).translate(
+            str.maketrans("結束", "结束")) for word in ("完成", "结束"))
+        or (type(expected_total) is int and expected_total > 0
+            and indicator.total == expected_total and indicator.done == expected_total)
+    )
+
+
+def is_mirror_wars_repeat_result(normalized_text: str) -> bool:
+    return "黄金竞技" not in normalized_text and any(
+        word in normalized_text for word in ("胜利分", "斗魂")
+    )
+
+
+def stop_auto_battle_cancel_point(boxes, frame_width, frame_height):
+    labels = [(normalize_ocr_text(str(box.name)), box) for box in boxes]
+    text = "".join(label for label, _ in labels)
+    if not any(word in text for word in ("是否要停止", "自动战斗进度", "停止自动战斗")):
+        return "absent", None
+    if not (("停止自动战斗" in text or ("是否要停止" in text and "自动战斗" in text))
+            and "自动战斗进度" in text):
+        return "pending", None
+    cancel = [box for label, box in labels if label == "取消"]
+    confirm = [box for label, box in labels if label == "确认"]
+    if len(cancel) != 1 or len(confirm) != 1 or frame_width <= 0 or frame_height <= 0:
+        return "pending", None
+    points = [((b.x + b.width / 2) / frame_width,
+               (b.y + b.height / 2) / frame_height) for b in (cancel[0], confirm[0])]
+    (cx, cy), (qx, qy) = points
+    if (all(.30 <= x <= .70 and .45 <= y <= .75 for x, y in points)
+            and .05 < qx - cx < .15 and abs(cy - qy) < .02
+            and 0 < cancel[0].width / frame_width < .12):
+        return "ready", (cx, cy)
+    return "pending", None
+
+
+def home_background_pvp_state(boxes, frame_width, frame_height):
+    """Read routing hints from a frame whose home identity is already confirmed."""
+    recent = running = False
+    for box in boxes:
+        x = (box.x + box.width / 2) / frame_width
+        y = (box.y + box.height / 2) / frame_height
+        text = normalize_ocr_text(str(box.name))
+        if .72 <= x <= .85 and .84 <= y <= .98:
+            recent |= any(word in text for word in ("mirror", "wars", "镜中之战", "黄金竞技"))
+        in_box = .84 <= x <= .96 and .84 <= y <= .98
+        left, top, right, bottom = BACKGROUND_INDICATOR_ROI
+        in_indicator = left <= x <= right and top <= y <= bottom
+        if in_box or in_indicator:
+            indicator = parse_background_indicator(str(box.name))
+            running |= bool(indicator and indicator.status == "running")
+    return recent, running
 
 
 def format_background_progress(indicator, expected_total=None) -> str:

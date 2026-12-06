@@ -32,8 +32,11 @@ from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_FALLBACK_POINT,
     BACKGROUND_INDICATOR_ROI,
+    can_claim_background,
     format_background_progress,
+    is_mirror_wars_repeat_result,
     parse_background_indicator,
+    stop_auto_battle_cancel_point,
 )
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, START_BUTTON, BattleMenu, is_pvp_formation
 from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
@@ -459,7 +462,7 @@ class PVPTask(BaseBD2Task):
         boxes = self._quick_vision().ocr_boxes(
             frame, "PVP 后台进度", relative_roi=BACKGROUND_INDICATOR_ROI, ocr_scale=2,
         )
-        text = normalize_ocr_text(" ".join(box.name for box in boxes))
+        text = " ".join(str(box.name) for box in boxes if getattr(box, "name", ""))
         indicator = parse_background_indicator(text)
         targets = [box for box in boxes if parse_background_indicator(str(box.name))]
         if len(targets) == 1:
@@ -497,6 +500,7 @@ class PVPTask(BaseBD2Task):
 
     def _claim_background_result(self, record=None):
         """Open only a twice-confirmed completed icon; persist success after closing the report."""
+        expected = record.get("evidence", {}).get("count") if record else None
         for _ in range(2):
             previous = None
             for look in range(2):
@@ -506,13 +510,13 @@ class PVPTask(BaseBD2Task):
                 if frame is None or not self._background_home(frame):
                     return "not_opened"
                 indicator, point = self._read_background_indicator(frame)
-                if indicator is None or indicator.status != "completed":
+                if not can_claim_background(indicator, expected):
                     return "not_opened"
                 if previous and previous.total != indicator.total:
                     return "not_opened"
                 previous = indicator
             sent = self.click_relocating_unsent(
-                lambda: self._click_completed_background_icon()
+                lambda: self._click_completed_background_icon(expected)
             )
             if sent is False:
                 return "not_opened"
@@ -522,33 +526,33 @@ class PVPTask(BaseBD2Task):
                 boxes = self._quick_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
                 text = normalize_ocr_text(" ".join(box.name for box in boxes))
                 # A different background mode may rotate into the shared icon.
-                cancels = [box for box in boxes if normalize_ocr_text(box.name) == "取消"]
-                if cancels and any(word in text for word in ("停止", "中止", "结束战斗")):
-                    box = cancels[0]
-                    h, w = frame.shape[:2]
-                    self.operate_click((box.x + box.width / 2) / w,
-                                       (box.y + box.height / 2) / h, after_sleep=.5,
+                h, w = frame.shape[:2]
+                stop_state, cancel = stop_auto_battle_cancel_point(boxes, w, h)
+                if stop_state != "absent":
+                    if cancel:
+                        self.operate_click(*cancel, after_sleep=.5,
                                        name="取消停止后台战斗")
-                    return "aborted_stop_dialog"
+                        return "aborted_stop_dialog"
+                    self.sleep(.5)
+                    continue
                 if home_popup_kind(text) == "反复战斗结果":
                     return self._close_background_report(record, frame, boxes, text)
                 self.sleep(.5)
         return "not_opened"
 
-    def _click_completed_background_icon(self):
+    def _click_completed_background_icon(self, expected_total=None):
         frame = self.capture_frame()
         if frame is None or not self._background_home(frame):
             return False
         indicator, point = self._read_background_indicator(frame)
-        if indicator is None or indicator.status != "completed":
+        if not can_claim_background(indicator, expected_total):
             return False
         return self.operate_click(*point, after_sleep=.5, require_fresh_target=True,
                                   name="PVP 后台完成图标")
 
     def _close_background_report(self, record, frame, boxes, text):
         _, count, summary = home_popup_target("反复战斗结果", frame, boxes)
-        mirror = ("黄金竞技场" not in text and "黄金竞技" not in text
-                  and any(word in text for word in ("胜利分", "斗魂", "攻击战绩")))
+        mirror = is_mirror_wars_repeat_result(text)
         expected = record.get("evidence", {}).get("count") if record else None
         closed = False
         home_frames = 0
