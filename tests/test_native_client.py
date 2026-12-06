@@ -32,6 +32,99 @@ class NativeWidgetsTest(unittest.TestCase):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_launch_client_controls_sync_with_settings_and_lock_during_start(self):
+        from ok.ui.qt.kit import Button
+        from ok.ui.qt.kit.options import OptionGroup
+        from ok.ui.qt.tasks.config_editors import DropDownEditor, SwitchEditor
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QHBoxLayout
+
+        from src.compat.starter_launch import (
+            ATTACH,
+            LAUNCH_CLIENT,
+            LAUNCH_MODE,
+            SHOW_CLIENT_SWITCH,
+            STARTER,
+        )
+        from src.game_path import CLIENT_001, CLIENT_002, CLIENT_GAME_IDS, ClientInstall
+        from src.ui.launch_client_switch import install_client_switch
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        options = Config(
+            "test-client",
+            {LAUNCH_CLIENT: CLIENT_002, LAUNCH_MODE: STARTER, SHOW_CLIENT_SWITCH: True},
+            folder=directory,
+        )
+        window, bar, popover = QWidget(), QWidget(), QWidget()
+        window.run_bar = bar
+        bar.popover = popover
+        QVBoxLayout(window).addWidget(bar)
+        QHBoxLayout(bar)
+        bar.connection_pill = Button("游戏窗口", parent=bar)
+        bar.layout().addWidget(bar.connection_pill)
+        bar.timer = QTimer(bar)
+        popover.setParent(bar)
+        popover.reposition = Mock()
+        QVBoxLayout(popover)
+        popover.interaction_group = OptionGroup(popover)
+        popover.layout().addWidget(popover.interaction_group)
+        popover.refresh_button = Button(parent=popover)
+        editor = DropDownEditor({}, list(CLIENT_GAME_IDS), options, LAUNCH_CLIENT)
+        show_editor = SwitchEditor({}, options, SHOW_CLIENT_SWITCH)
+        for widget in (editor, show_editor):
+            window.layout().addWidget(widget)
+        runtime = SimpleNamespace(
+            global_config=SimpleNamespace(get_config=lambda _name: options),
+            executor=SimpleNamespace(paused=True, exclusive_owner=None),
+            app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)),
+            device_manager=SimpleNamespace(
+                get_preferred_device=lambda: {"connected": True},
+                hwnd_window=SimpleNamespace(exists=True, exe_full_path="running"),
+            ),
+        )
+        installs = {
+            gid: ClientInstall(gid, f"D:/Games/{gid}", "ready") for gid in CLIENT_GAME_IDS.values()
+        }
+        with (
+            patch("src.ui.launch_client_switch.og", runtime),
+            patch("ok.og.global_config", runtime.global_config),
+            patch("src.ui.launch_client_switch.discover_client_installs", return_value=installs),
+            patch("src.ui.launch_client_switch.game_id_for_exe", return_value="10000001"),
+        ):
+            install_client_switch(window)
+            switch = window.launch_client_switch
+            install_client_switch(window)
+            self.assertIs(switch, window.launch_client_switch)
+            self.assertIn("当前连接 001", switch.notice.text())
+            self.assertEqual("运行中", switch.group.cards[1].badge.text())
+            switch.buttons[CLIENT_001].click()
+            self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
+            self.assertEqual(1, editor.combo_box.currentIndex())
+            editor.combo_box.setCurrentIndex(0)
+            self.assertEqual(CLIENT_002, options[LAUNCH_CLIENT])
+            self.assertEqual(0, switch.group.current())
+            switch.group._pick(1)
+            self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
+            switch.on_starting(False, None, 30)
+            self.assertFalse(editor.isEnabled())
+            switch.select(CLIENT_002)
+            self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
+            switch.group._pick(0)
+            self.assertEqual(1, switch.group.current())
+            switch.on_starting(True, None, 0)
+            runtime.executor.paused = False
+            switch.refresh()
+            self.assertFalse(switch.group.isEnabled())
+            runtime.executor.paused = True
+            show_editor.on_toggled(False)
+            self.assertTrue(switch.toolbar.isHidden())
+            options[SHOW_CLIENT_SWITCH] = True
+            options[LAUNCH_MODE] = ATTACH
+            switch.refresh()
+            self.assertTrue(switch.toolbar.isHidden())
+            self.assertFalse(editor.isEnabled())
+        window.deleteLater()
+
     def test_manual_restore_defers_replacing_live_config_until_shutdown(self):
         from ok.ui.qt.kit import Button
         from PySide6.QtWidgets import QDialog

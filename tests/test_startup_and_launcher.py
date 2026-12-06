@@ -27,7 +27,13 @@ from src.compat.starter_update import (
 )
 from src.config import config
 from src.game_path import (
+    CLIENT_001,
+    CLIENT_002,
+    LaunchClientError,
     calculate_pc_exe_path,
+    default_launch_client,
+    discover_client_installs,
+    game_id_for_exe,
     get_launch_game_id,
     resolve_game_exe_path,
     resolve_launcher_exe_path,
@@ -519,7 +525,6 @@ class GamePathTest(unittest.TestCase):
                 ("10000002", folder, game.name),
             ]
             for env, registered, expected in (
-                ({}, [], "10000001"),
                 ({}, records, "10000002"),
                 ({"OK_BD2_LAUNCH_GAME_ID": "10000009"}, records, "10000009"),
             ):
@@ -535,6 +540,103 @@ class GamePathTest(unittest.TestCase):
             ):
                 self.assertEqual(str(game), resolve_game_exe_path(env={}))
                 self.assertEqual(str(game), resolve_game_exe_path(running_path=game, env={}))
+
+    def test_explicit_client_selection_validates_registration_and_never_changes_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            old, new = root / "Browndust2_10000001", root / "BrownDust2_10000002"
+            for path, service in ((old, "bd2_gpg"), (new, "bd2")):
+                path.mkdir()
+                (path / "BrownDust II.exe").touch()
+                (path / "launcher.settings").write_text(json.dumps({"service": service}), "utf-8")
+            records = [
+                ("10000001", str(old), "BrownDust II.exe"),
+                ("10000002", str(new), "BrownDust II.exe"),
+            ]
+            with (
+                patch("src.game_path._windows_drive_roots", return_value=[]),
+                patch("src.game_path._neowiz_registered_games", return_value=records),
+            ):
+                env = {"OK_BD2_INSTALL_DIR": str(new)}
+                self.assertEqual(CLIENT_002, default_launch_client(discover_client_installs(env)))
+                for choice, gid in ((CLIENT_001, "10000001"), (CLIENT_002, "10000002")):
+                    self.assertEqual(gid, get_launch_game_id(env, choice))
+                    self.assertEqual(
+                        gid,
+                        game_id_for_exe(
+                            str((old if gid.endswith("1") else new) / "BrownDust II.exe")
+                        ),
+                    )
+                (new / "BrownDust II.exe").unlink()
+                self.assertEqual("exe_missing", discover_client_installs(env)["10000002"].status)
+                with self.assertRaises(LaunchClientError):
+                    get_launch_game_id(env, CLIENT_002)
+                self.assertEqual(
+                    "10000009",
+                    get_launch_game_id({"OK_BD2_LAUNCH_GAME_ID": "10000009"}, CLIENT_002),
+                )
+                (new / "BrownDust II.exe").touch()
+                (new / "launcher.settings").write_text('{"service":"bd2_gpg"}', "utf-8")
+                self.assertEqual(
+                    "identity_mismatch", discover_client_installs(env)["10000002"].status
+                )
+                with self.assertRaises(LaunchClientError):
+                    get_launch_game_id(env, CLIENT_002)
+
+    def test_client_directory_discovery_and_first_run_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            old, new = root / "Browndust2_10000001", root / "BrownDust2_10000002"
+            old.mkdir()
+            (old / "BrownDust II.exe").touch()
+            records = [("10000001", str(old), "BrownDust II.exe")]
+            env = {"OK_BD2_INSTALL_DIR": str(root / "absent")}
+            with (
+                patch("src.game_path._windows_drive_roots", return_value=[]),
+                patch("src.game_path._neowiz_registered_games", return_value=records),
+            ):
+                self.assertEqual(CLIENT_001, default_launch_client(discover_client_installs(env)))
+                new.mkdir()
+                (new / "BrownDust II.exe").touch()
+                installs = discover_client_installs(env)
+                self.assertEqual("unregistered_dir", installs["10000002"].status)
+                self.assertEqual(CLIENT_002, default_launch_client(installs))
+                with self.assertRaisesRegex(LaunchClientError, "未登记"):
+                    get_launch_game_id(env, CLIENT_002)
+                self.assertTrue(
+                    config["global_configs"][0].validator("启动客户端版本", CLIENT_002)[0]
+                )
+                self.assertFalse(config["global_configs"][0].validator("启动客户端版本", "auto")[0])
+                records[0] = ("10000001", str(old), "other.exe")
+                self.assertEqual("bad_execute", discover_client_installs(env)["10000001"].status)
+                records[0] = ("10000001", str(new), "BrownDust II.exe")
+                self.assertEqual(
+                    "identity_mismatch", discover_client_installs(env)["10000001"].status
+                )
+                self.assertEqual("10000002", game_id_for_exe(str(new / "BrownDust II.exe"), {}))
+                self.assertEqual(CLIENT_002, default_launch_client({}))
+
+    def test_starter_failure_stops_launch_but_connected_game_can_continue(self):
+        from src.compat.starter_launch import LAUNCH_CLIENT, start_with_launch_mode
+
+        for connected in (False, True):
+            with self.subTest(connected=connected):
+                module, original = Mock(), Mock(return_value=True)
+                module.og.global_config.get_config.return_value = {LAUNCH_CLIENT: CLIENT_002}
+                module.og.device_manager.get_preferred_device.return_value = {
+                    "device": "windows",
+                    "connected": connected,
+                }
+                with patch(
+                    "src.compat.starter_launch.get_launch_game_id",
+                    side_effect=LaunchClientError("未登记"),
+                ):
+                    self.assertEqual(connected, start_with_launch_mode(Mock(), module, original))
+                self.assertEqual(connected, original.called)
+                if not connected:
+                    module.communicate.starting_emulator.emit.assert_called_once_with(
+                        True, "未登记", 0
+                    )
 
 
 class LauncherUpdateConfigTest(unittest.TestCase):

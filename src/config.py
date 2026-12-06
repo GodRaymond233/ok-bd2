@@ -15,8 +15,10 @@ from src.compat.starter_guard import enable_starter_launch_guard
 from src.compat.starter_launch import (
     ATTACH,
     CUSTOM,
+    LAUNCH_CLIENT,
     LAUNCH_MODE,
     LAUNCH_TARGET,
+    SHOW_CLIENT_SWITCH,
     STARTER,
     child_starter_arguments,
     custom_launch_target,
@@ -24,7 +26,7 @@ from src.compat.starter_launch import (
 )
 from src.compat.update_card_ui import STARTUP_UPDATE_CHECK
 from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_wgc
-from src.game_path import calculate_pc_exe_path
+from src.game_path import CLIENT_GAME_IDS, calculate_pc_exe_path, default_launch_client
 from src.interaction.BD2Interaction import BD2Interaction
 from src.process_feature import process_feature
 from src.telemetry import TELEMETRY_OPTION, TELEMETRY_OPTION_DESCRIPTION
@@ -56,6 +58,8 @@ DX11_OPTION = "Launch with DX11"
 
 
 def validate_basic_option(key, value):
+    if key == LAUNCH_CLIENT and value not in CLIENT_GAME_IDS:
+        return False, "请选择 001 原版客户端或 002 无和谐客户端"
     if key == LAUNCH_TARGET and value:
         try:
             custom_launch_target(value)
@@ -89,6 +93,7 @@ basic_options.default_config[FAILURE_PROMPT_OPTION] = True
 basic_options.default_config[STARTUP_UPDATE_CHECK] = True
 basic_options.default_config["Start/Stop"] = "None"
 basic_options.default_config.update({LAUNCH_MODE: STARTER, LAUNCH_TARGET: ""})
+basic_options.default_config.update({LAUNCH_CLIENT: default_launch_client(), SHOW_CLIENT_SWITCH: True})
 basic_options.config_description = dict(basic_options.config_description or {})
 basic_options.config_description[TELEMETRY_OPTION] = TELEMETRY_OPTION_DESCRIPTION
 basic_options.config_description[STARTUP_UPDATE_CHECK] = "打开客户端后在后台检查新版，有更新时提示。"
@@ -98,6 +103,8 @@ basic_options.config_type = dict(basic_options.config_type or {})
 basic_options.config_type[DX11_OPTION] = {"hidden": True}
 basic_options.config_type[LAUNCH_MODE] = {"type": "drop_down", "options": [STARTER, ATTACH, CUSTOM], "group": "Game"}
 basic_options.config_type[LAUNCH_TARGET] = {"group": "Game"}
+basic_options.config_type[LAUNCH_CLIENT] = {"type": "drop_down", "options": list(CLIENT_GAME_IDS), "group": "Game"}
+basic_options.config_type[SHOW_CLIENT_SWITCH] = {"group": "Game"}
 basic_options.config_type["游戏窗口校准"] = {
     "type": "button", "callback": open_resolution_dialog, "group": "Game",
 }

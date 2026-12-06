@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_GAME_EXE = "BrownDust II.exe"
-DEFAULT_INSTALL_DIR = Path(r"D:\Neowiz\Browndust2\Browndust2_10000001")
+DEFAULT_INSTALL_DIR = Path(r"D:\Neowiz\Browndust2\BrownDust2_10000002")
 DEFAULT_LAUNCHER_EXE = "Browndust2Starter.exe"
-DEFAULT_LAUNCH_GAME_ID = "10000001"
+CLIENT_001 = "001 原版客户端"
+CLIENT_002 = "002 无和谐客户端"
+CLIENT_GAME_IDS = {CLIENT_002: "10000002", CLIENT_001: "10000001"}
+CLIENT_FOLDER_NAMES = {"10000001": "Browndust2_10000001", "10000002": "BrownDust2_10000002"}
+LAUNCHER_SERVICE_GAME_IDS = {"bd2_gpg": "10000001", "bd2": "10000002"}
 ENV_GAME_EXE = "OK_BD2_GAME_EXE"
 ENV_GAME_PATH = "OK_BD2_GAME_PATH"
 ENV_INSTALL_DIR = "OK_BD2_INSTALL_DIR"
@@ -78,24 +84,130 @@ def get_configured_launcher_path(env: dict[str, str] | None = None) -> str:
     )
 
 
-def get_launch_game_id(env: dict[str, str] | None = None) -> str:
-    """Return the game id the Starter has registered for this user.
+@dataclass(frozen=True)
+class ClientInstall:
+    game_id: str
+    path: str = ""
+    status: str = "missing"
 
-    The Starter keys each install under HKCU by a numeric service id. The id is
-    opaque to ok-bd2; launching an unregistered game id makes the Starter show
-    its install wizard.
-    """
+
+class LaunchClientError(ValueError):
+    pass
+
+
+def _settings_game_id(root: Path) -> str:
+    try:
+        data = json.loads((root / "launcher.settings").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    service = data.get("service") if isinstance(data, dict) else None
+    return LAUNCHER_SERVICE_GAME_IDS.get(service, "") if isinstance(service, str) else ""
+
+
+def _folder_game_id(root: Path) -> str:
+    return next((gid for gid, folder in CLIENT_FOLDER_NAMES.items()
+                 if root.name.casefold() == folder.casefold()), "")
+
+
+def discover_client_installs(env: dict[str, str] | None = None) -> dict[str, ClientInstall]:
+    registered = {gid: (path, exe) for gid, path, exe in _neowiz_registered_games()}
+    configured = Path(get_configured_install_dir(env))
+    roots = [configured.parent, configured]
+    roots.extend(Path(path).parent for path, _exe in registered.values())
+    roots.extend(drive / "Neowiz" / "Browndust2" for drive in _windows_drive_roots())
+    installs = {}
+    for gid, folder in CLIENT_FOLDER_NAMES.items():
+        if gid in registered:
+            path, execute = registered[gid]
+            root = Path(path)
+            if not root.is_absolute() or execute.casefold() != DEFAULT_GAME_EXE.casefold():
+                status = "bad_execute"
+            elif not (root / execute).is_file():
+                status = "exe_missing"
+            elif (identity := _settings_game_id(root)) and identity != gid:
+                status = "identity_mismatch"
+            elif (identity := _folder_game_id(root)) and identity != gid:
+                status = "identity_mismatch"
+            else:
+                status = "ready"
+            installs[gid] = ClientInstall(gid, str(root), status)
+            continue
+        candidates = [root / folder for root in roots]
+        candidates.append(configured)
+        found = next(
+            (
+                root
+                for root in candidates
+                if (root / DEFAULT_GAME_EXE).is_file()
+                and (
+                    _settings_game_id(root) == gid
+                    or (root.name.casefold() == folder.casefold() and not _settings_game_id(root))
+                )
+            ),
+            None,
+        )
+        installs[gid] = (
+            ClientInstall(gid, str(found), "unregistered_dir") if found else ClientInstall(gid)
+        )
+    return installs
+
+
+def default_launch_client(installs: dict[str, ClientInstall] | None = None) -> str:
+    installs = discover_client_installs() if installs is None else installs
+    present = {
+        gid for gid, install in installs.items() if install.status in {"ready", "unregistered_dir"}
+    }
+    return CLIENT_001 if present == {"10000001"} else CLIENT_002
+
+
+def resolve_launch_client(choice: str, env=None, installs=None) -> str:
     override = _env(env, ENV_LAUNCH_GAME_ID, "")
     if override:
         return override
+    if choice not in CLIENT_GAME_IDS:
+        raise LaunchClientError("请在设置 → 游戏中选择启动客户端版本（001 或 002）")
+    installs = discover_client_installs(env) if installs is None else installs
+    install = installs[CLIENT_GAME_IDS[choice]]
+    if install.status == "ready":
+        return install.game_id
+    if install.status == "unregistered_dir":
+        raise LaunchClientError(
+            f"已检测到文件夹 {install.path}，但 Neowiz 启动器未登记{choice}，"
+            "请先通过官方启动器启动一次，或切回另一版本"
+        )
+    reason = {
+        "missing": "未安装",
+        "exe_missing": "登记目录内缺少游戏程序",
+        "bad_execute": "启动器登记路径或程序无效",
+        "identity_mismatch": "目录服务标识与版本不一致",
+    }
+    raise LaunchClientError(
+        f"{choice}：{reason[install.status]}，请通过官方启动器修复，或选择另一版本"
+    )
 
-    games = _neowiz_registered_games()
-    if not games:
-        return DEFAULT_LAUNCH_GAME_ID
-    for game_id, install_path, _execute in games:
-        if Path(install_path).is_dir():
-            return game_id
-    return games[0][0]
+
+def get_launch_game_id(env: dict[str, str] | None = None, choice: str | None = None) -> str:
+    if override := _env(env, ENV_LAUNCH_GAME_ID, ""):
+        return override
+    installs = discover_client_installs(env)
+    return resolve_launch_client(
+        choice if choice is not None else default_launch_client(installs), env, installs
+    )
+
+
+def game_id_for_exe(exe_path: str, installs=None) -> str:
+    if not exe_path or Path(exe_path).name.casefold() != DEFAULT_GAME_EXE.casefold():
+        return ""
+    root = Path(exe_path).parent
+    if identity := _settings_game_id(root):
+        return identity
+    if identity := _folder_game_id(root):
+        return identity
+    installs = discover_client_installs() if installs is None else installs
+    for gid, install in installs.items():
+        if install.path and str(root).casefold() == str(Path(install.path)).casefold():
+            return gid
+    return ""
 
 
 def _neowiz_registered_games() -> list[tuple[str, str, str]]:
@@ -131,7 +243,7 @@ def _neowiz_registered_games() -> list[tuple[str, str, str]]:
             except OSError:
                 continue
             if install_path:
-                games.append((subkey_name, install_path, execute or DEFAULT_GAME_EXE))
+                games.append((subkey_name, install_path, execute))
     return sorted(games)
 
 
@@ -285,7 +397,7 @@ def _candidate_paths_from_root(root: Path, exe_names: Iterable[str]) -> list[Pat
     candidates: list[Path] = []
     for name in exe_names:
         candidates.append(root / name)
-        candidates.append(root / "Browndust2_10000001" / name)
+        candidates.extend(root / folder / name for folder in CLIENT_FOLDER_NAMES.values())
     return candidates
 
 
@@ -308,7 +420,7 @@ def _common_install_candidates(
     ]
 
     for drive in _windows_drive_roots():
-        roots.append(drive / "Neowiz" / "Browndust2" / "Browndust2_10000001")
+        roots.append(drive / "Neowiz" / "Browndust2")
 
     candidates: list[Path] = []
     for root in roots:
@@ -321,7 +433,7 @@ def _windows_drive_roots() -> list[Path]:
     if os.name != "nt":
         return roots
 
-    for letter in "CDEFG":
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         drive = Path(f"{letter}:\\")
         if drive.exists():
             roots.append(drive)

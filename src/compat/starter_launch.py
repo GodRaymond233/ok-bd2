@@ -7,11 +7,18 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from src.game_path import get_launch_game_id, get_launcher_exe_names
+from src.game_path import (
+    LaunchClientError,
+    default_launch_client,
+    get_launch_game_id,
+    get_launcher_exe_names,
+)
 
 _PATCH_MARKER = "_ok_bd2_starter_uri_enabled"
 LAUNCH_MODE = "游戏启动方式"
 LAUNCH_TARGET = "自定义游戏启动目标"
+LAUNCH_CLIENT = "启动客户端版本"
+SHOW_CLIENT_SWITCH = "在顶部栏显示客户端切换"
 STARTER = "Neowiz Starter"
 ATTACH = "仅连接已运行的游戏"
 CUSTOM = "自定义启动目标"
@@ -31,7 +38,15 @@ def start_with_launch_mode(controller, module, original, *args, **kwargs):
     options = module.og.global_config.get_config("Basic Options")
     mode = options.get(LAUNCH_MODE, STARTER)
     if mode == STARTER:
-        return original(controller, *args, **kwargs)
+        try:
+            device = module.og.device_manager.get_preferred_device()
+            if device and device.get("device") == "windows" and not device.get("connected"):
+                choice = options.get(LAUNCH_CLIENT)
+                get_launch_game_id(choice=choice if choice is not None else default_launch_client())
+            return original(controller, *args, **kwargs)
+        except LaunchClientError as error:
+            module.communicate.starting_emulator.emit(True, str(error), 0)
+            return False
     if mode not in (ATTACH, CUSTOM):
         raise ValueError("未知的游戏启动方式")
     device = module.og.device_manager.get_preferred_device()
@@ -85,9 +100,20 @@ def start_with_launch_mode(controller, module, original, *args, **kwargs):
     return ready
 
 
+def current_launch_choice() -> str:
+    from ok import og
+
+    options = og.global_config.get_config("Basic Options") if og.global_config is not None else {}
+    choice = options.get(LAUNCH_CLIENT)
+    if choice is None:
+        choice = default_launch_client()
+        options[LAUNCH_CLIENT] = choice
+    return choice
+
+
 def starter_launch_uri() -> str:
     """The URI used by the official Brown Dust 2 desktop shortcut for the installed build."""
-    return f"browndust2:games/{get_launch_game_id()}?usn=0"
+    return f"browndust2:games/{get_launch_game_id(choice=current_launch_choice())}?usn=0"
 
 
 def child_starter_arguments():
