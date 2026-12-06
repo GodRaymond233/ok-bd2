@@ -1064,12 +1064,18 @@ class ActivityFlowTest(unittest.TestCase):
         labels = (("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
                   ("普通战斗10", .81, .18), ("0/5", .92, .055),
                   ("返回", .76, .935), ("前往下一个战斗", .85, .935))
-        for scenario in ("complete", "partial", "wrong_stage", "running", "unreadable_ap"):
+        for scenario in ("complete", "partial", "wrong_stage", "running", "unreadable_ap", "final"):
             with self.subTest(scenario=scenario):
                 task = self.task()
                 tick, clicked = [0.0], []
                 task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
                 victory = activity_screen(labels, fill=180)
+                if scenario == "final":
+                    victory = activity_screen((
+                        ("VICTORY,", .77, .065), ("ISSIONCOMPLETED", .76, .135),
+                        ("普通战斗15", .81, .18), ("0/5", .92, .055),
+                        ("返回", .8203, .935), ("重新挑战", .914, .935),
+                    ), fill=180)
                 if scenario == "wrong_stage":
                     victory = activity_screen([*labels[:2], ("普通战斗11", .81, .18), *labels[3:]])
                 running = activity_screen((
@@ -1078,7 +1084,7 @@ class ActivityFlowTest(unittest.TestCase):
                 self.assertTrue(running.advancing)
                 self.assertIsNone(running.advance_progress)
                 self.assertIsNone(running.advance_result)
-                if scenario != "wrong_stage":
+                if scenario not in ("wrong_stage", "final"):
                     self.assertEqual((10, (.76, .935)), victory.advance_result)
                 spent = activity_battle(NORMAL, 10, 0)
                 spent.quick_button = lambda: None if scenario == "complete" else (True, (.58, .92))
@@ -1086,28 +1092,52 @@ class ActivityFlowTest(unittest.TestCase):
                                              (1 if scenario == "partial" else 0, 5)))
 
                 def click(*point, **_):
-                    self.assertGreaterEqual(tick[0], 3)
+                    self.assertGreaterEqual(tick[0], 1.5)
                     clicked.append(point)
 
                 task.operate_click.side_effect = click
                 task._read_activity = lambda: (spent if clicked else
                                               running if scenario == "running" and tick[0] < 12
+                                              else activity_screen([], fill=180)
+                                              if scenario == "final" and tick[0] == 1.0
                                               else victory)
-                evidence = dict(mode=NORMAL, stage=6, before=5, capacity=5, amount=5,
+                evidence = dict(mode=NORMAL, stage=11 if scenario == "final" else 6,
+                                before=5, capacity=5, amount=5,
                                 advance=True)
                 if scenario == "complete":
                     evidence["submitted_at"] = 1
                 run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
                                        evidence=evidence)
                 with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
-                    self.assertEqual(scenario in ("complete", "running"),
+                    self.assertEqual(scenario in ("complete", "running", "final"),
                                      task._run_activity())
                 record = run_history.read_stage(task, ADVANCE_STEP)
-                self.assertEqual({"complete": "done", "running": "done", "partial": "deferred",
+                self.assertEqual({"complete": "done", "running": "done", "final": "done",
+                                  "partial": "deferred",
                                   "wrong_stage": "pending", "unreadable_ap": "pending"}[scenario],
                                  record["state"])
                 self.assertEqual([] if scenario in ("wrong_stage", "unreadable_ap")
-                                 else [(.76, .935)], clicked)
+                                 else [(.8203 if scenario == "final" else .76, .935)], clicked)
+
+    def test_victory_labels_require_stage_mission_and_paired_footer(self):
+        labels = [("VICTORY,", .77, .065), ("MISSION", .71, .135),
+                  ("COMPLETED", .80, .135), ("普通战斗15", .81, .18),
+                  ("返回", .8203, .935), ("重新挑战", .914, .935)]
+        for changed, accepted in (
+            (labels, True),
+            ([*labels[:3], ("普通战斗10", .81, .18), *labels[4:]], True),
+            ([labels[0], ("MISSION COMPLETED", .76, .135), *labels[3:]], True),
+            ([labels[0], ("ISSIONCOMPLETED", .76, .135), *labels[3:]], True),
+            ([*labels, ("T", .75, .135)], False),
+            ([labels[0], *labels[2:]], False),
+            (labels[1:], False),
+            ([*labels[:-1], ("重新挑战", .5, .935)], False),
+            ([*labels[:-1], ("重新挑战", .80, .935)], False),
+            ([*labels[:-1], ("重新挑战", .95, .935)], False),
+            ([*labels, ("返回", .76, .935)], False),
+        ):
+            with self.subTest(labels=changed):
+                self.assertEqual(accepted, activity_screen(changed).advance_result is not None)
 
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

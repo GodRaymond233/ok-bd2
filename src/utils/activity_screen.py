@@ -280,12 +280,27 @@ class ActivityScreen:
     def advance_result(self):
         if self.advancing:
             return None
-        _, victory = self.find("victory", (.68, .02, .86, .12))
+        victories = [point for text, point in self.labels
+                     if .68 < point[0] < .86 and .02 < point[1] < .12
+                     and re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", text) == "victory"]
         stage, _ = self.find(r"普通战斗([1-9]|1[0-5])", (.70, .14, .89, .23))
-        _, mission = self.find("missioncompleted", (.68, .10, .85, .16))
-        _, back = self.find("返回", (.72, .89, .80, .98))
-        _, next_stage = self.find("前往下一个战斗", (.81, .89, .89, .98))
-        if victory and stage and mission and back and next_stage:
+        mission_labels = sorted(
+            ((re.sub(r"^[^a-z]+|[^a-z]+$", "", text), point)
+             for text, point in self.labels
+             if .68 < point[0] < .85 and .10 < point[1] < .16),
+            key=lambda item: item[1][0],
+        )
+        mission = (len(mission_labels) == 1
+                   and re.fullmatch(r"m?issioncompleted", mission_labels[0][0])) or (
+            len(mission_labels) == 2
+            and [text for text, _ in mission_labels] == ["mission", "completed"]
+            and abs(mission_labels[0][1][1] - mission_labels[1][1][1]) < .02
+        )
+        _, back = self.find("返回", (.72, .89, .86, .98))
+        _, companion = self.find("前往下一个战斗|重新挑战", (.80, .89, .96, .98))
+        if (len(victories) == 1 and stage and mission and back and companion
+                and .07 <= companion[0] - back[0] <= .12
+                and abs(back[1] - companion[1]) < .02):
             return int(stage[1]), back
         return None
 

@@ -103,10 +103,10 @@ class ActivityDailyTask(BaseBD2Task):
             self.sleep(0.35)
         return None
 
-    def _navigate_activity(self, view, target, source, name):
+    def _navigate_activity(self, view, target, source, name, *, settle=1.5, budget=None):
         """Retry a stable source control; after leaving it, only observe the transition."""
         started = monotonic()
-        deadline = started + (60 if view.loading else 10)
+        deadline = started + (60 if view.loading else (10 if budget is None else budget))
         stable_since = unknown_since = last_point = None
         last_click = None
         attempts = target_frames = 0
@@ -130,7 +130,7 @@ class ActivityDailyTask(BaseBD2Task):
                 if attempts >= 3 and now - last_click >= 8:
                     self.info_set("活动战斗入口", f"{name}：入口未响应")
                     return None
-                if (now - stable_since >= 1.5 and attempts < 3
+                if (now - stable_since >= settle and attempts < 3
                         and (last_click is None or now - last_click >= 3)):
                     try:
                         retry.call(self.operate_click, *point, name=name, down_time=.12,
@@ -722,6 +722,7 @@ class ActivityDailyTask(BaseBD2Task):
                 view = self._navigate_activity(
                     view, lambda v: bool(v.stage_page and v.stage_page[0] == "普通战斗"),
                     result_return, "返回活动普通战斗列表",
+                    settle=0.0, budget=20.0,
                 )
                 if view is None:
                     return self._stop("活动胜利页免费AP或返回列表未确认，扣款仍待核对")
