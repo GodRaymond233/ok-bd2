@@ -174,6 +174,11 @@ class DailyBatchTaskTest(unittest.TestCase):
         from src.tasks.DailyBatchTask import DAILY_BATCH_CHILDREN
         from src.tasks.today import batch_items
 
+        # This scenario models an open PVP season in both task and scheduler decisions.
+        self.enterContext(mock.patch(
+            "src.tasks.scheduler.pvp_settlement_end_ts", return_value=None,
+        ))
+
         self.assertEqual(
             ["公会、小屋、酒馆", "每日结算", "每日活动", "装备分解与精炼", "跑图", "跑商",
              "领取每日及每周奖励"],
