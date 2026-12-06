@@ -684,6 +684,9 @@ class CollectionSelectionTest(unittest.TestCase):
             (CartridgeSpecialPageResult.HANDLED, True),
             (CartridgeSpecialPageResult.ABSENT, False),
             (CartridgeSpecialPageResult.BLOCKED, False),
+            (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED, False),
+            (CartridgeSpecialPageResult.BLOCKED_BG_RUNNING, False),
+            (CartridgeSpecialPageResult.REPEAT_RESULT_SEEN, False),
         ):
             with self.subTest(reward_result=reward_result):
                 clock, recovered = [0.0], [False]
@@ -702,6 +705,7 @@ class CollectionSelectionTest(unittest.TestCase):
                     info_set=lambda *args: None,
                 )
                 navigator = Navigator(task, SimpleNamespace(capture=lambda: None))
+                navigator._wait_for_cartridge_home = Mock(return_value=True)
                 navigator.classify = lambda frame: (
                     ScreenState.SANDBOX
                     if recovered[0]
@@ -714,6 +718,8 @@ class CollectionSelectionTest(unittest.TestCase):
                     result = navigator._wait_for_story_sandbox(1, timeout=2.0, interval=0.1)
                 self.assertEqual(expected, result.success)
                 self.assertTrue(task._handle_recent_cartridge_special_pages.called)
+                self.assertEqual(reward_result is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN,
+                                 navigator._wait_for_cartridge_home.called)
                 if reward_result is not CartridgeSpecialPageResult.ABSENT:
                     task._handle_recent_cartridge_special_pages.assert_called_once()
                 self.assertLessEqual(clock[0], 2.1)

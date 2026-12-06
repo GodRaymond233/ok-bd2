@@ -2305,6 +2305,14 @@ class SandboxNavigationMixin:
                         )
                         if reward is CartridgeSpecialPageResult.BLOCKED:
                             return NavigationResult(False, last_state, "卡带奖励弹窗关闭未确认")
+                        if reward in (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
+                                      CartridgeSpecialPageResult.BLOCKED_BG_RUNNING):
+                            return NavigationResult(False, last_state,
+                                                    "后台 PVP 仍在进行，停止本次卡带入场")
+                        if reward is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+                            self._wait_for_cartridge_home()
+                            return NavigationResult(False, last_state,
+                                                    "已转交主页收取战报，请重试卡带入场")
                         if reward is CartridgeSpecialPageResult.HANDLED:
                             continue
             if interval > 0:

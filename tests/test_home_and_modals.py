@@ -477,7 +477,7 @@ class HomeModalTest(unittest.TestCase):
         frame = _dimmed_frame()
         boxes = [
             SimpleNamespace(name=label, x=655, y=240, width=130, height=24)
-            for label in ("反复战斗结果", "已完成40次的战斗", "31胜9负", "+积分246")
+            for label in ("反复战斗结果", "已完成40次的战斗", "31胜9负", "+积分246", "胜利分2712")
         ]
         task._executor = Mock()
         pvp = task._executor.get_task_by_class.return_value
@@ -500,6 +500,14 @@ class HomeModalTest(unittest.TestCase):
         task._quick_vision = lambda: SimpleNamespace(ocr_text=home_text)
         for _ in range(2):
             self.assertTrue(task._frame_confirms_home(_dimmed_frame(250), "测试"))
+        pvp.note_background_result.assert_called_once_with(40)
+        with patch("src.utils.home_confirmation._result_close_point", return_value=(.62, .28)):
+            task._dismiss_known_home_popup(
+                frame, [*boxes, SimpleNamespace(name="黄金竞技场", x=655, y=240,
+                                                width=130, height=24)],
+                "测试", "反复战斗结果",
+            )
+        self.assertTrue(task._frame_confirms_home(_dimmed_frame(250), "测试"))
         pvp.note_background_result.assert_called_once_with(40)
 
     def test_calendar_edge_cannot_brighten_home_or_dispatch_a_second_click(self):

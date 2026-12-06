@@ -531,7 +531,7 @@ class PVPTask(BaseBD2Task):
                 if stop_state != "absent":
                     if cancel:
                         self.operate_click(*cancel, after_sleep=.5,
-                                       name="取消停止后台战斗")
+                                           name="取消停止后台战斗", require_fresh_target=True)
                         return "aborted_stop_dialog"
                     self.sleep(.5)
                     continue

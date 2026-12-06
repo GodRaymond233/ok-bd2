@@ -33,6 +33,12 @@ from src.interaction.BD2Interaction import (
 )
 from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
+from src.tasks.pvp_background import (
+    BACKGROUND_INDICATOR_ROI,
+    home_background_pvp_state,
+    is_mirror_wars_repeat_result,
+    stop_auto_battle_cancel_point,
+)
 from src.tasks.task_notifications import log_task_completion
 from src.utils.activity_screen import ActivityScreen
 from src.utils.calibration import HD_720
@@ -147,6 +153,9 @@ class CartridgeSpecialPageResult(Enum):
     ABSENT = "absent"
     HANDLED = "handled"
     BLOCKED = "blocked"
+    STOP_DIALOG_CANCELLED = "stop_dialog_cancelled"
+    BLOCKED_BG_RUNNING = "blocked_bg_running"
+    REPEAT_RESULT_SEEN = "repeat_result_seen"
 
 
 @dataclass(eq=False)
@@ -1786,8 +1795,6 @@ class BaseBD2Task(BaseTask):
             self._save_flow_diagnostic("home_modal_stuck")
             raise HomeModalStuck(f"{context}：{kind}经 {used} 次尝试仍未关闭，请手动检查。")
         point, count, summary = home_popup_target(kind, frame, boxes)
-        if kind != "反复战斗结果" and point and getattr(self, "_pending_home_pvp_result", None):
-            self._note_dismissed_pvp_result()
         attempts[kind] = used + 1
         self._known_popup_next_try[kind] = monotonic() + 1.0
         if point is None:
@@ -1799,19 +1806,21 @@ class BaseBD2Task(BaseTask):
         if dispatched is not False:
             self._last_home_overlay_click_ns = time.monotonic_ns()
             if kind == "反复战斗结果" and count:
-                self._pending_home_pvp_result = count, summary
+                text = normalize_ocr_text(" ".join(str(box.name) for box in boxes))
+                self._pending_home_pvp_result = count, summary, is_mirror_wars_repeat_result(text)
         return True
 
     def _note_dismissed_pvp_result(self):
         from src.tasks.PVPTask import PVPTask
 
-        count, summary = self._pending_home_pvp_result
+        count, summary, mirror = self._pending_home_pvp_result
         pvp = self if isinstance(self, PVPTask) else None
         if pvp is None and getattr(self, "_executor", None) is not None:
             pvp = self.executor.get_task_by_class(PVPTask)
         if pvp is not None:
             pvp.info_set("PVP 后台战报", summary)
-            pvp.note_background_result(count)
+            if mirror:
+                pvp.note_background_result(count)
         self._pending_home_pvp_result = None
         self.log_info(f"已关闭反复战斗结果：{summary}")
 
@@ -1914,49 +1923,76 @@ class BaseBD2Task(BaseTask):
         entry_ready: Callable[[], bool] | None = None,
     ) -> bool:
         """Open the recent cartridge, click quick-switch, and confirm its page."""
-        if not ensure_home():
-            return False
+        from src.tasks.PVPTask import PVPTask
 
-        try:
-            recent_cartridge_is_pvp = self._recent_cartridge_is_pvp()
-        except RuntimeError as exc:
-            self.info_set("最近卡带 PVP 模板错误", str(exc))
-            self.log_warning(str(exc), notify=True)
-            return False
-
-        self._sleep_after_recognition()
-        self.info_set("当前阶段", "点击最近卡带")
-        self._click_recent_cartridge_entry()
-        entry_options = (
-            {"entry_ready": entry_ready}
-            if entry_ready is not None and not recent_cartridge_is_pvp else {}
-        )
-        special_pages = self._handle_recent_cartridge_special_pages(
-            allow_pvp_pages=recent_cartridge_is_pvp,
-            **entry_options,
-        )
-        if special_pages is CartridgeSpecialPageResult.BLOCKED:
-            self._save_flow_diagnostic("cartridge_quick_switch_failed")
-            return False
-        self.info_set("当前阶段", "寻找快速切换按钮")
-        quick_switch_opened = click_quick_switch()
-        if not quick_switch_opened:
-            special_pages = self._handle_recent_cartridge_special_pages(
-                allow_pvp_pages=recent_cartridge_is_pvp,
-                **entry_options,
-            )
-            if special_pages is CartridgeSpecialPageResult.BLOCKED:
-                self._save_flow_diagnostic("cartridge_quick_switch_failed")
+        pvp = None
+        if not isinstance(self, PVPTask) and getattr(self, "_executor", None) is not None:
+            pvp = self.executor.get_task_by_class(PVPTask)
+        quick_switch_opened = False
+        home_ready = False
+        # Repeat results and lost entry clicks share the same two-click budget.
+        for attempt in range(2):
+            if not home_ready and not ensure_home():
                 return False
+            home_ready = False
+            if attempt == 0 and pvp is not None and pvp.background_pvp_pending():
+                state = pvp.poll_background_pvp(allow_claim=True)
+                if state in ("done", "pending") and not ensure_home():
+                    return False
+                if pvp.background_pvp_pending():
+                    self.info_set("当前阶段", "等待后台 PVP 完成并领取战报后切换卡带")
+                    if not pvp.wait_background_pvp():
+                        self._cartridge_entry_blocked(CartridgeSpecialPageResult.BLOCKED_BG_RUNNING)
+                        return False
+                    if not ensure_home():
+                        return False
+            try:
+                recent_cartridge_is_pvp = self._recent_cartridge_is_pvp()
+            except RuntimeError as exc:
+                self.info_set("最近卡带 PVP 模板错误", str(exc))
+                self.log_warning(str(exc), notify=True)
+                return False
+            if getattr(self, "_recent_background_running", False):
+                self._cartridge_entry_blocked(CartridgeSpecialPageResult.BLOCKED_BG_RUNNING)
+                return False
+
+            self._sleep_after_recognition()
+            self.info_set("当前阶段", "点击最近卡带")
+            self._click_recent_cartridge_entry()
+            entry_options = (
+                {"entry_ready": entry_ready}
+                if entry_ready is not None and not recent_cartridge_is_pvp else {}
+            )
+            special_pages = self._handle_recent_cartridge_special_pages(
+                allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
+            )
+            if self._cartridge_entry_blocked(special_pages):
+                return False
+            if special_pages is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+                if not ensure_home():
+                    return False
+                home_ready = True
+                continue
+            self.info_set("当前阶段", "寻找快速切换按钮")
+            quick_switch_opened = click_quick_switch()
+            if quick_switch_opened:
+                break
+            special_pages = self._handle_recent_cartridge_special_pages(
+                allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
+            )
+            if self._cartridge_entry_blocked(special_pages):
+                return False
+            if special_pages is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+                if not ensure_home():
+                    return False
+                home_ready = True
+                continue
             if special_pages is CartridgeSpecialPageResult.HANDLED:
                 self.info_set("当前阶段", "入场恢复后重试快速切换按钮")
                 quick_switch_opened = click_quick_switch()
-            elif not recent_cartridge_is_pvp:
-                quick_switch_opened = self._retry_recent_cartridge_entry(
-                    ensure_home=ensure_home,
-                    click_quick_switch=click_quick_switch,
-                    **entry_options,
-                )
+                break
+            if recent_cartridge_is_pvp:
+                break
         if not quick_switch_opened:
             self._save_flow_diagnostic("cartridge_quick_switch_failed")
             return False
@@ -1970,32 +2006,15 @@ class BaseBD2Task(BaseTask):
             self._save_flow_diagnostic("cartridge_quick_switch_page_failed")
         return confirmed
 
-    def _retry_recent_cartridge_entry(
-        self,
-        ensure_home: Callable[[], bool],
-        click_quick_switch: Callable[[], bool],
-        *,
-        entry_ready: Callable[[], bool] | None = None,
-    ) -> bool:
-        """Re-click the recent cartridge once after a lost confirmed-home click.
-
-        The first click can be dropped game-side without opening the panel
-        (BUG-20260829-07: three identical clicks timed out for 10s each, the
-        same click worked right after an app restart). Guarded by a fresh home
-        confirmation so the entry point is never pressed over an open panel.
-        """
-        self.info_set("当前阶段", "重试点击最近卡带")
-        if not ensure_home():
+    def _cartridge_entry_blocked(self, result) -> bool:
+        if result in (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
+                      CartridgeSpecialPageResult.BLOCKED_BG_RUNNING):
+            self.log_warning("后台 PVP 仍在进行，无法通过返回战场切换卡带；请等待战斗完成。",
+                             notify=True)
+        elif result is not CartridgeSpecialPageResult.BLOCKED:
             return False
-        self._sleep_after_recognition()
-        self.info_set("当前阶段", "点击最近卡带")
-        self._click_recent_cartridge_entry()
-        if self._handle_recent_cartridge_special_pages(
-            allow_pvp_pages=False,
-            **({"entry_ready": entry_ready} if entry_ready is not None else {}),
-        ) is CartridgeSpecialPageResult.BLOCKED:
-            return False
-        return click_quick_switch()
+        self._save_flow_diagnostic("cartridge_quick_switch_failed")
+        return True
 
     def _save_flow_diagnostic(self, name: str) -> None:
         """Keep the current game frame with this run before any recovery action."""
@@ -2011,7 +2030,15 @@ class BaseBD2Task(BaseTask):
     def _recent_cartridge_is_pvp(self) -> bool:
         """Detect whether clicking the recent cartridge may open a PVP page."""
         frame = self.capture_frame()
+        if not self._frame_confirms_home(frame, "最近卡带主页复核"):
+            raise RuntimeError("最近卡带入口未确认干净主页，停止切换。")
         result = self._match_recent_pvp_cartridge(frame)
+        boxes = []
+        vision = self._quick_vision()
+        for roi in ((.70, .82, .99, .99), BACKGROUND_INDICATOR_ROI):
+            boxes.extend(vision.ocr_boxes(frame, "主页后台战斗", relative_roi=roi, ocr_scale=2))
+        h, w = frame.shape[:2]
+        recent_pvp, self._recent_background_running = home_background_pvp_state(boxes, w, h)
         verdict = "PVP" if result.passed else "非 PVP"
         self.info_set(
             "最近卡带 PVP 模板",
@@ -2020,7 +2047,7 @@ class BaseBD2Task(BaseTask):
                 f"z={result.zncc_score:.3f} box={result.position}+{result.size}"
             ),
         )
-        return result.passed
+        return result.passed or recent_pvp
 
     def _match_recent_pvp_cartridge(
         self,
@@ -2037,11 +2064,14 @@ class BaseBD2Task(BaseTask):
         scaled_template = resize_template(template, scale)
         scaled_mask = resize_mask(mask, scale)
         height, width = scaled_template.shape[:2]
+        offset_x, offset_y = round(.70 * frame_width), round(.82 * frame_height)
+        frame_gray = frame_gray[offset_y:round(.99 * frame_height),
+                                offset_x:round(.99 * frame_width)]
         if (
             height < 5
             or width < 5
-            or height > frame_height
-            or width > frame_width
+            or height > frame_gray.shape[0]
+            or width > frame_gray.shape[1]
         ):
             return RecentPvpCartridgeMatch(size=(width, height))
 
@@ -2068,7 +2098,7 @@ class BaseBD2Task(BaseTask):
                 score=candidate.score,
                 pixel_score=candidate.pixel_score,
                 zncc_score=candidate.zncc_score,
-                position=candidate.location,
+                position=(candidate.location[0] + offset_x, candidate.location[1] + offset_y),
                 size=(width, height),
             )
 
@@ -2079,7 +2109,7 @@ class BaseBD2Task(BaseTask):
             score=float(score),
             pixel_score=pixel_similarity(region, scaled_template, scaled_mask),
             zncc_score=masked_zncc(region, scaled_template, scaled_mask),
-            position=(int(x), int(y)),
+            position=(int(x) + offset_x, int(y) + offset_y),
             size=(width, height),
         )
 
@@ -2123,9 +2153,35 @@ class BaseBD2Task(BaseTask):
         reward = _PendingOverlay()
         rank = _PendingOverlay()
         field_ready = False
+        stop_pending = False
+        stop_clicks = stop_clear_frames = 0
 
         while True:
             boxes = self._recent_cartridge_ocr_boxes()
+            stop_state, cancel = stop_auto_battle_cancel_point(boxes, self.width, self.height)
+            if stop_state != "absent" or stop_pending:
+                if not stop_pending:
+                    stop_pending = True
+                    end_at = max(end_at, monotonic() + max(0.0, float(timeout)))
+                if stop_state == "ready" and stop_clicks < 2:
+                    self.operate_click(*cancel, name="取消停止后台战斗", after_sleep=.5,
+                                       require_fresh_target=True)
+                    stop_clicks += 1
+                if stop_state == "absent" and self._frame_confirms_home(
+                    self.capture_frame(), "取消停止框后主页复核",
+                ):
+                    stop_clear_frames += 1
+                    if stop_clear_frames >= OVERLAY_CLEAR_FRAMES:
+                        return CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED
+                else:
+                    stop_clear_frames = 0
+                if monotonic() >= end_at:
+                    return CartridgeSpecialPageResult.BLOCKED_BG_RUNNING
+                self.sleep(max(0.0, float(interval)))
+                continue
+            text = normalize_ocr_text(" ".join(str(box.name) for box in boxes))
+            if home_popup_kind(text) == "反复战斗结果":
+                return CartridgeSpecialPageResult.REPEAT_RESULT_SEEN
             reads_after_action += 1
             text, action_name, target_box = self._observe_cartridge_overlays(
                 boxes, reward, rank, handled,
@@ -2192,6 +2248,8 @@ class BaseBD2Task(BaseTask):
             if getattr(box, "name", "")
         )
         normalized = normalize_ocr_text(text)
+        if any(word in normalized for word in ("停止自动战斗", "是否要停止", "自动战斗进度")):
+            return text, "", None
         if (
             FIEND_HUNT_REWARD_TITLE in normalized
             and FIEND_HUNT_REWARD_DISMISS_TEXT in normalized
@@ -2214,10 +2272,14 @@ class BaseBD2Task(BaseTask):
             and "点击画面即可返回" in normalized
         ):
             return text, "赛季奖励", cls._find_ocr_box(boxes, "点击画面即可返回")
-        if "恭喜晋级" in normalized and "确认" in normalized:
-            return text, "恭喜晋级", cls._find_ocr_box(boxes, "确认")
-        if "段位下滑" in normalized and "确认" in normalized:
-            return text, "段位下滑", cls._find_ocr_box(boxes, "确认")
+        for title in RANK_OVERLAY_TITLES:
+            titles = [b for b in boxes if normalize_ocr_text(b.name).rstrip("。.!！") == title]
+            confirms = [b for b in boxes if normalize_ocr_text(b.name) == "确认"]
+            if len(titles) == 1 and len(confirms) == 1:
+                tx, ty = cls._ocr_box_center(titles[0])
+                cx, cy = cls._ocr_box_center(confirms[0])
+                if cy > ty and abs(cx - tx) <= max(titles[0].width, confirms[0].width):
+                    return text, title, confirms[0]
         return text, "", None
 
     def _pvp_special_page_ocr_boxes(
@@ -2333,6 +2395,8 @@ class BaseBD2Task(BaseTask):
         text = " ".join(str(getattr(box, "name", "")) for box in boxes)
         normalized = normalize_ocr_text(text)
         action_name, target_box = "", None
+        if any(word in normalized for word in ("停止自动战斗", "是否要停止", "自动战斗进度")):
+            return text, action_name, target_box
         for title, dismiss_text in (
             (FIEND_HUNT_REWARD_TITLE, FIEND_HUNT_REWARD_DISMISS_TEXT),
             (GOLDEN_ARENA_REWARD_TITLE, GOLDEN_ARENA_REWARD_DISMISS_TEXT),
@@ -2350,11 +2414,13 @@ class BaseBD2Task(BaseTask):
         if reward.title is not None:
             # A covering reward page interrupts the rank overlay's clear-frame sequence.
             rank.clear_frames = 0
-        if allow_pvp_pages and reward.title is None:
+        if reward.title is None:
             text, action_name, target_box = self._pvp_special_page_action(
-                boxes, allow_season_reward=allow_season_reward,
+                boxes, allow_season_reward=allow_season_reward and allow_pvp_pages,
             )
-            rank_title = next((title for title in RANK_OVERLAY_TITLES if title in normalized), None)
+            rank_title = next((title for title in RANK_OVERLAY_TITLES
+                               if any(normalize_ocr_text(b.name).rstrip("。.!！") == title
+                                      for b in boxes)), None)
             closed = rank.observe(rank_title, is_readable=bool(normalized))
             if closed:
                 handled.add(closed)

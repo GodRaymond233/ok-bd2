@@ -236,9 +236,16 @@ class SquareGoddessTask(BaseBD2Task):
         ):
             return True
 
-        if self._handle_recent_cartridge_special_pages(
+        result = self._handle_recent_cartridge_special_pages(
             allow_pvp_pages=False,
-        ) is CartridgeSpecialPageResult.HANDLED:
+        )
+        if result is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+            self._wait_for_cartridge_home()
+            return False
+        if result in (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
+                      CartridgeSpecialPageResult.BLOCKED_BG_RUNNING):
+            return False
+        if result is CartridgeSpecialPageResult.HANDLED:
             return self._wait_for_template(
                 FANTASIA_SQUARE_TEMPLATE,
                 timeout=float(self.config.get("广场入场等待秒数", 30.0)),

@@ -46,9 +46,12 @@ def parse_background_indicator(text: str) -> BackgroundIndicator | None:
 
 
 def can_claim_background(indicator, expected_total=None) -> bool:
-    return indicator is not None and indicator.status == "completed" and (
-        any(word in unicodedata.normalize("NFKC", indicator.text).translate(
-            str.maketrans("結束", "结束")) for word in ("完成", "结束"))
+    if indicator is None or indicator.status != "completed":
+        return False
+    text = normalize_ocr_text(unicodedata.normalize("NFKC", indicator.text).translate(
+        str.maketrans("結束", "结束")))
+    return (
+        any(word in text for word in ("完成", "结束"))
         or (type(expected_total) is int and expected_total > 0
             and indicator.total == expected_total and indicator.done == expected_total)
     )
@@ -84,7 +87,8 @@ def stop_auto_battle_cancel_point(boxes, frame_width, frame_height):
 
 def home_background_pvp_state(boxes, frame_width, frame_height):
     """Read routing hints from a frame whose home identity is already confirmed."""
-    recent = running = False
+    recent = False
+    region_labels = {"box": [], "indicator": []}
     for box in boxes:
         x = (box.x + box.width / 2) / frame_width
         y = (box.y + box.height / 2) / frame_height
@@ -94,9 +98,13 @@ def home_background_pvp_state(boxes, frame_width, frame_height):
         in_box = .84 <= x <= .96 and .84 <= y <= .98
         left, top, right, bottom = BACKGROUND_INDICATOR_ROI
         in_indicator = left <= x <= right and top <= y <= bottom
-        if in_box or in_indicator:
-            indicator = parse_background_indicator(str(box.name))
-            running |= bool(indicator and indicator.status == "running")
+        if in_box:
+            region_labels["box"].append(str(box.name))
+        if in_indicator:
+            region_labels["indicator"].append(str(box.name))
+    indicators = [parse_background_indicator(" ".join(labels))
+                  for labels in region_labels.values()]
+    running = any(indicator and indicator.status == "running" for indicator in indicators)
     return recent, running
 
 

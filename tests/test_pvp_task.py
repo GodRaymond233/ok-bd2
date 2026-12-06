@@ -17,6 +17,7 @@ from src.tasks.BaseBD2Task import (
     RECENT_PVP_CARTRIDGE_PIXEL_THRESHOLD,
     RECENT_PVP_CARTRIDGE_TEMPLATE_THRESHOLD,
     RECENT_PVP_CARTRIDGE_ZNCC_THRESHOLD,
+    BaseBD2Task,
     CartridgeSpecialPageResult,
 )
 from src.tasks.BD2MapCollectionProbeTask import BD2MapCollectionProbeTask
@@ -125,11 +126,15 @@ class RecentCartridgeTest(unittest.TestCase):
 
     def make_task(self, screens, *, size=(1920, 1080), recent_pvp=False):
         task = object.__new__(SquareGoddessTask)
-        task._executor = SimpleNamespace(method=SimpleNamespace(width=size[0], height=size[1]))
+        task._executor = SimpleNamespace(method=SimpleNamespace(width=size[0], height=size[1]),
+                                         get_task_by_class=lambda _: None)
         task.info_set = Mock()
         task._sleep_after_recognition = lambda: None
         task._recent_cartridge_is_pvp = lambda: recent_pvp
         task._save_flow_diagnostic = Mock()
+        task.log_warning = Mock()
+        task.capture_frame = Mock(return_value=np.zeros((size[1], size[0], 3), np.uint8))
+        task._frame_confirms_home = Mock(return_value=True)
         self.now = 0.0
         self.clicks = []
         self.screen_index = 0
@@ -137,7 +142,7 @@ class RecentCartridgeTest(unittest.TestCase):
         def sleep(seconds):
             self.now += seconds
 
-        def click(x, y, after_sleep=0.0):
+        def click(x, y, after_sleep=0.0, **_):
             self.clicks.append((x, y))
             sleep(after_sleep)
 
@@ -183,7 +188,7 @@ class RecentCartridgeTest(unittest.TestCase):
 
     def test_late_rank_dismissal_gets_fresh_reads_and_still_requires_closure(self):
         season = boxes("赛季奖励", "点击画面即可返回")
-        rank = boxes("段位下滑", "确认")
+        rank = [box("段位下滑", .5, .5), box("确认", .5, .6)]
         normal = boxes("酒馆")
         for ending, expected in (
             ([normal, normal], CartridgeSpecialPageResult.HANDLED),
@@ -241,7 +246,7 @@ class RecentCartridgeTest(unittest.TestCase):
                     task.operate_click = Mock()
                     task._sleep_after_recognition = Mock()
                     task._save_flow_diagnostic = Mock()
-                    task._recent_cartridge_is_pvp = Mock(side_effect=[pvp])
+                    task._recent_cartridge_is_pvp = Mock(side_effect=[pvp, pvp])
                     task._handle_recent_cartridge_special_pages = Mock(side_effect=overlays)
                     ensure, click, confirm = (Mock(side_effect=seq) for seq in (home, quick, pages))
                     field = Mock()
@@ -260,6 +265,105 @@ class RecentCartridgeTest(unittest.TestCase):
                         [call(allow_pvp_pages=pvp, **options)] * len(overlays),
                         task._handle_recent_cartridge_special_pages.call_args_list,
                     )
+
+    def test_stop_dialog_fade_and_pending_are_terminal_for_cartridge_entry(self):
+        title = box("是否要停止镜中之战自动战斗", .5, .48)
+        progress = box("自动战斗进度", .5, .55)
+        ready = [title, progress, box("取消", .457, .66), box("确认", .545, .66)]
+        normal = boxes("我的小屋", "抽抽乐")
+        for screens, expected, clicks in (
+            ([ready[:2], ready, normal, normal],
+             CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED, 1),
+            ([[title]], CartridgeSpecialPageResult.BLOCKED_BG_RUNNING, 0),
+            ([ready[:2] + [box("取消确认", .5, .66)]],
+             CartridgeSpecialPageResult.BLOCKED_BG_RUNNING, 0),
+        ):
+            with self.subTest(expected=expected, screens=screens):
+                task = self.make_task(screens)
+                field = Mock(side_effect=lambda: self.now < 0)
+                result = task._handle_recent_cartridge_special_pages(
+                    timeout=3, allow_pvp_pages=False, entry_ready=field,
+                )
+                self.assertIs(expected, result)
+                self.assertEqual([(.457, .66)] * clicks, self.clicks)
+                field.assert_not_called()
+                task = self.make_task([normal])
+                task._handle_recent_cartridge_special_pages = Mock(return_value=result)
+                quick = Mock()
+                self.assertFalse(task.open_cartridge_quick_switcher(lambda: True, quick, Mock()))
+                self.assertEqual(1, len(self.clicks))
+                quick.assert_not_called()
+                task.log_warning.assert_called_once()
+
+    def test_repeat_report_has_one_owner_and_a_shared_two_entry_click_budget(self):
+        report = boxes("反复战斗结果", "已完成40次的战斗", "胜利分")
+        task = self.make_task([report])
+        self.assertIs(CartridgeSpecialPageResult.REPEAT_RESULT_SEEN,
+                      task._handle_recent_cartridge_special_pages(allow_pvp_pages=False))
+        self.assertEqual([], self.clicks)
+        for results, succeeds in (
+            ([CartridgeSpecialPageResult.REPEAT_RESULT_SEEN,
+              CartridgeSpecialPageResult.ABSENT], True),
+            ([CartridgeSpecialPageResult.REPEAT_RESULT_SEEN] * 2, False),
+        ):
+            task = self.make_task([boxes("酒馆")])
+            task._handle_recent_cartridge_special_pages = Mock(side_effect=results)
+            task._recent_cartridge_is_pvp = Mock(side_effect=[False, True])
+            home, quick = Mock(return_value=True), Mock(return_value=True)
+            self.assertEqual(succeeds, task.open_cartridge_quick_switcher(
+                home, quick, lambda: True))
+            self.assertEqual(2, len(self.clicks))
+            self.assertEqual(1 if succeeds else 0, quick.call_count)
+            self.assertEqual([call(allow_pvp_pages=False), call(allow_pvp_pages=True)],
+                             task._handle_recent_cartridge_special_pages.call_args_list)
+            self.assertEqual(2 if succeeds else 3, home.call_count)
+
+    def test_rank_dialog_is_handled_without_template_and_stop_words_veto_confirmation(self):
+        rank = [box("段位下滑", .5, .5), box("确认", .5, .6)]
+        for labels, expected, clicks in (
+            (rank, CartridgeSpecialPageResult.HANDLED, 1),
+            ([*rank, box("自动战斗进度", .5, .55)],
+             CartridgeSpecialPageResult.BLOCKED_BG_RUNNING, 0),
+            ([box("普通确认提示", .5, .5), rank[1]], CartridgeSpecialPageResult.ABSENT, 0),
+        ):
+            screens = ([labels] if expected is CartridgeSpecialPageResult.BLOCKED_BG_RUNNING
+                       else [labels, boxes("酒馆"), boxes("酒馆")])
+            task = self.make_task(screens)
+            self.assertIs(expected, task._handle_recent_cartridge_special_pages(
+                allow_pvp_pages=False))
+            self.assertEqual(clicks, len(self.clicks))
+
+    def test_background_home_hints_block_entry_and_pending_work_waits_before_click(self):
+        labels = [box("MIRROR", .79, .88), box("WARS", .79, .90),
+                  box("自动战斗中", .88, .92)]
+        self.assertEqual((True, True), home_background_pvp_state(labels, 1920, 1080))
+        self.assertEqual((False, False), home_background_pvp_state(
+            [box("MIRROR 自动战斗", .5, .5)], 1920, 1080))
+        self.assertEqual((False, False), home_background_pvp_state(
+            [box("自动战斗", .24, .18), box("完成", .24, .16)], 1920, 1080))
+        task = self.make_task([boxes("酒馆")])
+        del task._recent_cartridge_is_pvp
+        vision = SimpleNamespace(ocr_boxes=Mock(return_value=labels))
+        task._quick_vision = lambda: vision
+        self.assertTrue(task._recent_cartridge_is_pvp())
+        task._frame_confirms_home.return_value = False
+        vision.ocr_boxes.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "主页"):
+            task._recent_cartridge_is_pvp()
+        vision.ocr_boxes.assert_not_called()
+        for pending, finishes in ((False, False), (True, True), (True, False)):
+            task = self.make_task([boxes("酒馆")])
+            pvp = Mock()
+            pvp.background_pvp_pending.return_value = pending
+            pvp.poll_background_pvp.return_value = "running"
+            pvp.wait_background_pvp.return_value = finishes
+            task._executor.get_task_by_class = lambda _: pvp
+            task._recent_background_running = not finishes
+            quick = Mock(return_value=True)
+            self.assertEqual(finishes, task.open_cartridge_quick_switcher(
+                lambda: True, quick, lambda: True))
+            self.assertEqual(int(finishes), len(self.clicks))
+            self.assertEqual(pending, pvp.wait_background_pvp.called)
 
     def make_story_entry(self, scene, *, ambush=False, pvp=False, retreat_error=None):
         task = self.make_task([boxes("酒馆")], recent_pvp=pvp)
@@ -458,7 +562,7 @@ class PVPTaskTest(unittest.TestCase):
                 self.assertLessEqual(now[0], 16.5)
 
     def test_return_from_hub_clears_paired_rank_pages_before_home(self):
-        rank = boxes("段位下滑。", "确认")
+        rank = [box("段位下滑。", .5, .5), *boxes("确认")]
         clear = boxes("胜利分2532", "确认")
         for screens, expected_clicks, succeeds, timeout in (
             ([rank, rank, clear], 1, True, 3),
@@ -978,7 +1082,8 @@ class PVPTaskTest(unittest.TestCase):
                 task.operate_click = Mock(
                     side_effect=lambda *_, **kw: clock.sleep(kw["after_sleep"]),
                 )
-                pages = [boxes("赛季奖励", "点击画面即可返回"), boxes("段位下滑", "确认")]
+                pages = [boxes("赛季奖励", "点击画面即可返回"),
+                         [box("段位下滑", .5, .5), box("确认", .5, .6)]]
                 task._pvp_special_page_ocr_boxes = lambda *_, **__: (
                     pages[min(task.operate_click.call_count, 1)] if landing is None
                     else pages[task.operate_click.call_count]
@@ -1187,6 +1292,49 @@ class PVPTaskTest(unittest.TestCase):
         for text, expected in (("胜利分2712", True), ("斗魂奖牌", True),
                                ("攻击战绩", False), ("黄金竞技胜利分", False)):
             self.assertEqual(expected, is_mirror_wars_repeat_result(text))
+
+    def test_standalone_trade_can_claim_with_disabled_pvp_and_propagates_executor_stop(self):
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                pvp, clock, stage = self._background_harness()
+                pvp._enabled = False
+                raw_click = pvp.operate_click
+                del pvp.operate_click
+                del pvp.sleep
+                pvp.click = raw_click
+                pvp._input_target_context = lambda: None
+                pvp._operate_pointer_action = lambda action, **_: action()
+                executor = SimpleNamespace(
+                    sleep=Mock(side_effect=TaskDisabledException() if stopped else clock.sleep),
+                    method=SimpleNamespace(width=1920, height=1080), interaction=None,
+                    get_task_by_class=lambda _: pvp,
+                )
+                pvp._executor = executor
+                trade = object.__new__(MapTradeTask)
+                trade._executor = executor
+                trade.info_set = Mock()
+                trade.log_warning = Mock()
+                trade._recent_cartridge_is_pvp = Mock(return_value=False)
+                trade._sleep_after_recognition = Mock()
+                trade.operate_click = Mock()
+                trade._handle_recent_cartridge_special_pages = Mock(
+                    return_value=CartridgeSpecialPageResult.ABSENT)
+                with patch("src.tasks.PVPTask.monotonic", clock), patch(
+                    "src.utils.home_confirmation._result_close_point", return_value=(.7, .3),
+                ):
+                    if stopped:
+                        with self.assertRaises(TaskDisabledException):
+                            trade.open_cartridge_quick_switcher(
+                                lambda: True, lambda: True, lambda: True)
+                        self.assertTrue(pvp.background_pvp_pending())
+                        trade.operate_click.assert_not_called()
+                    else:
+                        self.assertTrue(trade.open_cartridge_quick_switcher(
+                            lambda: True, lambda: True, lambda: True))
+                        self.assertEqual("clean", stage[0])
+                        self.assertFalse(pvp.background_pvp_pending())
+                        self.assertEqual(2, raw_click.call_count)
+                        self.assertIs(pvp.operate_click.__func__, BaseBD2Task.operate_click)
 
     def test_background_precheck_prevents_reentry_and_respects_standalone_wait_choice(self):
         for pending, state, wait in ((False, "running", False), (True, "running", False),
