@@ -97,16 +97,27 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertIs(switch, window.launch_client_switch)
             self.assertIn("当前连接 001", switch.notice.text())
             self.assertEqual("运行中", switch.group.cards[1].badge.text())
-            switch.buttons[CLIENT_001].click()
+            self.assertTrue(switch.toggle.isChecked())
+            self.assertEqual("warning", switch.toggle.alert_tone)
+            self.assertEqual("当前 001", switch.status_pill.text())
+            switch.toggle.click()
             self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
+            self.assertFalse(switch.toggle.isChecked())
+            self.assertEqual("", switch.toggle.alert_tone)
+            self.assertEqual("运行中 001", switch.status_pill.text())
             self.assertEqual(1, editor.combo_box.currentIndex())
             editor.combo_box.setCurrentIndex(0)
             self.assertEqual(CLIENT_002, options[LAUNCH_CLIENT])
+            self.assertTrue(switch.toggle.isChecked())
             self.assertEqual(0, switch.group.current())
             switch.group._pick(1)
             self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
+            self.assertFalse(switch.toggle.isChecked())
             switch.on_starting(False, None, 30)
             self.assertFalse(editor.isEnabled())
+            self.assertFalse(switch.toggle.isEnabled())
+            switch.toggle.click()
+            self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
             switch.select(CLIENT_002)
             self.assertEqual(CLIENT_001, options[LAUNCH_CLIENT])
             switch.group._pick(0)
@@ -115,7 +126,14 @@ class NativeWidgetsTest(unittest.TestCase):
             runtime.executor.paused = False
             switch.refresh()
             self.assertFalse(switch.group.isEnabled())
+            self.assertFalse(switch.toggle.isEnabled())
             runtime.executor.paused = True
+            installs["10000001"] = ClientInstall(
+                "10000001", "D:/Games/10000001", "unregistered_dir"
+            )
+            switch.refresh()
+            self.assertEqual("danger", switch.toggle.alert_tone)
+            self.assertEqual("001 未登记", switch.status_pill.text())
             show_editor.on_toggled(False)
             self.assertTrue(switch.toolbar.isHidden())
             options[SHOW_CLIENT_SWITCH] = True
@@ -123,6 +141,7 @@ class NativeWidgetsTest(unittest.TestCase):
             switch.refresh()
             self.assertTrue(switch.toolbar.isHidden())
             self.assertFalse(editor.isEnabled())
+            self.assertFalse(switch.toggle.grab().isNull())
         window.deleteLater()
 
     def test_manual_restore_defers_replacing_live_config_until_shutdown(self):
