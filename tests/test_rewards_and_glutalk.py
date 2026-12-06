@@ -721,6 +721,19 @@ class GlutalkTest(unittest.TestCase):
         self.assertAlmostEqual(0.765, pill_point[1], delta=0.02)
         self.assertEqual("回复按钮：浅蓝回复条", pill_evidence)
 
+        task = make_probe_task()
+        ended = "GLU TALK 未读消息0 EP7.对话结束"
+        blank = np.zeros_like(frame)
+        for image, labels, available in (
+            (blank, ellipsis_boxes, False), (frame, send_box, False),
+            (frame, [*send_box, box("旧消息", int(.65 * WIDTH), int(.67 * HEIGHT))], False),
+            (frame, ellipsis_boxes, True),
+        ):
+            with self.subTest(available=available, labels=len(labels)):
+                self.assertEqual(available, task._has_new_stage(
+                    ended, labels, WIDTH, HEIGHT, 0, frame=image,
+                ))
+
         # Safety gate: without 发送消息, the same sky-blue pill must NOT be clicked.
         blocked_point, _ = reply_button_point(
             [], WIDTH, HEIGHT, require_send_control=True, frame=frame,

@@ -430,6 +430,17 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             frame, STORY_SKIP_TEMPLATE,
         )
 
+    def _current_reply(self, boxes, width, height, frame, ended):
+        point, evidence = reply_button_point(
+            boxes, width, height, require_send_control=True, frame=frame, ended=ended,
+        )
+        state = (evidence, reply_message_state(boxes, width, height)) if point else None
+        if state and state == getattr(self, "_stalled_reply", None):
+            point = None
+        elif state and state[1]:
+            self._stalled_reply = None
+        return point, evidence, state
+
     def _advance_stage(self, stage: int, deadline: float = float("inf")) -> str:
         """Advance one EP.
 
@@ -473,8 +484,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
             height, width = frame.shape[:2]
             ended = dialogue_ended(text)
-            current_reply, reply_evidence = reply_button_point(
-                boxes, width, height, require_send_control=True, frame=None if ended else frame,
+            current_reply, reply_evidence, current_state = self._current_reply(
+                boxes, width, height, frame, ended,
             )
             encounter, encounter_evidence = encounter_button_point(boxes, width, height)
             view = classify_talk_page(text)
@@ -615,8 +626,10 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                             boxes, width, height, self._keywords(),
                         )
                         if target is not None and unread != 0:
-                            self.info_set("可对话证据", evidence)
-                            action = TalkAction("conversation", target, evidence)
+                            key = tuple(round(v, 2) for v in target)
+                            if conversation_attempts.get(key, 0) < 2:
+                                self.info_set("可对话证据", evidence)
+                                action = TalkAction("conversation", target, evidence)
             else:
                 # 既不是列表页也不是对话页：可能游戏已把窗口关掉退回主页。
                 # 主页三信号（左列关键词 / 亮度 / 抽抽乐文字）连续两帧确认后
@@ -702,12 +715,16 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             last_list_sample = None
             stable_list_scrolls = 0
             if action.kind == "reply":
-                reply_state = (action.evidence, reply_message_state(boxes, width, height))
+                reply_state = current_state
                 if (replies.pending is not None and replies.pending[0] == reply_state[0]
                         and replies.pending[1] and not reply_state[1]):
                     self.sleep(interval)
                     continue
                 if replies.observe(reply_state):
+                    if ended:
+                        self._stalled_reply = reply_state
+                        replies.reset()
+                        continue
                     self.info_set("状态", f"第 {stage} 段对话卡住：同一回复连续 5 次无进展。")
                     self.log_warning(
                         f"格鲁TALK 第 {stage} 段：{action.evidence}，连续 5 次无进展。"
@@ -791,15 +808,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 return True
         return False
 
-    def _has_new_stage(self, text, boxes, width: int, height: int, remaining: int | None) -> bool:
+    def _has_new_stage(self, text, boxes, width: int, height: int, remaining: int | None,
+                       *, frame=None) -> bool:
         """Look for an actionable chat or encounter, not just unused quota."""
         encounter, _ = encounter_button_point(boxes, width, height)
         if encounter is not None and (remaining or 0) > 0:
             return True
-        reply, _ = reply_button_point(
-            boxes, width, height, require_send_control=True,
-        )
-        if reply is not None or (unread_count(text) or 0) > 0:
+        reply, _, _ = self._current_reply(boxes, width, height, frame, dialogue_ended(text))
+        if (reply is not None and self.config.get("自动发送回复", True)
+                or (unread_count(text) or 0) > 0):
             return True
         if (remaining or 0) > 0:
             character, _ = new_fate_character_point(boxes, width, height)
@@ -820,7 +837,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
             remaining, _ = self._report_counters(text, frame=frame, boxes=boxes)
             if self._has_new_stage(
-                text, boxes, frame.shape[1], frame.shape[0], remaining,
+                text, boxes, frame.shape[1], frame.shape[0], remaining, frame=frame,
             ):
                 return True
             tab, _ = conversation_tab_point(frame, boxes)
@@ -834,6 +851,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         deadline = monotonic() + max(10.0, float(self.config.get("整轮最长秒数", 300.0)))
         self._click_total = 0
         self._last_episode = None
+        self._stalled_reply = None
         self.info_set("完成对话数", 0)
         self.info_set("推进点击数", 0)
         completed = 0

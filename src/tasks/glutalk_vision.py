@@ -547,6 +547,7 @@ def _blue_reply_pill_point(
     frame,
     roi: tuple[float, float, float, float],
     min_y: float = 0.0,
+    labels: list | None = None,
 ) -> tuple[float, float] | None:
     """Locate the wide sky-blue reply pill below '发送消息' when OCR misses '...'."""
     if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
@@ -574,12 +575,17 @@ def _blue_reply_pill_point(
     min_w = 0.14 * width
     min_h, max_h = 0.020 * height, 0.085 * height
     for idx in range(1, count):
-        _, _, bw, bh, area = stats[idx]
+        left, top, bw, bh, area = stats[idx]
         if bw < min_w or not (min_h <= bh <= max_h):
             continue
         if area / max(1, bw * bh) < 0.65:
             continue
         cx, cy = centroids[idx]
+        if labels is not None and not any(
+            left <= x * width - x1 < left + bw and top <= y * height - y1 < top + bh
+            for x, y in labels
+        ):
+            continue
         matches.append(((y1 + cy) / height, (x1 + cx) / width))
     if not matches:
         return None
@@ -595,6 +601,7 @@ def reply_button_point(
     *,
     require_send_control: bool = False,
     frame=None,
+    ended: bool = False,
 ) -> tuple[tuple[float, float] | None, str]:
     """Click target for the lower-right reply button of the selected chat."""
     send_points = [
@@ -608,12 +615,16 @@ def reply_button_point(
         return None, "尚未出现发送消息控件，等待聊天消息显示完成"
     send_y = min(point[1] for point in send_points) if send_points else 0.0
     candidates = []
+    if ended:
+        roi = (roi[0], roi[1], max(roi[2], .92), max(roi[3], .90))
     for box in boxes:
         raw = getattr(box, "name", "")
         name = _norm(raw)
         plain = _plain(raw)
         point = _point(box, width, height)
         if point is None or not _inside(point, roi):
+            continue
+        if require_send_control and point[1] <= send_y:
             continue
         if len(name) < 2:
             single_han = require_send_control and len(name) == 1 and "\u4e00" <= name <= "\u9fff"
@@ -634,6 +645,11 @@ def reply_button_point(
         if any(_norm(word) in name for word in REPLY_EXCLUDE_KEYWORDS):
             continue
         candidates.append((point[1], point[0], point, name))
+    if ended:
+        # With history visible, require an OCR label inside the current blue button.
+        labels = [point for _, _, point, _ in candidates]
+        pill = _blue_reply_pill_point(frame, roi, min_y=send_y, labels=labels) if labels else None
+        return (pill, "回复按钮：当前回复条") if pill else (None, "结束记录下未确认当前回复")
     if not candidates:
         if require_send_control and frame is not None:
             pill = _blue_reply_pill_point(frame, roi, min_y=send_y)
