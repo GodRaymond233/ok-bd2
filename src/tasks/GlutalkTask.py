@@ -420,7 +420,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             height, width = frame.shape[:2]
             ended = dialogue_ended(text)
             current_reply, reply_evidence = reply_button_point(
-                boxes, width, height, require_send_control=True, frame=None if ended else frame,
+                boxes, width, height, require_send_control=True, frame=frame,
+                require_visual_dots=ended,
             )
             encounter, encounter_evidence = encounter_button_point(boxes, width, height)
             view = classify_talk_page(text)
@@ -719,13 +720,16 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 return True
         return False
 
-    def _has_new_stage(self, text, boxes, width: int, height: int, remaining: int | None) -> bool:
+    def _has_new_stage(
+        self, text, boxes, width: int, height: int, remaining: int | None, *, frame=None,
+    ) -> bool:
         """Look for an actionable chat or encounter, not just unused quota."""
         encounter, _ = encounter_button_point(boxes, width, height)
         if encounter is not None and (remaining or 0) > 0:
             return True
         reply, _ = reply_button_point(
-            boxes, width, height, require_send_control=True,
+            boxes, width, height, require_send_control=True, frame=frame,
+            require_visual_dots=dialogue_ended(text),
         )
         if reply is not None or (unread_count(text) or 0) > 0:
             return True
@@ -748,7 +752,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
             remaining, _ = self._report_counters(text, frame=frame)
             if self._has_new_stage(
-                text, boxes, frame.shape[1], frame.shape[0], remaining,
+                text, boxes, frame.shape[1], frame.shape[0], remaining, frame=frame,
             ):
                 return True
             tab, _ = conversation_tab_point(frame, boxes)

@@ -739,5 +739,35 @@ class GlutalkTest(unittest.TestCase):
         self.assertIsNotNone(action)
         self.assertEqual("dismiss_reward", action.kind)
 
+    def test_old_episode_marker_does_not_hide_the_current_three_dot_reply(self):
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        frame[int(HEIGHT * .81):int(HEIGHT * .87), int(WIDTH * .54):int(WIDTH * .89)] = (
+            255, 231, 177,
+        )
+        for x in (.705, .711, .717):
+            cv2.circle(frame, (round(x * WIDTH), round(.84 * HEIGHT)), 2, (65, 65, 65), -1)
+        boxes = [
+            box("发送消息", int(.56 * WIDTH), int(.76 * HEIGHT)),
+            box("EP7. 对话结束", int(.66 * WIDTH), int(.37 * HEIGHT)),
+            box("上一条聊天记录", int(.62 * WIDTH), int(.72 * HEIGHT)),
+        ]
+        text = "GLU TALK 今日的剩余相遇3 未读消息0 EP7. 对话结束 发送消息"
+        task = make_probe_task()
+        task.operate_click = Mock()
+
+        def read():
+            if not task.operate_click.call_count:
+                return frame, boxes, text
+            return np.zeros_like(frame), [], "GLU TALK 未读消息0 EP8. 对话结束"
+
+        task._read = read
+        self.assertTrue(task._has_new_stage(text, boxes, WIDTH, HEIGHT, 3, frame=frame))
+        self.assertEqual("ended", task._advance_stage(1))
+        task.operate_click.assert_called_once()
+        x, y = task.operate_click.call_args.args
+        self.assertAlmostEqual(.71, x, delta=.02)
+        self.assertAlmostEqual(.84, y, delta=.02)
+
+
 if __name__ == "__main__":
     unittest.main()

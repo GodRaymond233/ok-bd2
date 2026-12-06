@@ -533,10 +533,36 @@ def encounter_button_point(
     return point, "当前会话的相遇卡片：进行相遇事件"
 
 
+def _has_reply_dots(frame, x: float, y: float, width: int, height: int) -> bool:
+    radius_x, radius_y = round(0.019 * width), round(0.013 * height)
+    cx, cy = round(x * width), round(y * height)
+    patch = frame[max(0, cy - radius_y):cy + radius_y, max(0, cx - radius_x):cx + radius_x]
+    if not patch.size:
+        return False
+    gray = cv2.cvtColor(patch[:, :, :3], cv2.COLOR_BGR2GRAY)
+    count, _, stats, centers = cv2.connectedComponentsWithStats((gray < 115).astype(np.uint8))
+    dots = sorted(
+        (float(centers[i][0]), float(centers[i][1])) for i in range(1, count)
+        if 0.002 * height <= stats[i, cv2.CC_STAT_HEIGHT] <= 0.010 * height
+        and 0.002 * height <= stats[i, cv2.CC_STAT_WIDTH] <= 0.010 * height
+    )
+    if len(dots) != 3:
+        return False
+    first, middle, last = dots
+    step = (last[0] - first[0]) / 2
+    return (
+        0.003 * width <= step <= 0.010 * width
+        and abs(middle[0] - first[0] - step) <= 0.002 * width
+        and max(y for _, y in dots) - min(y for _, y in dots) <= 0.003 * height
+    )
+
+
 def _blue_reply_pill_point(
     frame,
     roi: tuple[float, float, float, float],
     min_y: float = 0.0,
+    *,
+    require_dots: bool = False,
 ) -> tuple[float, float] | None:
     """Locate the wide sky-blue reply pill below '发送消息' when OCR misses '...'."""
     if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
@@ -570,7 +596,9 @@ def _blue_reply_pill_point(
         if area / max(1, bw * bh) < 0.65:
             continue
         cx, cy = centroids[idx]
-        matches.append(((y1 + cy) / height, (x1 + cx) / width))
+        x, y = (x1 + cx) / width, (y1 + cy) / height
+        if not require_dots or _has_reply_dots(frame, x, y, width, height):
+            matches.append((y, x))
     if not matches:
         return None
     ry, rx = min(matches)
@@ -585,6 +613,7 @@ def reply_button_point(
     *,
     require_send_control: bool = False,
     frame=None,
+    require_visual_dots: bool = False,
 ) -> tuple[tuple[float, float] | None, str]:
     """Click target for the lower-right reply button of the selected chat."""
     send_points = [
@@ -604,6 +633,8 @@ def reply_button_point(
         plain = _plain(raw)
         point = _point(box, width, height)
         if point is None or not _inside(point, roi):
+            continue
+        if require_send_control and point[1] <= send_y:
             continue
         if len(name) < 2:
             single_han = require_send_control and len(name) == 1 and "\u4e00" <= name <= "\u9fff"
@@ -626,9 +657,12 @@ def reply_button_point(
         candidates.append((point[1], point[0], point, name))
     if not candidates:
         if require_send_control and frame is not None:
-            pill = _blue_reply_pill_point(frame, roi, min_y=send_y)
+            reply_roi = (roi[0], roi[1], max(roi[2], .92), max(roi[3], .90))
+            pill = _blue_reply_pill_point(
+                frame, reply_roi, min_y=send_y, require_dots=require_visual_dots,
+            )
             if pill is not None:
-                return pill, "回复按钮：浅蓝回复条"
+                return pill, "回复按钮：三点" if require_visual_dots else "回复按钮：浅蓝回复条"
         return None, "本帧没有回复按钮证据"
     _, _, point, name = min(candidates)
     return point, f"回复按钮：{name}"
