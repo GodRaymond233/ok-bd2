@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from src.utils.calibration import FHD_1080
@@ -150,6 +151,19 @@ SHOP_PURCHASE_REFERENCES: dict[str, ShopPurchaseReference] = {
         favorite_slots=SHOP_FAVORITE_SLOTS[shop_id],
     )
     for shop_id in SHOP_CARTRIDGE_LABELS
+}
+
+
+def normalize_cartridge_name(value: str) -> str:
+    return re.sub(r"[^0-9a-zA-Z一-鿿%]", "", str(value).lower())
+
+
+# 游戏会调整卡带的分类与编号（如 2026-12-03 把活动游戏卡并入角色游戏卡），
+# 卡号对不上时按卡名回退到内置表里的同一张卡。
+SHOP_CARTRIDGE_NAME_INDEX: dict[str, str] = {
+    normalize_cartridge_name(reference.label.split(" ", 1)[1]): shop_id
+    for shop_id, reference in SHOP_PURCHASE_REFERENCES.items()
+    if " " in reference.label
 }
 
 

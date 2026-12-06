@@ -1004,6 +1004,23 @@ class ShopSelectionTest(unittest.TestCase):
                         trader.vision.ocr_boxes.call_args.kwargs,
                     )
 
+    def test_renamed_cartridge_resolves_to_the_recorded_card_by_name(self):
+        trader = create_trader()
+
+        def box(name, y):
+            return SimpleNamespace(name=name, confidence=0.95, x=300, y=y, width=180, height=24)
+
+        trader.vision.ocr_boxes = Mock(return_value=[
+            box("角色游戏卡13", 400),
+            box("夏日骑士", 430),
+            box("角色游戏卡99", 700),
+            box("不存在的卡", 730),
+        ])
+        rows = trader._shop_cartridge_ocr_rows(
+            np.zeros((1440, 2560, 3), dtype=np.uint8)
+        )
+        self.assertEqual(["E1"], [row.shop_id for row in rows])
+
 
 class TradeNavigationTest(unittest.TestCase):
     def test_bargain_requires_entry_text_then_a_confirmed_shop(self):

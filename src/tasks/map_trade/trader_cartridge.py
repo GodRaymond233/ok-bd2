@@ -8,6 +8,7 @@ import numpy as np
 
 from src.tasks.map_trade.data import (
     SHOP_CARTRIDGE_BRIGHTNESS,
+    SHOP_CARTRIDGE_NAME_INDEX,
     SHOP_CARTRIDGE_PAGE_INDEX,
     SHOP_CARTRIDGE_PAGES,
     SHOP_CARTRIDGE_ROW_INDEX,
@@ -337,9 +338,11 @@ class ShopCartridgeNavigationMixin:
                 f"{SHOP_CARTRIDGE_CATEGORY_PREFIX[match.group(1)]}"
                 f"{int(match.group(2))}"
             )
-            if shop_id not in SHOP_PURCHASE_REFERENCES:
-                continue
-            expected_name = self._shop_cartridge_chapter_name(shop_id)
+            expected_name = (
+                self._shop_cartridge_chapter_name(shop_id)
+                if shop_id in SHOP_PURCHASE_REFERENCES
+                else None
+            )
             chapter_candidates = [
                 value
                 for value in texts
@@ -355,11 +358,24 @@ class ShopCartridgeNavigationMixin:
             chapter = max(
                 chapter_candidates,
                 key=lambda value: (
-                    self._shop_cartridge_text_similarity(value.text, expected_name),
+                    self._shop_cartridge_text_similarity(value.text, expected_name)
+                    if expected_name is not None
+                    else 0.0,
                     value.confidence,
                 ),
                 default=None,
             )
+            if expected_name is None:
+                # 卡号不在内置表：游戏改过分类或编号时按卡名回退匹配。
+                alias = (
+                    SHOP_CARTRIDGE_NAME_INDEX.get(normalize_text(chapter.text))
+                    if chapter is not None
+                    else None
+                )
+                if alias is None:
+                    continue
+                shop_id = alias
+                expected_name = self._shop_cartridge_chapter_name(shop_id)
             rows.append(
                 ShopCartridgeOcrRow(
                     shop_id=shop_id,
