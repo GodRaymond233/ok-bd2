@@ -1,6 +1,7 @@
 import io
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,23 @@ def archive(files):
         for name, data in files.items():
             z.writestr(name, data)
     return stream.getvalue()
+
+
+def fake_pe(*, pe64: bool, clr: bool, payload: bytes) -> bytes:
+    buf = bytearray(512)
+    buf[0:2] = b"MZ"
+    pe_offset = 0x80
+    struct.pack_into("<I", buf, 0x3C, pe_offset)
+    buf[pe_offset : pe_offset + 4] = b"PE\x00\x00"
+    struct.pack_into("<H", buf, pe_offset + 4, 0x8664 if pe64 else 0x014C)
+    opt_offset = pe_offset + 24
+    struct.pack_into("<H", buf, opt_offset, 0x20B if pe64 else 0x10B)
+    if clr:
+        clr_offset = opt_offset + (224 if pe64 else 208)
+        struct.pack_into("<II", buf, clr_offset, 0x2000, 72)
+        buf.extend(b"BSJB")
+    buf.extend(payload)
+    return bytes(buf)
 
 
 class VoicePatchTest(unittest.TestCase):
@@ -116,15 +134,23 @@ class VoicePatchTest(unittest.TestCase):
         self.network.assert_not_called()
 
     def test_existing_v3_v4_base_is_preserved_and_config_comments_survive(self):
+        v3_bytes = b"doorstop v3 loader"
+        v3_sha = vp._sha(v3_bytes)
         for version in (3, 4):
             with self.subTest(version=version):
                 for name, data in self.files.items():
                     self.put(name, data)
+                extra_patches = []
                 if version == 3:
+                    self.put("winhttp.dll", v3_bytes)
                     self.put(
                         "doorstop_config.ini",
                         b"[UnityDoorstop]\nenabled=true\n"
                         b"targetAssembly=BepInEx\\core\\BepInEx.Preloader.dll\n",
+                    )
+                    extra_patches.append(patch.object(vp, "_V3_LOADER_SHA", v3_sha))
+                    extra_patches.append(
+                        patch.object(vp, "_KNOWN_LOADERS", {vp.BASE_HASHES["winhttp.dll"], v3_sha})
                     )
                 config = (
                     b"\xef\xbb\xbf;keep\r\n[Chainloader]\r\n"
@@ -133,16 +159,24 @@ class VoicePatchTest(unittest.TestCase):
                 config += b"Other = yes\r\n[Logging]\r\nEnabled=true\r\n"
                 self.put(vp.BASE_CONFIG, config)
                 base_before = {name: (self.root / name).read_bytes() for name in self.files}
-                self.install(local_files={vp.PLUGIN: self.plugin})
-                after = (self.root / vp.BASE_CONFIG).read_bytes()
-                self.assertEqual(config.replace(b"false # keep", b"true # keep"), after)
-                self.assertFalse(json.loads(self.manifest.read_text())["owns_bepinex"])
-                self.assertEqual(
-                    base_before, {name: (self.root / name).read_bytes() for name in self.files}
-                )
-                vp.uninstall_voice_patch(self.root, restore_cfg=True, manifest_path=self.manifest)
-                self.assertEqual(config, (self.root / vp.BASE_CONFIG).read_bytes())
-                self.assertTrue((self.root / "winhttp.dll").exists())
+                for p in extra_patches:
+                    p.start()
+                try:
+                    self.install(local_files={vp.PLUGIN: self.plugin})
+                    after = (self.root / vp.BASE_CONFIG).read_bytes()
+                    self.assertEqual(config.replace(b"false # keep", b"true # keep"), after)
+                    self.assertFalse(json.loads(self.manifest.read_text())["owns_bepinex"])
+                    self.assertEqual(
+                        base_before, {name: (self.root / name).read_bytes() for name in self.files}
+                    )
+                    vp.uninstall_voice_patch(
+                        self.root, restore_cfg=True, manifest_path=self.manifest
+                    )
+                    self.assertEqual(config, (self.root / vp.BASE_CONFIG).read_bytes())
+                    self.assertTrue((self.root / "winhttp.dll").exists())
+                finally:
+                    for p in reversed(extra_patches):
+                        p.stop()
         self.network.assert_not_called()
 
     def test_config_key_insertion_and_mode_preserve_other_sections(self):
@@ -349,6 +383,127 @@ class VoicePatchTest(unittest.TestCase):
         with self.assertRaisesRegex(vp.VoicePatchError, "BepInEx"):
             self.install(local_files={vp.PLUGIN: self.plugin})
         self.network.assert_not_called()
+
+    def test_post_runtime_expanded_configs_and_artifacts_uninstall_cleanly(self):
+        self.install(restore_va_names=True)
+        self.assertTrue(vp.inspect_voice_patch(self.root).restore_va_names)
+        vp.set_voice_patch_mode(
+            self.root, "HybridFallback", restore_va_names=False, manifest_path=self.manifest
+        )
+        state = vp.inspect_voice_patch(self.root)
+        self.assertEqual("HybridFallback", state.mode)
+        self.assertFalse(state.restore_va_names)
+        # Simulate BepInEx 5 + BD2VoiceRestore rewriting configs and runtime cache/log on launch.
+        self.put(
+            vp.BASE_CONFIG,
+            b"[Caching]\nEnableAssemblyCache = true\n"
+            b"[Chainloader]\nHideManagerGameObject = True\n"
+            b"[Harmony.Logger]\nLogChannels = Warn, Error\n"
+            b"[Logging]\nUnityLogListening = true\nLogConsoleToUnityLog = false\n"
+            b"[Logging.Console]\nEnabled = false\nPreventClose = false\nShiftJisEncoding = false\n"
+            b"StandardOutType = Auto\nLogLevels = Fatal, Error, Warning, Message, Info\n"
+            b"[Logging.Disk]\nWriteUnityLog = false\nAppendLog = false\nEnabled = true\n"
+            b"LogLevels = Fatal, Error, Warning, Message, Info\n"
+            b"[Preloader]\nApplyRuntimePatches = true\nHarmonyBackend = auto\n"
+            b"DumpAssemblies = false\nLoadDumpedAssemblies = false\n"
+            b"BreakBeforeLoadAssemblies = false\n"
+            b"[Preloader.Entrypoint]\nAssembly = UnityEngine.CoreModule.dll\n"
+            b"Type = Application\nMethod = .cctor\n",
+        )
+        self.put(
+            vp.VOICE_CONFIG,
+            b"## Settings file was created by plugin BD2 Voice Restore v1.2.4\n"
+            b"[General]\nMode = FullOriginal\nStubThresholdBytes = 51200\n"
+            b"RestoreVoiceActorNames = true\n"
+            b"[Logging]\nEnableDebugLogs = true\n"
+            b"[UI]\nShowFloatingButton = false\nToggleHotkey = F8\n",
+        )
+        self.put(
+            vp.LOG_FILE,
+            b"[Info   :BD2 Voice Restore] [BD2 Voice Restore v1.2.4] Loaded. "
+            b"Mode=FullOriginal, AppliedPatches=11\n",
+        )
+        self.put("BepInEx/cache/chainloader_typeloader.dat", b"cache1")
+        self.put("BepInEx/cache/harmony_interop_cache.dat", b"cache2")
+        state = vp.inspect_voice_patch(self.root)
+        self.assertTrue(state.has_log)
+        self.assertIn("11 项补丁生效", state.log_status)
+        self.assertEqual("", state.log_warning)
+        msg = vp.uninstall_voice_patch(self.root, manifest_path=self.manifest)
+        self.assertNotIn("已被修改并保留", msg)
+        self.assertFalse(vp.manifest_has_managed_files(self.manifest, self.root))
+        self.assertFalse((self.root / "BepInEx").exists())
+        self.assertFalse((self.root / "winhttp.dll").exists())
+
+    def test_custom_voice_config_is_retained_without_trapping_manifest_and_case_restore(self):
+        self.put(vp.BASE_CONFIG, b"[Chainloader]\nHideManagerGameObject = false\n")
+        self.install()
+        self.put(vp.BASE_CONFIG, b"[Chainloader]\nHideManagerGameObject = True\n")
+        self.put(
+            vp.VOICE_CONFIG,
+            b"[General]\nMode = FullOriginal\n[UI]\nShowFloatingButton = true\n",
+        )
+        msg = vp.uninstall_voice_patch(self.root, restore_cfg=True, manifest_path=self.manifest)
+        self.assertIn(vp.VOICE_CONFIG, msg)
+        self.assertTrue((self.root / vp.VOICE_CONFIG).exists())
+        self.assertFalse(vp.manifest_has_managed_files(self.manifest, self.root))
+        self.assertEqual(
+            "false",
+            vp._ini_value(
+                (self.root / vp.BASE_CONFIG).read_bytes(), "Chainloader", "HideManagerGameObject"
+            ),
+        )
+
+    def test_accepts_other_bepinex5_mono_builds_and_rejects_bepinex6_or_mismatched_doorstop(self):
+        self.put(
+            "winhttp.dll",
+            fake_pe(pe64=True, clr=False, payload=b"doorstop_config.ini\x00target_assembly\x00"),
+        )
+        self.put(
+            "doorstop_config.ini",
+            b"[General]\nenabled=true\ntarget_assembly=BepInEx\\core\\BepInEx.Preloader.dll\n",
+        )
+        self.put(
+            "BepInEx/core/BepInEx.dll",
+            fake_pe(pe64=False, clr=True, payload=b"BepInEx\x00BaseUnityPlugin\x00"),
+        )
+        self.put(
+            "BepInEx/core/BepInEx.Preloader.dll",
+            fake_pe(pe64=False, clr=True, payload=b"BepInEx.Preloader\x00"),
+        )
+        self.put(
+            "BepInEx/core/0Harmony.dll",
+            fake_pe(pe64=False, clr=True, payload=b"HarmonyLib\x00"),
+        )
+        state = vp.inspect_voice_patch(self.root)
+        self.assertEqual("BepInEx 5 Mono（Doorstop v4）", state.framework)
+        self.assertEqual("", state.blocked)
+        self.install(local_files={vp.PLUGIN: self.plugin})
+        self.assertTrue(vp.inspect_voice_patch(self.root).installed)
+        self.assertFalse(json.loads(self.manifest.read_text())["owns_bepinex"])
+        # BepInEx 6 marker must be rejected even if BepInEx 5 dll names exist.
+        bep6 = self.put("BepInEx/core/BepInEx.Core.dll", b"bep6")
+        self.assertIn("不兼容", vp.inspect_voice_patch(self.root).blocked)
+        bep6.unlink()
+        # Doorstop v4 PE paired with v3 ini must be rejected.
+        self.put(
+            "doorstop_config.ini",
+            b"[UnityDoorstop]\nenabled=true\ntargetAssembly=BepInEx\\core\\BepInEx.Preloader.dll\n",
+        )
+        self.assertIn("不兼容", vp.inspect_voice_patch(self.root).blocked)
+
+    def test_log_diagnostics_detect_patch_mismatch_warning(self):
+        self.install()
+        self.put(
+            vp.LOG_FILE,
+            b"[Warning:BD2 Voice Restore] Target method not found, skipping patch: "
+            b"SoundManager.LoadBankSeq\n"
+            b"[Info   :BD2 Voice Restore] [BD2 Voice Restore v1.2.4] Loaded. AppliedPatches=10\n",
+        )
+        state = vp.inspect_voice_patch(self.root)
+        self.assertTrue(state.has_log)
+        self.assertIn("10 项补丁生效", state.log_status)
+        self.assertIn("接口失配", state.log_warning)
 
 
 _REAL_RUNNING = vp._running

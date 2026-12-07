@@ -91,11 +91,20 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertTrue(dialog.uninstall.isHidden())
             dialog.mode_group._pick(1)
             self.assertEqual("HybridFallback", dialog._selected_mode)
+            self.assertFalse(dialog.restore_va_names.isEnabled())
+            dialog.mode_group._pick(0)
+            self.assertTrue(dialog.restore_va_names.isEnabled())
+            self.assertFalse(dialog.open_log.isEnabled())
             dialog.consent.setChecked(True)
             self.assertTrue(dialog.download.isEnabled())
             with patch("src.ui.voice_patch_dialog.os.startfile", side_effect=OSError("missing")):
                 dialog._open_game_folder()
             self.assertIn("无法打开", dialog.status.text())
+            with patch(
+                "src.ui.voice_patch_dialog.QDesktopServices.openUrl", return_value=True
+            ) as open_url:
+                dialog.open_repo.click()
+            open_url.assert_called_once()
             executor.paused = False
             dialog.download.click()
             backend.assert_not_called()
@@ -118,6 +127,40 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertFalse(dialog.grab().isNull())
             dialog.close()
             dialog.deleteLater()
+
+        installed_state = PatchState(
+            directory,
+            "BepInEx 5 Mono（Doorstop v4）",
+            True,
+            "FullOriginal",
+            "true",
+            (),
+            False,
+            "",
+            restore_va_names=False,
+            log_status="上次运行已加载 v1.2.4（10 项补丁生效）",
+            log_warning=(
+                "上次运行日志检测到补丁接口失配（游戏可能已更新），"
+                "无需重装 BepInEx，请等待 BD2VoiceRestore 更新。"
+            ),
+            has_log=True,
+        )
+        with (
+            patch("src.ui.voice_patch_dialog.og", runtime),
+            patch("src.ui.voice_patch_dialog.inspect_voice_patch", return_value=installed_state),
+        ):
+            installed_dialog = VoicePatchDialog()
+            self.assertTrue(installed_dialog.open_log.isEnabled())
+            self.assertFalse(installed_dialog.log_row_box.isHidden())
+            self.assertIn("10 项补丁生效", installed_dialog.log_value.text())
+            self.assertFalse(installed_dialog.alert_banner.isHidden())
+            self.assertIn("接口失配", installed_dialog.alert_banner.message.text())
+            self.assertFalse(installed_dialog.apply_mode.isEnabled())
+            installed_dialog.restore_va_names.setChecked(True)
+            self.assertTrue(installed_dialog.apply_mode.isEnabled())
+            self.assertFalse(installed_dialog.grab().isNull())
+            installed_dialog.close()
+            installed_dialog.deleteLater()
 
     def test_launch_client_controls_sync_with_settings_and_lock_during_start(self):
         from ok.ui.qt.kit import Button

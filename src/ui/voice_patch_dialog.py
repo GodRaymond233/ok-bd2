@@ -20,8 +20,8 @@ from ok.ui.qt.kit import (
 from ok.ui.qt.kit import (
     icon as kit_icon,
 )
-from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -35,7 +35,9 @@ from PySide6.QtWidgets import (
 
 from src.compat.voice_patch import (
     BASE_HASHES,
+    LOG_FILE,
     PLUGIN,
+    UPSTREAM_REPO_URL,
     import_local_voice_patch,
     inspect_voice_patch,
     install_voice_patch,
@@ -48,7 +50,7 @@ MODE_CHOICES = (
     (
         "FullOriginal",
         "原版语音",
-        "优先恢复谷歌版老声优日配；纯新角色无原版语音包时自动回退新版",
+        "优先恢复老声优配音（含角色、有缘之客与剧情，解除剧情静音并保留心契之约）；纯新角色自动回退新版",
         "推荐",
     ),
     (
@@ -65,7 +67,10 @@ MODE_CHOICES = (
     ),
 )
 MODE_KEYS = tuple(key for key, *_ in MODE_CHOICES)
-DEFAULT_HINT = "首次加载原版语音时，游戏会自动从官方 CDN 拉取缓存，进场可能略慢几秒。"
+DEFAULT_HINT = (
+    "首次加载原版语音时，游戏会自动从官方 CDN 拉取缓存，进场可能略慢几秒；"
+    "游戏内热切换后角色语音即时生效，剧情与有缘之客需重进生效。"
+)
 
 
 class PatchWorker(QThread):
@@ -227,6 +232,7 @@ class VoicePatchDialog(QDialog):
         self.local_files = {}
         self.state = None
         self._selected_mode = "FullOriginal"
+        self._selected_va_names = False
         self._status_tone = "neutral"
         self._has_manifest = False
         self.manifest_path = (
@@ -242,13 +248,17 @@ class VoicePatchDialog(QDialog):
         title_line.addWidget(self.state_pill)
         title_line.addStretch(1)
 
-        subtitle = Label("BD2VoiceRestore 1.2.4 (MIT) · 仅作用于 002 无和谐客户端", "caption", self)
+        subtitle = Label("BD2VoiceRestore 1.2.4 (MIT) · 仅限 002 客户端", "caption", self)
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
         title_col.addLayout(title_line)
         title_col.addWidget(subtitle)
 
+        self.open_repo = Button("", "github", "subtle", "small", parent=self)
+        self.open_repo.setToolTip(f"打开上游开源仓库：{UPSTREAM_REPO_URL}")
+        self.open_log = Button("日志", "file", "subtle", "small", parent=self)
+        self.open_log.setToolTip("打开 BepInEx 插件运行日志（LogOutput.log）")
         self.open_folder = Button("打开目录", "folder", "subtle", "small", parent=self)
         self.open_folder.setToolTip("在资源管理器中打开 002 安装目录")
         self.refresh_button = Button("", "refresh", "subtle", "small", parent=self)
@@ -259,6 +269,8 @@ class VoicePatchDialog(QDialog):
         header.setContentsMargins(0, 0, 0, 2)
         header.setSpacing(4)
         header.addLayout(title_col, 1)
+        header.addWidget(self.open_repo, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(self.open_log, 0, Qt.AlignmentFlag.AlignTop)
         header.addWidget(self.open_folder, 0, Qt.AlignmentFlag.AlignTop)
         header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -276,7 +288,7 @@ class VoicePatchDialog(QDialog):
 
         # ── Environment Summary Card ────────────────────────────────────────
         self.env_card = Card(self, look="inset")
-        self.env_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.env_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         env_col = QVBoxLayout(self.env_card)
         env_col.setContentsMargins(16, 10, 16, 10)
         env_col.setSpacing(8)
@@ -309,6 +321,24 @@ class VoicePatchDialog(QDialog):
         meta_row.addWidget(keepalive_box, 1)
         env_col.addLayout(meta_row)
 
+        self.log_sep = _Hairline(self.env_card)
+        self.log_dot = StatusDot("neutral", self.env_card)
+        self.log_value = Label("", "secondary", self.env_card, word_wrap=True)
+        self.log_value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        self.log_row_box = QWidget(self.env_card)
+        log_row = QHBoxLayout(self.log_row_box)
+        log_row.setContentsMargins(0, 0, 0, 0)
+        log_row.setSpacing(8)
+        log_row.addWidget(
+            Label("运行日志", "caption", self.log_row_box), 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        log_row.addWidget(self.log_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        log_row.addWidget(self.log_value, 1, Qt.AlignmentFlag.AlignVCenter)
+        env_col.addWidget(self.log_sep)
+        env_col.addWidget(self.log_row_box)
+        self.log_sep.hide()
+        self.log_row_box.hide()
+
         # ── Voice Mode Option Cards ─────────────────────────────────────────
         mode_head = QHBoxLayout()
         mode_head.setContentsMargins(0, 0, 0, 0)
@@ -317,7 +347,7 @@ class VoicePatchDialog(QDialog):
         self.mode_hint = Label("安装后也可在游戏「设置 → 语言」热切换", "caption", self)
         mode_head.addWidget(self.mode_hint)
         mode_head.addStretch(1)
-        self.apply_mode = Button("保存模式", "check", "tonal", "small", parent=self)
+        self.apply_mode = Button("保存设置", "check", "tonal", "small", parent=self)
         self.apply_mode.hide()
         mode_head.addWidget(self.apply_mode)
 
@@ -328,11 +358,24 @@ class VoicePatchDialog(QDialog):
         )
         self.mode_group.selected.connect(self._on_mode_selected)
 
+        self.va_card = Card(self, look="inset")
+        self.va_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        va_col = QVBoxLayout(self.va_card)
+        va_col.setContentsMargins(16, 8, 16, 8)
+        self.va_row = _SwitchRow(
+            "恢复显示声优姓名",
+            "仅「原版语音」模式生效；默认关闭，避免在混搭/官方模式下声优归属错位",
+            self.va_card,
+        )
+        self.restore_va_names = self.va_row.switch
+        va_col.addWidget(self.va_row)
+
         mode_section = QVBoxLayout()
         mode_section.setContentsMargins(0, 0, 0, 0)
         mode_section.setSpacing(8)
         mode_section.addLayout(mode_head)
         mode_section.addWidget(self.mode_group)
+        mode_section.addWidget(self.va_card)
 
         # ── Staged Offline Import Strip (hidden until files imported) ───────
         self.staged_card = Card(self, look="inset")
@@ -443,12 +486,15 @@ class VoicePatchDialog(QDialog):
 
         # ── Signals ─────────────────────────────────────────────────────────
         self.consent.toggled.connect(self.update_actions)
+        self.restore_va_names.toggled.connect(self._on_va_names_toggled)
         self.download.clicked.connect(lambda: self.install(False))
         self.install_local.clicked.connect(lambda: self.install(True))
         self.import_button.clicked.connect(self.import_file)
         self.clear_local.clicked.connect(self._clear_local_files)
         self.apply_mode.clicked.connect(self.save_mode)
         self.uninstall.clicked.connect(self.remove_patch)
+        self.open_repo.clicked.connect(self._open_upstream_repo)
+        self.open_log.clicked.connect(self._open_plugin_log)
         self.open_folder.clicked.connect(self._open_game_folder)
         self.refresh_button.clicked.connect(self.refresh)
         self.cancel_button.clicked.connect(self.cancel_work)
@@ -506,6 +552,26 @@ class VoicePatchDialog(QDialog):
         if 0 <= index < len(MODE_KEYS):
             self._selected_mode = MODE_KEYS[index]
             self.update_actions()
+
+    def _on_va_names_toggled(self, checked: bool) -> None:
+        self._selected_va_names = bool(checked)
+        self.update_actions()
+
+    def _open_upstream_repo(self) -> None:
+        if not QDesktopServices.openUrl(QUrl(UPSTREAM_REPO_URL)):
+            self._set_status(f"无法打开项目主页：{UPSTREAM_REPO_URL}", "danger")
+
+    def _open_plugin_log(self) -> None:
+        if self.state is None:
+            return
+        log_path = self.state.game_dir / LOG_FILE
+        if not log_path.is_file():
+            self._set_status("尚未生成 BepInEx 运行日志，请先启动一次 002 游戏。", "warning")
+            return
+        try:
+            os.startfile(str(log_path))
+        except OSError as error:
+            self._set_status(f"无法打开插件日志：{error}", "danger")
 
     def _open_game_folder(self) -> None:
         if self.state is None:
@@ -569,6 +635,8 @@ class VoicePatchDialog(QDialog):
 
             if state.conflicts:
                 alerts.append("检测到旧语音插件：" + "、".join(state.conflicts))
+            if state.log_warning:
+                alerts.append(state.log_warning)
             self.conflict_row.setVisible(bool(state.conflicts))
             if alerts:
                 self.alert_banner.set_banner(banner_tone, "\n".join(alerts))
@@ -576,9 +644,25 @@ class VoicePatchDialog(QDialog):
             else:
                 self.alert_banner.hide()
 
+            show_log = bool(state.log_status)
+            self.log_sep.setVisible(show_log)
+            self.log_row_box.setVisible(show_log)
+            if show_log:
+                if state.log_warning:
+                    self.log_dot.set_tone("warning")
+                elif "已加载" in state.log_status:
+                    self.log_dot.set_tone("success")
+                else:
+                    self.log_dot.set_tone("neutral")
+                self.log_value.setText(state.log_status)
+
             mode_index = MODE_KEYS.index(state.mode) if state.mode in MODE_KEYS else 0
             self._selected_mode = MODE_KEYS[mode_index]
             self.mode_group.set_current(mode_index)
+            self._selected_va_names = bool(state.restore_va_names)
+            self.restore_va_names.blockSignals(True)
+            self.restore_va_names.setChecked(self._selected_va_names)
+            self.restore_va_names.blockSignals(False)
         except (OSError, ValueError) as error:
             self.state = None
             self._has_manifest = False
@@ -589,6 +673,8 @@ class VoicePatchDialog(QDialog):
             self.base_value.setText("—")
             self.keepalive_dot.set_tone("neutral")
             self.keepalive_value.setText("—")
+            self.log_sep.hide()
+            self.log_row_box.hide()
             self.conflict_row.hide()
             self.alert_banner.set_banner("danger", str(error))
             self.alert_banner.show()
@@ -625,13 +711,24 @@ class VoicePatchDialog(QDialog):
             else "操作前请先关闭 002 客户端（001 可保持运行）"
         )
 
-        # Save mode button only when installed
-        mode_dirty = installed and self._selected_mode != state.mode
+        # Save settings button only when installed
+        settings_dirty = installed and (
+            self._selected_mode != state.mode
+            or self._selected_va_names != bool(state.restore_va_names)
+        )
         self.apply_mode.setVisible(installed)
-        self.apply_mode.setEnabled(not busy and ready and mode_dirty)
-        self.apply_mode.set_variant("primary" if mode_dirty else "tonal")
-        self.apply_mode.setText("保存模式" if mode_dirty else "已生效")
+        self.apply_mode.setEnabled(not busy and ready and settings_dirty)
+        self.apply_mode.set_variant("primary" if settings_dirty else "tonal")
+        self.apply_mode.setText("保存设置" if settings_dirty else "已生效")
         self.mode_hint.setVisible(not installed)
+
+        va_applicable = self._selected_mode == "FullOriginal"
+        self.restore_va_names.setEnabled(not busy and va_applicable)
+        self.va_row.desc_label.setText(
+            "仅「原版语音」模式生效；开启后角色/服装页将恢复显示旧版声优名"
+            if va_applicable
+            else "当前非「原版语音」模式，插件会自动忽略此项（避免声优归属错位）"
+        )
 
         # Maintenance row only when manifest tracks files
         self.restore_card.setVisible(self._has_manifest)
@@ -666,6 +763,8 @@ class VoicePatchDialog(QDialog):
         self.disable_old.setEnabled(not busy)
         self.consent.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
+        self.open_repo.setEnabled(not busy)
+        self.open_log.setEnabled(not busy and state is not None and state.has_log)
         self.open_folder.setEnabled(not busy and state is not None)
         self.spinner.setVisible(busy)
         self.cancel_button.setVisible(busy)
@@ -747,6 +846,7 @@ class VoicePatchDialog(QDialog):
             return
         game_dir = self.state.game_dir
         mode = self._selected_mode
+        restore_va = self._selected_va_names
         disable = self.disable_old.isChecked()
         files = dict(self.local_files)
         self.start_work(
@@ -755,6 +855,7 @@ class VoicePatchDialog(QDialog):
                 confirmed=True,
                 disable_conflicts=disable,
                 mode=mode,
+                restore_va_names=restore_va,
                 local_files=files if offline else None,
                 offline=offline,
                 manifest_path=self.manifest_path,
@@ -775,11 +876,16 @@ class VoicePatchDialog(QDialog):
 
     def save_mode(self) -> None:
         if self.state:
-            root, mode = self.state.game_dir, self._selected_mode
+            root, mode, restore_va = (
+                self.state.game_dir,
+                self._selected_mode,
+                self._selected_va_names,
+            )
             self.start_work(
                 lambda _cancel, _progress: set_voice_patch_mode(
                     root,
                     mode,
+                    restore_va_names=restore_va,
                     manifest_path=self.manifest_path,
                 )
             )

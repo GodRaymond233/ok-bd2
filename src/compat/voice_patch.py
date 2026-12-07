@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import struct
 import threading
 import time
 import urllib.error
@@ -26,6 +27,49 @@ from src.telemetry import detect_channel
 PLUGIN = "BepInEx/plugins/BD2VoiceRestore/BD2VoiceRestore.dll"
 VOICE_CONFIG = "BepInEx/config/com.bd2.voicerestore.cfg"
 BASE_CONFIG = "BepInEx/config/BepInEx.cfg"
+LOG_FILE = "BepInEx/LogOutput.log"
+UPSTREAM_REPO_URL = "https://github.com/Haoo-7/BD2VoiceRestore"
+_RUNTIME_ARTIFACTS = (
+    LOG_FILE,
+    "BepInEx/cache/chainloader_typeloader.dat",
+    "BepInEx/cache/harmony_interop_cache.dat",
+)
+_BEPINEX6_MARKERS = (
+    "BepInEx/core/BepInEx.Core.dll",
+    "BepInEx/core/BepInEx.Unity.Mono.dll",
+    "BepInEx/core/BepInEx.Unity.IL2CPP.dll",
+)
+_DEFAULT_BEPINEX_CONFIG = {
+    "caching": {"enableassemblycache": "true"},
+    "chainloader": {"hidemanagergameobject": None},
+    "harmony.logger": {"logchannels": "warn, error"},
+    "logging": {"unityloglistening": "true", "logconsoletounitylog": "false"},
+    "logging.console": {
+        "enabled": "false",
+        "preventclose": "false",
+        "shiftjisencoding": "false",
+        "standardouttype": "auto",
+        "loglevels": "fatal, error, warning, message, info",
+    },
+    "logging.disk": {
+        "writeunitylog": "false",
+        "appendlog": "false",
+        "enabled": "true",
+        "loglevels": "fatal, error, warning, message, info",
+    },
+    "preloader": {
+        "applyruntimepatches": "true",
+        "harmonybackend": "auto",
+        "dumpassemblies": "false",
+        "loaddumpedassemblies": "false",
+        "breakbeforeloadassemblies": "false",
+    },
+    "preloader.entrypoint": {
+        "assembly": "unityengine.coremodule.dll",
+        "type": "application",
+        "method": ".cctor",
+    },
+}
 MODES = {"FullOriginal": "原版", "HybridFallback": "混搭", "OfficialR18": "官方"}
 OLD_PLUGIN_SHA = "4cee9ed8d47b3143d38281d313aee09577238f1ae53c809c11a04e8c9cf50db2"
 _LOCK = threading.RLock()
@@ -347,15 +391,194 @@ def _read(path):
     return path.read_bytes()
 
 
-def _ini_value(data, section, key):
+def _parse_ini(data):
     if data is None:
         return None
     parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(";", "#"))
     try:
         parser.read_string(data.decode("utf-8-sig"))
-        return parser.get(section, key, fallback=None)
     except (UnicodeError, configparser.Error) as error:
         raise VoicePatchError("配置文件格式无法识别，未作修改") from error
+    return parser
+
+
+def _ini_value(data, section, key):
+    parser = _parse_ini(data)
+    if parser is None:
+        return None
+    return parser.get(section, key, fallback=None)
+
+
+def _ini_bool(data, section, key, default=False):
+    value = _ini_value(data, section, key)
+    if value is None:
+        return default
+    lowered = value.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    return default
+
+
+def _is_managed_voice_config(data):
+    """Return True when com.bd2.voicerestore.cfg only has plugin defaults and managed settings."""
+    if data is None:
+        return True
+    try:
+        parser = _parse_ini(data)
+    except VoicePatchError:
+        return False
+    mode_keys = {k.lower() for k in MODES}
+    for section in parser.sections():
+        sec = section.lower()
+        for key, raw_value in parser.items(section):
+            k = key.lower()
+            v = raw_value.strip().lower()
+            if sec == "general":
+                if k == "mode" and v in mode_keys:
+                    continue
+                if k == "stubthresholdbytes" and v == "51200":
+                    continue
+                if k == "restorevoiceactornames" and v in {"true", "false"}:
+                    continue
+                return False
+            if sec == "logging":
+                if k == "enabledebuglogs" and v == "true":
+                    continue
+                return False
+            if sec == "ui":
+                if k == "showfloatingbutton" and v == "false":
+                    continue
+                if k == "togglehotkey" and v == "f8":
+                    continue
+                return False
+            return False
+    return True
+
+
+def _is_default_bepinex_config(data):
+    """Return True when BepInEx.cfg only contains standard BepInEx 5 default entries."""
+    if data is None:
+        return True
+    try:
+        parser = _parse_ini(data)
+    except VoicePatchError:
+        return False
+    for section in parser.sections():
+        expected_section = _DEFAULT_BEPINEX_CONFIG.get(section.lower())
+        if expected_section is None:
+            return False
+        for key, raw_value in parser.items(section):
+            k = key.lower()
+            if k not in expected_section:
+                return False
+            expected_value = expected_section[k]
+            v = raw_value.strip().lower()
+            if expected_value is None:
+                if v not in {"true", "false"}:
+                    return False
+            elif v != expected_value:
+                return False
+    return True
+
+
+def _parse_pe_header(data):
+    if not data or len(data) < 0x40 or not data.startswith(b"MZ"):
+        return None
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_offset + 26 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        return None
+    machine = struct.unpack_from("<H", data, pe_offset + 4)[0]
+    opt_offset = pe_offset + 24
+    magic = struct.unpack_from("<H", data, opt_offset)[0]
+    if magic == 0x20B:
+        clr_offset = opt_offset + 224
+    elif magic == 0x10B:
+        clr_offset = opt_offset + 208
+    else:
+        return None
+    if clr_offset + 8 > len(data):
+        return None
+    clr_rva, clr_size = struct.unpack_from("<II", data, clr_offset)
+    return machine, magic, clr_rva, clr_size
+
+
+def _contains_text(data, needle: str) -> bool:
+    return needle.encode("ascii") in data or needle.encode("utf-16le") in data
+
+
+def _detect_doorstop_pe(loader: bytes | None) -> str | None:
+    header = _parse_pe_header(loader)
+    if header is None:
+        return None
+    machine, magic, clr_rva, _clr_size = header
+    if machine != 0x8664 or magic != 0x20B or clr_rva != 0:
+        return None
+    if not _contains_text(loader, "doorstop_config.ini"):
+        return None
+    has_v3 = _contains_text(loader, "UnityDoorstop")
+    has_v4 = _contains_text(loader, "target_assembly")
+    if has_v4 and not has_v3:
+        return "Doorstop v4"
+    if has_v3 and not has_v4:
+        return "Doorstop v3"
+    return None
+
+
+def _is_dotnet_pe(data: bytes | None, *markers: bytes) -> bool:
+    header = _parse_pe_header(data)
+    if header is None:
+        return False
+    _machine, _magic, clr_rva, clr_size = header
+    if clr_rva == 0 or clr_size == 0 or b"BSJB" not in data:
+        return False
+    return all(marker in data for marker in markers)
+
+
+def _inspect_plugin_log(root: Path, installed: bool) -> tuple[bool, str, str]:
+    path = _safe(root, LOG_FILE)
+    if not path.exists() or not path.is_file():
+        return False, "", ""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            if size > 256 * 1024:
+                stream.seek(size - 256 * 1024)
+            tail = stream.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False, "", ""
+    loaded_match = None
+    mismatch = False
+    for line in tail.splitlines():
+        if "BD2 Voice Restore" not in line:
+            continue
+        if match := re.search(
+            r"\[BD2 Voice Restore v([^\]]+)\]\s+Loaded\.(?:.*?AppliedPatches=(\d+))?",
+            line,
+        ):
+            loaded_match = match
+        if "Target method not found, skipping patch" in line or "Failed to patch " in line:
+            mismatch = True
+    warning = (
+        "上次运行日志检测到补丁接口失配（游戏可能已更新），"
+        "无需重装 BepInEx，请等待 BD2VoiceRestore 更新。"
+        if mismatch
+        else ""
+    )
+    if loaded_match:
+        version = loaded_match.group(1)
+        patches = loaded_match.group(2)
+        status = (
+            f"上次运行已加载 v{version}（{patches} 项补丁生效）"
+            if patches
+            else f"上次运行已加载 v{version}"
+        )
+    elif installed:
+        status = "日志中尚未记录本插件加载（重启 002 后更新）"
+    else:
+        status = ""
+    return True, status, warning
 
 
 def _edit_ini(data, section, key, value):
@@ -443,6 +666,10 @@ class PatchState:
     conflicts: tuple[str, ...]
     running: bool
     blocked: str = ""
+    restore_va_names: bool = False
+    log_status: str = ""
+    log_warning: str = ""
+    has_log: bool = False
 
 
 def inspect_voice_patch(game_dir=None):
@@ -466,27 +693,40 @@ def inspect_voice_patch(game_dir=None):
         v3_enabled = _ini_value(doorstop, "UnityDoorstop", "enabled") or ""
         loader_sha = _sha(loader) if loader is not None else ""
         if loader_sha == _V3_LOADER_SHA:
-            target, enabled, doorstop_label = v3_target, v3_enabled, "Doorstop v3"
-        elif loader_sha == BASE_HASHES["winhttp.dll"] and _V3_LOADER_SHA in _KNOWN_LOADERS:
-            target, enabled, doorstop_label = v4_target, v4_enabled, "Doorstop v4"
+            doorstop_label = "Doorstop v3"
+        elif loader_sha == BASE_HASHES["winhttp.dll"]:
+            doorstop_label = "Doorstop v4"
         else:
-            target = v4_target or v3_target
-            enabled = v4_enabled or v3_enabled
-            doorstop_label = "Doorstop v4" if v4_target else "Doorstop v3"
+            doorstop_label = _detect_doorstop_pe(loader)
+        if doorstop_label == "Doorstop v3":
+            target, enabled = v3_target, v3_enabled
+        elif doorstop_label == "Doorstop v4":
+            target, enabled = v4_target, v4_enabled
+        else:
+            target, enabled = "", ""
+        has_bepinex6 = any((root / marker).exists() for marker in _BEPINEX6_MARKERS)
         core = _read(_safe(root, "BepInEx/core/BepInEx.dll"))
         preloader = _read(_safe(root, "BepInEx/core/BepInEx.Preloader.dll"))
         harmony = _read(_safe(root, "BepInEx/core/0Harmony.dll"))
+        core_ok = core is not None and (
+            _sha(core) in _KNOWN_CORES or _is_dotnet_pe(core, b"BaseUnityPlugin", b"BepInEx")
+        )
+        preloader_ok = preloader is not None and (
+            _sha(preloader) in _KNOWN_PRELOADERS or _is_dotnet_pe(preloader, b"BepInEx.Preloader")
+        )
+        harmony_ok = harmony is not None and (
+            _sha(harmony) == BASE_HASHES["BepInEx/core/0Harmony.dll"]
+            or _is_dotnet_pe(harmony, b"HarmonyLib")
+        )
         if (
             loader is not None
-            and loader_sha in _KNOWN_LOADERS
+            and doorstop_label is not None
+            and not has_bepinex6
             and target.replace("\\", "/").casefold() == "bepinex/core/bepinex.preloader.dll"
-            and enabled.lower() == "true"
-            and core
-            and _sha(core) in _KNOWN_CORES
-            and preloader
-            and _sha(preloader) in _KNOWN_PRELOADERS
-            and harmony
-            and _sha(harmony) == BASE_HASHES["BepInEx/core/0Harmony.dll"]
+            and enabled.strip().lower() == "true"
+            and core_ok
+            and preloader_ok
+            and harmony_ok
         ):
             framework = f"BepInEx 5 Mono（{doorstop_label}）"
         else:
@@ -513,7 +753,10 @@ def inspect_voice_patch(game_dir=None):
     installed = plugin is not None and _sha(plugin) == ASSETS["plugin"].sha256
     if plugin is not None and not installed and not blocked:
         blocked = "已有不同版本或未知的语音插件，请先备份并手动移除"
-    mode = _ini_value(_read(_safe(root, VOICE_CONFIG)), "General", "Mode") or "FullOriginal"
+    voice_cfg = _read(_safe(root, VOICE_CONFIG))
+    mode = _ini_value(voice_cfg, "General", "Mode") or "FullOriginal"
+    restore_va_names = _ini_bool(voice_cfg, "General", "RestoreVoiceActorNames", default=False)
+    has_log, log_status, log_warning = _inspect_plugin_log(root, installed)
     return PatchState(
         root,
         framework,
@@ -523,6 +766,10 @@ def inspect_voice_patch(game_dir=None):
         tuple(conflicts),
         _running(root),
         blocked,
+        restore_va_names=restore_va_names,
+        log_status=log_status,
+        log_warning=log_warning,
+        has_log=has_log,
     )
 
 
@@ -633,6 +880,7 @@ def install_voice_patch(
     cache_dir=None,
     manifest_path=None,
     mode="FullOriginal",
+    restore_va_names=None,
     channel=None,
     cancel=None,
     progress=None,
@@ -675,12 +923,25 @@ def install_voice_patch(
             raise VoicePatchError("游戏目录状态已变化，请刷新后重试")
         base_cfg = _read(_safe(root, BASE_CONFIG))
         voice_cfg = _read(_safe(root, VOICE_CONFIG))
-        if record and base_cfg is not None and _sha(base_cfg) != record["files"].get(BASE_CONFIG):
+        if (
+            record
+            and base_cfg is not None
+            and _sha(base_cfg) != record["files"].get(BASE_CONFIG)
+            and not _is_default_bepinex_config(base_cfg)
+        ):
             record["base_config_created"] = False
         files[BASE_CONFIG] = _edit_ini(base_cfg, "Chainloader", "HideManagerGameObject", "true")
         if voice_cfg is None:
             voice_cfg = b"[UI]\nShowFloatingButton = false\n"
-        files[VOICE_CONFIG] = _edit_ini(voice_cfg, "General", "Mode", mode)
+        updated_voice = _edit_ini(voice_cfg, "General", "Mode", mode)
+        if restore_va_names is not None:
+            updated_voice = _edit_ini(
+                updated_voice,
+                "General",
+                "RestoreVoiceActorNames",
+                "true" if restore_va_names else "false",
+            )
+        files[VOICE_CONFIG] = updated_voice
         previous_backups = record.get("disabled_plugins", []) if record else []
         record = (record if record and not clean else None) or {
             "schema": 1,
@@ -713,7 +974,7 @@ def install_voice_patch(
     return "语音补丁已安装。首次加载原版语音时，游戏可能需要从官方 CDN 下载资源。"
 
 
-def set_voice_patch_mode(game_dir, mode, *, manifest_path=None):
+def set_voice_patch_mode(game_dir, mode, *, restore_va_names=None, manifest_path=None):
     if mode not in MODES:
         raise VoicePatchError("未知语音模式")
     with _LOCK:
@@ -722,6 +983,13 @@ def set_voice_patch_mode(game_dir, mode, *, manifest_path=None):
             raise VoicePatchError("请先安装受支持的语音插件")
         path = _safe(state.game_dir, VOICE_CONFIG)
         data = _edit_ini(_read(path), "General", "Mode", mode)
+        if restore_va_names is not None:
+            data = _edit_ini(
+                data,
+                "General",
+                "RestoreVoiceActorNames",
+                "true" if restore_va_names else "false",
+            )
         manifest_path = _local_path(manifest_path)
         record = _manifest(manifest_path, state.game_dir)
         tx = _Transaction()
@@ -732,7 +1000,7 @@ def set_voice_patch_mode(game_dir, mode, *, manifest_path=None):
                 _write_manifest(tx, manifest_path, record)
         except Exception as error:
             _apply_failed(tx, error)
-    return "模式已保存，下次启动游戏生效。"
+    return "设置已保存，下次启动游戏生效。"
 
 
 def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=None, cancel=None):
@@ -765,18 +1033,27 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
         retained = []
         try:
             for name, expected in list(record["files"].items()):
-                if name == BASE_CONFIG or (name in BASE_HASHES and not remove_base):
+                if name == BASE_CONFIG:
+                    continue
+                if name in BASE_HASHES and not remove_base:
+                    if base_changed:
+                        del record["files"][name]
                     continue
                 path = _safe(root, name)
                 data = _read(path)
                 if data is not None and _sha(data) != expected:
-                    retained.append(name)
-                    continue
+                    if name == VOICE_CONFIG and _is_managed_voice_config(data):
+                        pass
+                    else:
+                        retained.append(name)
+                        del record["files"][name]
+                        continue
                 tx.put(path, None)
                 del record["files"][name]
             path = _safe(root, BASE_CONFIG)
             data = _read(path)
-            if restore_cfg and _ini_value(data, "Chainloader", "HideManagerGameObject") == "true":
+            hide_val = (_ini_value(data, "Chainloader", "HideManagerGameObject") or "").strip()
+            if restore_cfg and hide_val.lower() == "true":
                 data = _edit_ini(
                     data, "Chainloader", "HideManagerGameObject", record.get("old_hide_manager")
                 )
@@ -785,7 +1062,10 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
                 remove_base
                 and record.get("base_config_created")
                 and data is not None
-                and _sha(data) == record["files"].get(BASE_CONFIG)
+                and (
+                    _sha(data) == record["files"].get(BASE_CONFIG)
+                    or _is_default_bepinex_config(data)
+                )
             ):
                 tx.put(path, None)
             # Retain ownership and backup locations for files preserved during uninstall.
@@ -794,6 +1074,14 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
         except Exception as error:
             _apply_failed(tx, error)
         cleanup_errors = []
+        if remove_base:
+            for artifact in _RUNTIME_ARTIFACTS:
+                try:
+                    artifact_path = _safe(root, artifact)
+                    if artifact_path.exists() and artifact_path.is_file():
+                        artifact_path.unlink(missing_ok=True)
+                except (OSError, VoicePatchError) as error:
+                    cleanup_errors.append(str(error))
         base = root / "BepInEx"
         for path in [*sorted(base.rglob("*"), key=lambda p: len(p.parts), reverse=True), base]:
             try:
