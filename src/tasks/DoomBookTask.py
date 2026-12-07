@@ -1,4 +1,4 @@
-"""Run one Last Night challenge from the home, collection or challenge screens."""
+"""Run one Last Night challenge from the home, quick-switch or challenge screens."""
 
 from time import monotonic
 
@@ -9,7 +9,9 @@ from src.utils.vision_models import TemplateSpec
 
 DOOM_CARD = TemplateSpec(
     "doom_card_cover", "doom_card_cover.png", .85,
-    relative_roi=(.045, .10, .99, .92), min_zncc_score=.72,
+    relative_roi=(.0, .78, 1.0, 1.0),
+    scale_ratios=(.55, .60, .65, .70, .75, .80, .85, .90, .95, 1.0),
+    min_zncc_score=.72,
 )
 FIELD_SWORDS = TemplateSpec(
     "doom_field_swords", "doom_field_swords.png", .86,

@@ -5,9 +5,17 @@ from time import monotonic
 import cv2
 
 from src.tasks.HomeRewardTasks import HomePageTask
+from src.tasks.PVPTask import QUICK_PACK_TEMPLATE
+from src.utils.cartridge_quick_switch import (
+    BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION,
+    BATTLE_GAMEPLAY_CATEGORY_LABEL,
+    BATTLE_GAMEPLAY_CATEGORY_POINT,
+    GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
+    QUICK_SWITCH_PAGE_LABELS,
+    category_highlight_ratio,
+)
 
-HOME_COLLECTION_ENTRY = (.881, .908)
-COLLECTION_SCROLL_POINT = (.52, .55)
+BATTLE_CATEGORY_FALLBACK_RETRY = 6
 
 
 def red_silhouette(frame):
@@ -20,20 +28,38 @@ class CartridgeChallengeTask(HomePageTask):
     waits_for_login = True
 
     @staticmethod
-    def _on_collection(labels):
-        return any(text == "游戏卡珍藏集" and .07 < x < .37 and y < .10
-                   for text, x, y, _ in labels)
+    def _on_quick_switch(labels):
+        texts = " ".join(text for text, _x, _y, _ in labels)
+        hits = sum(1 for label in QUICK_SWITCH_PAGE_LABELS if label in texts)
+        return hits >= 2 or BATTLE_GAMEPLAY_CATEGORY_LABEL in texts
 
-    def _enter_collection(self):
-        self.info_set("状态", "打开游戏卡珍藏集")
-        self.operate_click(*HOME_COLLECTION_ENTRY, after_sleep=.5)
-        deadline = monotonic() + 10
+    def _click_quick_switch_button(self, arrived, timeout=12.0):
+        def _locate_and_click():
+            deadline = monotonic() + timeout
+            while monotonic() < deadline:
+                frame, labels = self._read()
+                if arrived(frame, labels) or self._on_quick_switch(labels):
+                    return True
+                match = self._match(frame, QUICK_PACK_TEMPLATE)
+                if self._passes(match, QUICK_PACK_TEMPLATE):
+                    height, width = frame.shape[:2]
+                    x, y = match.center
+                    self.operate_click(x / width, y / height, after_sleep=0.0)
+                    return True
+                self.sleep(.35)
+            return False
+
+        return bool(self.click_relocating_unsent(_locate_and_click))
+
+    def _confirm_quick_switch_or_arrived(self, arrived, timeout=10.0):
+        self.sleep(.8)
+        deadline = monotonic() + timeout
         while monotonic() < deadline:
             frame, labels = self._read()
-            if self._on_collection(labels):
-                return frame, labels
+            if arrived(frame, labels) or self._on_quick_switch(labels):
+                return True
             self.sleep(.4)
-        return None
+        return False
 
     def _card_center(self, frame, card):
         cover = self._match(frame, card)
@@ -43,28 +69,52 @@ class CartridgeChallengeTask(HomePageTask):
         x, y = cover.center
         return x / width, y / height
 
+    def _select_battle_category(self, frame, labels):
+        if frame is not None and (
+            category_highlight_ratio(frame, BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION)
+            >= GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO
+        ):
+            return frame, labels
+        self.info_set("状态", "切换到战斗玩法游戏卡带")
+        self.operate_click(*BATTLE_GAMEPLAY_CATEGORY_POINT, after_sleep=.5)
+        for _ in range(BATTLE_CATEGORY_FALLBACK_RETRY):
+            frame, labels = self._read()
+            if (
+                frame is None
+                or category_highlight_ratio(frame, BATTLE_GAMEPLAY_CATEGORY_HIGHLIGHT_REGION)
+                >= GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO
+            ):
+                return frame, labels
+            self.sleep(.35)
+        return frame, labels
+
     def _enter_cartridge(self, frame, labels, card, arrived):
-        if not self._on_collection(labels):
-            if not self._frame_confirms_home(frame, self.name) and not self.prepare_home(self.name):
+        if not self._on_quick_switch(labels):
+            opened = self.open_cartridge_quick_switcher(
+                ensure_home=lambda: self.prepare_home(self.name),
+                click_quick_switch=lambda: self._click_quick_switch_button(arrived),
+                confirm_quick_switch_page=lambda: self._confirm_quick_switch_or_arrived(arrived),
+                entry_ready=lambda: arrived(*self._read()),
+            )
+            if not opened:
                 return None
-            collection = self._enter_collection()
-            if collection is None:
+            frame, labels = self._read()
+            if arrived(frame, labels):
+                return frame, labels
+        if not self._on_quick_switch(labels):
+            return None
+        frame, labels = self._select_battle_category(frame, labels)
+        for _ in range(6):
+            if not self._on_quick_switch(labels):
                 return None
-            frame, labels = collection
-        for scroll in (0, 3, 3, -3, -3, -3, -3):
-            if not self._on_collection(labels):
-                return None
-            if scroll:
-                self.scroll_client(COLLECTION_SCROLL_POINT, scroll, count=1, after_sleep=.7)
-                frame, labels = self._read()
-                if not self._on_collection(labels):
-                    return None
             first = self._card_center(frame, card)
             if first is None:
+                self.sleep(.35)
+                frame, labels = self._read()
                 continue
             self.sleep(.35)
             frame, labels = self._read()
-            if not self._on_collection(labels):
+            if not self._on_quick_switch(labels):
                 return None
             second = self._card_center(frame, card)
             if second is not None and max(abs(a - b) for a, b in zip(first, second)) <= .008:

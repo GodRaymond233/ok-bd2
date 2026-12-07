@@ -14,7 +14,9 @@ REWARD_COUNT = re.compile(r"(?:战斗|戰鬥)([1-9]|10)次(?:奖励|獎勵)")
 KEY_COUNT = re.compile(r"([0-9]|10)\s*[/／]\s*10")
 CASTLE_CARD = TemplateSpec(
     "tower_cartridge_cover", "tower_cartridge_cover.png", .84,
-    relative_roi=(.045, .10, .99, .92), min_zncc_score=.70,
+    relative_roi=(.0, .78, 1.0, 1.0),
+    scale_ratios=(.55, .60, .65, .70, .75, .80, .85, .90, .95, 1.0),
+    min_zncc_score=.70,
 )
 CASTLE_CARD_LEFT = replace(CASTLE_CARD, name="tower_card_left", crop=(0, 0, .32, 1))
 CASTLE_CARD_RIGHT = replace(CASTLE_CARD, name="tower_card_right", crop=(.68, 0, 1, 1))
@@ -81,7 +83,7 @@ class TowerSweepTask(CartridgeChallengeTask):
         right = super()._card_center(frame, CASTLE_CARD_RIGHT)
         if left is None or right is None:
             return None
-        if not .037 < right[0] - left[0] < .053 or abs(right[1] - left[1]) > .008:
+        if not .020 < right[0] - left[0] < .053 or abs(right[1] - left[1]) > .008:
             return None
         return (left[0] + right[0]) / 2, (left[1] + right[1]) / 2
 

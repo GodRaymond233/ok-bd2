@@ -11,13 +11,13 @@ import numpy as np
 
 from src.tasks import run_history
 from src.tasks.AffinityTalkTask import AffinityTalkTask
-from src.tasks.CartridgeChallengeTask import HOME_COLLECTION_ENTRY
 from src.tasks.DoomBookTask import DoomBookTask
 from src.tasks.EventClaimTask import EventClaimTask
 from src.tasks.EventQuickBattlePreviewTask import EventQuickBattlePreviewTask
 from src.tasks.GearRefineTask import GearRefineTask
 from src.tasks.TowerSweepTask import SWEEP_MAX_POINT, SWEEP_MINUS_POINT, TowerSweepTask
 from src.tasks.TradeInventoryTask import TradeInventoryTask
+from src.utils.cartridge_quick_switch import BATTLE_GAMEPLAY_CATEGORY_POINT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -779,43 +779,43 @@ class GameplayTrialTest(TestCase):
         task.operate_click.assert_not_called()
         task._finish.assert_not_called()
 
-    def test_doom_book_uses_the_settled_card_from_home(self):
+    def test_doom_book_uses_quick_switcher_from_home(self):
         task = DoomBookTask.__new__(DoomBookTask)
         task.name = task.title
-        collection = [("游戏卡珍藏集", .17, .04, None)]
+        quick_switch = [("最近", .08, .77, None), ("战斗玩法游戏卡带", .60, .77, None)]
         field = [("战斗分布11", .2, .09, None), ("最高伤害100", .23, .12, None)]
         panel = [("末日之书", .18, .05, None)]
         task._read = Mock(side_effect=[
-            (None, []), (None, collection), (None, collection),
-            (None, collection), (None, collection), (None, field),
+            (None, []), (None, quick_switch), (None, quick_switch),
+            (None, quick_switch), (None, quick_switch), (None, field),
         ])
-        task._frame_confirms_home = Mock(return_value=True)
-        task._card_center = Mock(side_effect=[(.58, .45), (.58, .42), (.58, .38), (.58, .38)])
+        task.open_cartridge_quick_switcher = Mock(return_value=True)
+        task._card_center = Mock(side_effect=[(.43, .90), (.43, .95), (.43, .90), (.43, .90)])
         task._open_panel = Mock(return_value=(None, panel))
         task._start_button = Mock(return_value=(.85, .92))
         task._finish_battle = Mock(return_value=True)
         task.info_set = Mock()
         task.sleep = Mock()
-        task.scroll_client = Mock()
         task.operate_click = Mock()
 
         self.assertTrue(task.run())
+        task.open_cartridge_quick_switcher.assert_called_once()
         task._open_panel.assert_called_once_with(None, field)
         self.assertEqual(
-            [HOME_COLLECTION_ENTRY, (.58, .38), (.85, .92)],
+            [BATTLE_GAMEPLAY_CATEGORY_POINT, (.43, .90), (.85, .92)],
             [entry.args for entry in task.operate_click.call_args_list],
         )
-        task.scroll_client.assert_called_once()
 
     def test_doom_book_stops_after_loading_an_unrecognized_cartridge(self):
         task = DoomBookTask.__new__(DoomBookTask)
         task.name = task.title
-        collection = [("游戏卡珍藏集", .17, .04, None)]
+        quick_switch = [("最近", .08, .77, None), ("战斗玩法游戏卡带", .60, .77, None)]
         different_field = [("格鲁菲餐厅", .18, .05, None)]
         task._read = Mock(side_effect=[
-            (None, collection), (None, collection), (None, different_field),
+            (None, quick_switch), (None, quick_switch),
+            (None, quick_switch), (None, different_field),
         ])
-        task._card_center = Mock(return_value=(.58, .44))
+        task._card_center = Mock(return_value=(.43, .90))
         task._open_panel = Mock()
         task.info_set = Mock()
         task.sleep = Mock()
@@ -824,4 +824,38 @@ class GameplayTrialTest(TestCase):
         with patch("src.tasks.CartridgeChallengeTask.monotonic", side_effect=[0, 1, 26]):
             self.assertFalse(task.run())
         task._open_panel.assert_not_called()
-        task.operate_click.assert_called_once_with(.58, .44, after_sleep=.5)
+        self.assertEqual(
+            [BATTLE_GAMEPLAY_CATEGORY_POINT, (.43, .90)],
+            [entry.args for entry in task.operate_click.call_args_list],
+        )
+
+    def test_quick_switch_cards_match_battle_gameplay_fixture(self):
+        from src.tasks.DoomBookTask import DOOM_CARD
+        from src.tasks.TowerSweepTask import CASTLE_CARD
+
+        fixture = ROOT / "tests" / "fixtures" / "quick_switch" / "battle_gameplay_selected_fhd.png"
+        frame = cv2.imread(str(fixture))
+        self.assertIsNotNone(frame)
+        for task_cls, card in ((DoomBookTask, DOOM_CARD), (TowerSweepTask, CASTLE_CARD)):
+            with self.subTest(card=card.name):
+                task = task_cls.__new__(task_cls)
+                task.config = {}
+                center = task._card_center(frame, card)
+                self.assertIsNotNone(center, f"{card.name} did not match battle quick-switch bar")
+                self.assertGreater(center[1], .78)
+
+    def test_enter_cartridge_ensure_home_always_checks_fresh_home(self):
+        task = DoomBookTask.__new__(DoomBookTask)
+        task.name = task.title
+        task.prepare_home = Mock(side_effect=[True, False])
+        captured = {}
+
+        def fake_switcher(ensure_home, click_quick_switch, confirm_quick_switch_page, **kwargs):
+            captured["first"] = ensure_home()
+            captured["second"] = ensure_home()
+            return False
+
+        task.open_cartridge_quick_switcher = fake_switcher
+        self.assertIsNone(task._enter_cartridge(object(), [], object(), lambda *_: False))
+        self.assertEqual({"first": True, "second": False}, captured)
+        self.assertEqual(2, task.prepare_home.call_count)
