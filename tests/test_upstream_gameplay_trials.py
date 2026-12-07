@@ -806,12 +806,16 @@ class GameplayTrialTest(TestCase):
     def test_doom_book_uses_the_settled_card_from_home(self):
         task = DoomBookTask.__new__(DoomBookTask)
         task.name = task.title
-        collection = [("游戏卡珍藏集", .17, .04, None)]
+        frame = np.zeros((72, 128, 3), np.uint8)
+        collection = [(label, x, y, SimpleNamespace(name=label)) for label, x, y in
+                      (("游戏卡珍藏集", .17, .04), ("角色游戏卡1919", .18, .25))]
+        task.quick_switch_panel = Mock()
+        task.quick_switch_panel.return_value.observe.return_value = None
         field = [("战斗分布11", .2, .09, None), ("最高伤害100", .23, .12, None)]
         panel = [("末日之书", .18, .05, None)]
         task._read = Mock(side_effect=[
-            (None, []), (None, collection), (None, collection),
-            (None, collection), (None, collection), (None, field),
+            (frame, []), (frame, collection), (frame, collection),
+            (frame, collection), (frame, collection), (None, field),
         ])
         task._frame_confirms_home = Mock(return_value=True)
         task._card_center = Mock(side_effect=[(.58, .45), (.58, .42), (.58, .38), (.58, .38)])
@@ -834,10 +838,14 @@ class GameplayTrialTest(TestCase):
     def test_doom_book_stops_after_loading_an_unrecognized_cartridge(self):
         task = DoomBookTask.__new__(DoomBookTask)
         task.name = task.title
-        collection = [("游戏卡珍藏集", .17, .04, None)]
+        frame = np.zeros((72, 128, 3), np.uint8)
+        collection = [(label, x, y, SimpleNamespace(name=label)) for label, x, y in
+                      (("游戏卡珍藏集", .17, .04), ("角色游戏卡1919", .18, .25))]
+        task.quick_switch_panel = Mock()
+        task.quick_switch_panel.return_value.observe.return_value = None
         different_field = [("格鲁菲餐厅", .18, .05, None)]
         task._read = Mock(side_effect=[
-            (None, collection), (None, collection), (None, different_field),
+            (frame, collection), (frame, collection), (None, different_field),
         ])
         task._card_center = Mock(return_value=(.58, .44))
         task._open_panel = Mock()

@@ -35,8 +35,8 @@ from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_ROI,
-    recent_cartridge_state,
     is_mirror_wars_repeat_result,
+    recent_cartridge_state,
     stop_auto_battle_cancel_point,
 )
 from src.tasks.task_notifications import log_task_completion
@@ -59,11 +59,11 @@ from src.utils.home_confirmation import (
     modal_backdrop_point,
     modal_cancel_point,
     modal_close_point,
-    near_home_purchase,
     modal_dismiss_text_point,
     modal_overlay_dimmed,
     modal_overlay_p95,
     modal_panel_bbox,
+    near_home_purchase,
     news_back_point,
     news_page_detected,
     read_home_announcement,
@@ -151,6 +151,7 @@ class _PendingOverlay:
 
 
 class CartridgeSpecialPageResult(Enum):
+    SQUARE_REACHED = "square_reached"
     ABSENT = "absent"
     HANDLED = "handled"
     BLOCKED = "blocked"
@@ -244,7 +245,7 @@ class BaseBD2Task(BaseTask):
         self.default_config.update(
             {
                 "识别成功后等待秒数": 1.0,
-
+                "后台PVP经珍藏集绕行": True,
             }
         )
         self.config_description.update(
@@ -252,6 +253,7 @@ class BaseBD2Task(BaseTask):
                 "识别成功后等待秒数": "识别成功后，执行下一步点击或切换操作前等待多久。",
             }
         )
+        self.config_type["后台PVP经珍藏集绕行"] = {"hidden": True}
 
     def log_completion(self, message: str) -> None:
         """Publish a completion popup unless this task is running as a batch child."""
@@ -1947,7 +1949,8 @@ class BaseBD2Task(BaseTask):
         confirm_quick_switch_page: Callable[[], bool],
         *,
         entry_ready: Callable[[], bool] | None = None,
-    ) -> bool:
+        accept_square: bool = False,
+    ) -> bool | CartridgeSpecialPageResult:
         """Open the recent cartridge, click quick-switch, and confirm its page."""
         from src.tasks.PVPTask import PVPTask
 
@@ -1956,6 +1959,8 @@ class BaseBD2Task(BaseTask):
             pvp = self.executor.get_task_by_class(PVPTask)
         quick_switch_opened = False
         home_ready = False
+        config = getattr(self, "config", None) or {}
+        detour_available = not isinstance(self, PVPTask) and config.get("后台PVP经珍藏集绕行", True)
         # Repeat results and lost entry clicks share the same two-click budget.
         for attempt in range(2):
             if not home_ready and not ensure_home():
@@ -1979,6 +1984,11 @@ class BaseBD2Task(BaseTask):
             recent_cartridge_is_pvp = state.recent_pvp
             pending = pvp is not None and pvp.background_pvp_pending()
             if recent_cartridge_is_pvp and (state.bg_running or pending):
+                if detour_available:
+                    detour_available = False
+                    result = self._try_collection_route(confirm_quick_switch_page, accept_square)
+                    if result:
+                        return result
                 if not self._wait_for_cartridge_pvp(pvp, pending, ensure_home):
                     return False
 
@@ -1992,20 +2002,27 @@ class BaseBD2Task(BaseTask):
             special_pages = self._handle_recent_cartridge_special_pages(
                 allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
             )
-            if self._cartridge_entry_blocked(special_pages):
-                return False
-            if special_pages is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+            if special_pages in (CartridgeSpecialPageResult.ABSENT,
+                                 CartridgeSpecialPageResult.HANDLED):
+                self.info_set("当前阶段", "寻找快速切换按钮")
+                quick_switch_opened = click_quick_switch()
+                if quick_switch_opened:
+                    break
+                special_pages = self._handle_recent_cartridge_special_pages(
+                    allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
+                )
+            if (special_pages is CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED
+                    and detour_available and not recent_cartridge_is_pvp):
                 if not ensure_home():
+                    return False
+                detour_available = False
+                result = self._try_collection_route(confirm_quick_switch_page, accept_square)
+                if result:
+                    return result
+                if not self._wait_for_cartridge_pvp(pvp, pending, ensure_home):
                     return False
                 home_ready = True
                 continue
-            self.info_set("当前阶段", "寻找快速切换按钮")
-            quick_switch_opened = click_quick_switch()
-            if quick_switch_opened:
-                break
-            special_pages = self._handle_recent_cartridge_special_pages(
-                allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
-            )
             if self._cartridge_entry_blocked(special_pages):
                 return False
             if special_pages is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
@@ -2031,6 +2048,29 @@ class BaseBD2Task(BaseTask):
         if not confirmed:
             self._save_flow_diagnostic("cartridge_quick_switch_page_failed")
         return confirmed
+
+    def _try_collection_route(self, confirm_page, accept_square):
+        from src.tasks.cartridge_collection import CollectionRoute, CollectionRouteUnconfirmed
+
+        route = CollectionRoute(self)
+        try:
+            if route.enter_square():
+                if accept_square:
+                    return CartridgeSpecialPageResult.SQUARE_REACHED
+                for _ in range(2):
+                    if not route.click_switch():
+                        break
+                    if confirm_page():
+                        return True
+            if route.exit_home():
+                return False
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            self._save_flow_diagnostic("collection_route_unconfirmed")
+            raise CollectionRouteUnconfirmed(f"珍藏集绕行中断，请检查当前画面：{exc}") from exc
+        self._save_flow_diagnostic("collection_route_unconfirmed")
+        raise CollectionRouteUnconfirmed("珍藏集绕行后未能确认主页，请检查当前画面。")
 
     def _wait_for_cartridge_pvp(self, pvp, pending, ensure_home):
         def progress(message):
@@ -2316,7 +2356,8 @@ class BaseBD2Task(BaseTask):
         ):
             return text, "赛季奖励", cls._find_ocr_box(boxes, "点击画面即可返回")
         for title in RANK_OVERLAY_TITLES:
-            titles = [b for b in boxes if normalize_ocr_text(getattr(b, "name", "")).rstrip("。.!！") == title]
+            titles = [b for b in boxes
+                      if normalize_ocr_text(getattr(b, "name", "")).rstrip("。.!！") == title]
             confirms = [b for b in boxes if normalize_ocr_text(getattr(b, "name", "")) == "确认"]
             if len(titles) == 1 and len(confirms) == 1:
                 title_point = cls._ocr_box_center(titles[0])

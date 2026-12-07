@@ -522,6 +522,7 @@ class EventCardAbsenceTest(unittest.TestCase):
         navigator._panel_row = ((1080, 1920), CartridgeRow(833 / 1080))
         navigator.classify = Mock(return_value=ScreenState.CARD_MENU)
         navigator._wait_for_quick_switch_page = Mock(side_effect=[True, page_after])
+        navigator._on_cartridge_shelf = Mock(return_value=False)
         navigator._wait_for_cartridge_category = Mock(side_effect=[True, tab_after])
         navigator.return_home = Mock(return_value=NavigationResult(True, ScreenState.HOME))
 
@@ -534,6 +535,15 @@ class EventCardAbsenceTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return navigator
+
+    def test_collection_shelf_stops_story_navigation_before_wait_or_click(self):
+        nav = self.make_navigator([None])
+        nav._on_cartridge_shelf.return_value = True
+        result = nav._locate_story_card("Q_sp1")
+        self.assertFalse(result.success)
+        self.assertFalse(result.retryable)
+        nav._wait_for_quick_switch_page.assert_not_called()
+        nav.return_home.assert_not_called()
 
     def test_absence_requires_valid_low_score_frames_and_a_reconfirmed_tab(self):
         absent, solid = _event_bar_frame(held=False), np.full((1080, 1920, 3), 40, np.uint8)

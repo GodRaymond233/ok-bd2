@@ -62,6 +62,23 @@ class DailyBatchTaskTest(unittest.TestCase):
                     if not finished:
                         self.assertEqual("cartridge", task.skip_reasons()["卡带任务"]["reason"])
 
+    def test_unknown_cartridge_landing_stops_batch_before_pvp_cleanup(self):
+        from src.tasks.cartridge_collection import CollectionRouteUnconfirmed
+
+        pvp = mock.Mock()
+        pvp.background_pvp_pending.return_value = True
+        calls = []
+        child = _ChildTask("跑商", calls)
+        child.run = mock.Mock(side_effect=CollectionRouteUnconfirmed("落点未知"))
+        later = _ChildTask("后续任务", calls)
+        task, _ = self.make_task(
+            {PVPTask: pvp, MapTradeTask: child, str: later},
+            (DailyBatchChild("跑商", MapTradeTask), DailyBatchChild("后续任务", str)), {})
+        self.assertFalse(task.run())
+        self.assertEqual([], calls)
+        pvp.poll_background_pvp.assert_not_called()
+        pvp.wait_background_pvp.assert_not_called()
+
     def test_deferred_activity_continues_other_children_without_completion_or_shutdown(self):
         calls = []
         activity = _ChildTask("每日活动", calls, result=False)

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from src.interaction.BD2Interaction import retry_unsent_step
+from src.tasks.cartridge_collection import collection_labels, is_cartridge_collection
 from src.tasks.map_trade import character_row_badges, event_card_art
 from src.tasks.map_trade.card_status import (
     CardActionState,
@@ -304,11 +305,8 @@ class StoryCardNavigationMixin:
         opened = self.task.open_cartridge_quick_switcher(
             ensure_home=self._wait_for_cartridge_home,
             click_quick_switch=lambda: self._click_quick_switch(
-                # 入口点击可能落在主页「返回战场」上（存在挂起会话时），
-                # 直接触发整图加载；快速切换按钮要在加载完成后的卡带
-                # 页面上才出现，搜索窗口按加载超时给足。
-                timeout=self._loading_timeout(),
-                after_sleep=QUICK_SWITCH_CLICK_AFTER_SLEEP,
+                # A recent cartridge can load a new field before showing its switch control.
+                timeout=self._loading_timeout(), after_sleep=QUICK_SWITCH_CLICK_AFTER_SLEEP,
             ),
             confirm_quick_switch_page=self._wait_for_quick_switch_page,
             entry_ready=self._recent_field_ready,
@@ -318,6 +316,7 @@ class StoryCardNavigationMixin:
                 False,
                 self.classify(),
                 "无法从主页打开快速切换卡带页面",
+                retryable=not bool(getattr(self.task, "info", {}).get("卡带跳过原因")),
             )
 
         if not self._ensure_cartridge_category(category):
@@ -2003,6 +2002,12 @@ class StoryCardNavigationMixin:
         return False
 
 
+    def _on_cartridge_shelf(self):
+        frame = self.vision.capture()
+        if frame is None or self._observe_layout(frame):
+            return False
+        return is_cartridge_collection(frame, collection_labels(self.task, frame), None)
+
     def _locate_story_card(
         self,
         card_id: str,
@@ -2012,7 +2017,10 @@ class StoryCardNavigationMixin:
             return NavigationResult(False, ScreenState.UNKNOWN, f"未知卡带：{card_id}")
         category = card.category
         self._badge_category = category
-        if self.classify() == ScreenState.CARD_MENU:
+        state = self.classify()
+        if state in (ScreenState.CARD_MENU, ScreenState.UNKNOWN) and self._on_cartridge_shelf():
+            return NavigationResult(False, state, "当前停留在游戏卡珍藏集", retryable=False)
+        if state == ScreenState.CARD_MENU:
             if not self._wait_for_quick_switch_page():
                 return NavigationResult(
                     False,

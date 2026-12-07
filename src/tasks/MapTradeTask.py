@@ -10,6 +10,7 @@ from ok.util.file import get_relative_path
 
 from src.icons import TaskIcon as FluentIcon
 from src.tasks.BaseBD2Task import BaseBD2Task
+from src.tasks.cartridge_collection import CollectionRouteUnconfirmed
 from src.tasks.map_trade.calendar import parse_manual_calendar
 from src.tasks.map_trade.models import COOKING_GROUPS, DEFAULT_SALE_WHITELIST, LEGACY_COOKING_GROUPS
 from src.tasks.map_trade.navigator import Navigator
@@ -168,7 +169,7 @@ class MapAutomationTaskBase(BaseBD2Task):
                             f"{self.task_log_name}：{name}失败，停止后续阶段。"
                         )
                         break
-                except (TaskDisabledException, FinishedException):
+                except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed):
                     raise
                 except Exception as exc:
                     failed.append(name)
@@ -178,7 +179,7 @@ class MapAutomationTaskBase(BaseBD2Task):
                         f"{self.task_log_name}：{name}异常，停止后续阶段。"
                     )
                     break
-        except (TaskDisabledException, FinishedException):
+        except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed):
             cancelled = True
             raise
         finally:

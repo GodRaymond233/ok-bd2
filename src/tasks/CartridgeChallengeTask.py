@@ -4,10 +4,13 @@ from time import monotonic
 
 import cv2
 
+from src.tasks.cartridge_collection import (
+    COLLECTION_SCROLL_POINT,
+    HOME_COLLECTION_ENTRY,
+    SCROLL_STEPS,
+    on_shelf,
+)
 from src.tasks.HomeRewardTasks import HomePageTask
-
-HOME_COLLECTION_ENTRY = (.881, .908)
-COLLECTION_SCROLL_POINT = (.52, .55)
 
 
 def red_silhouette(frame):
@@ -19,18 +22,13 @@ def red_silhouette(frame):
 class CartridgeChallengeTask(HomePageTask):
     waits_for_login = True
 
-    @staticmethod
-    def _on_collection(labels):
-        return any(text == "游戏卡珍藏集" and .07 < x < .37 and y < .10
-                   for text, x, y, _ in labels)
-
     def _enter_collection(self):
         self.info_set("状态", "打开游戏卡珍藏集")
         self.operate_click(*HOME_COLLECTION_ENTRY, after_sleep=.5)
         deadline = monotonic() + 10
         while monotonic() < deadline:
             frame, labels = self._read()
-            if self._on_collection(labels):
+            if on_shelf(self, frame, labels):
                 return frame, labels
             self.sleep(.4)
         return None
@@ -44,27 +42,27 @@ class CartridgeChallengeTask(HomePageTask):
         return x / width, y / height
 
     def _enter_cartridge(self, frame, labels, card, arrived):
-        if not self._on_collection(labels):
+        if not on_shelf(self, frame, labels):
             if not self._frame_confirms_home(frame, self.name) and not self.prepare_home(self.name):
                 return None
             collection = self._enter_collection()
             if collection is None:
                 return None
             frame, labels = collection
-        for scroll in (0, 3, 3, -3, -3, -3, -3):
-            if not self._on_collection(labels):
+        for scroll in SCROLL_STEPS:
+            if not on_shelf(self, frame, labels):
                 return None
             if scroll:
                 self.scroll_client(COLLECTION_SCROLL_POINT, scroll, count=1, after_sleep=.7)
                 frame, labels = self._read()
-                if not self._on_collection(labels):
+                if not on_shelf(self, frame, labels):
                     return None
             first = self._card_center(frame, card)
             if first is None:
                 continue
             self.sleep(.35)
             frame, labels = self._read()
-            if not self._on_collection(labels):
+            if not on_shelf(self, frame, labels):
                 return None
             second = self._card_center(frame, card)
             if second is not None and max(abs(a - b) for a, b in zip(first, second)) <= .008:

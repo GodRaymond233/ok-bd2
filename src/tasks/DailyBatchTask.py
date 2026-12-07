@@ -14,6 +14,7 @@ from src.diagnostics.runtime import observe_run, task_error
 from src.icons import TaskIcon as FluentIcon
 from src.tasks.ActivityDailyTask import ActivityDailyTask
 from src.tasks.BaseBD2Task import task_info_snapshot
+from src.tasks.cartridge_collection import CollectionRouteUnconfirmed
 from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
 from src.tasks.DailySettlementTask import DailySettlementTask
 from src.tasks.DailyTask import DailyTask
@@ -260,6 +261,7 @@ class DailyBatchTask(BaseTask):
         failed: list[str] = []
         skipped: list[str] = []
         stop_remaining = False
+        final_pvp_safe = True
 
         def publish_outcome() -> None:
             # Live per-child progress feeds the run panel's segments and
@@ -395,6 +397,8 @@ class DailyBatchTask(BaseTask):
             except (TaskDisabledException, FinishedException):
                 raise
             except Exception as exc:
+                if isinstance(exc, CollectionRouteUnconfirmed):
+                    final_pvp_safe = False
                 child_result = False
                 child_finished = time.time()
                 failed.append(child.config_key)
@@ -428,7 +432,7 @@ class DailyBatchTask(BaseTask):
 
         self.info_set("当前子任务", "-")
         pvp = self.executor.get_task_by_class(PVPTask)
-        if pvp is not None and pvp.background_pvp_pending():
+        if final_pvp_safe and pvp is not None and pvp.background_pvp_pending():
             pvp.poll_background_pvp(allow_claim=True)
             close = self.executor.get_task_by_class(CloseGameTask)
             close_requested = close is not None and close.config.get(AFTER_DAILY_KEY, False)

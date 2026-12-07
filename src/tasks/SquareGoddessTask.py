@@ -212,11 +212,15 @@ class SquareGoddessTask(BaseBD2Task):
                 )
             )
 
-        if not self.open_cartridge_quick_switcher(
+        opened = self.open_cartridge_quick_switcher(
             ensure_home=self._wait_for_cartridge_home,
             click_quick_switch=click_quick_switch,
             confirm_quick_switch_page=self._wait_for_quick_switch_page,
-        ):
+            accept_square=True,
+        )
+        if opened is CartridgeSpecialPageResult.SQUARE_REACHED:
+            return True
+        if not opened:
             self.log_info("广场女神像：未能从主页打开卡带快速切换页面。")
             return False
 

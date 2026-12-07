@@ -291,6 +291,7 @@ class RecentCartridgeTest(unittest.TestCase):
                 self.assertEqual([(.457, .66)] * clicks, self.clicks)
                 field.assert_not_called()
                 task = self.make_task([normal])
+                task.config = {"后台PVP经珍藏集绕行": False}
                 task._handle_recent_cartridge_special_pages = Mock(return_value=result)
                 quick = Mock()
                 self.assertFalse(task.open_cartridge_quick_switcher(lambda: True, quick, Mock()))
@@ -362,7 +363,8 @@ class RecentCartridgeTest(unittest.TestCase):
             pvp.poll_background_pvp.return_value = "running"
             pvp.wait_background_pvp.return_value = finishes
             task._executor.get_task_by_class = lambda _: pvp
-            task._recent_cartridge_state = lambda: RecentCartridgeState(ocr_hit=True, bg_running=True)
+            task._recent_cartridge_state = Mock(return_value=RecentCartridgeState(
+                ocr_hit=True, bg_running=True))
             task.config = {"后台PVP经珍藏集绕行": False}
             quick = Mock(return_value=True)
             self.assertEqual(finishes, task.open_cartridge_quick_switcher(
@@ -1182,7 +1184,8 @@ class PVPTaskTest(unittest.TestCase):
                 indicator = parse_background_indicator(text)
                 actual = (indicator.status, indicator.done, indicator.total) if indicator else None
                 self.assertEqual(expected, actual)
-        self.assertFalse(can_claim_background(parse_background_indicator("自动战斗中 完成 30/30"), 30))
+        mixed = parse_background_indicator("自动战斗中 完成 30/30")
+        self.assertFalse(can_claim_background(mixed, 30))
         self.assertEqual("已完成 3/3", format_background_progress(
             parse_background_indicator("自动战斗 完成"), 3,
         ))
