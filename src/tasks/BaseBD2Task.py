@@ -59,6 +59,7 @@ from src.utils.home_confirmation import (
     modal_backdrop_point,
     modal_cancel_point,
     modal_close_point,
+    near_home_purchase,
     modal_dismiss_text_point,
     modal_overlay_dimmed,
     modal_overlay_p95,
@@ -172,6 +173,14 @@ class _HomeModalClose:
     def panel_changed(self, previous: np.ndarray) -> bool:
         difference = cv2.absdiff(self.sample, previous)
         return float(np.mean(difference)) > 3 or float(np.mean(difference > 20)) > .03
+
+    @staticmethod
+    def sample_panel(frame, bbox):
+        region = frame
+        if bbox:
+            x, y, width, height = bbox
+            region = frame[y:y + height, x:x + width]
+        return cv2.resize(to_gray(region), (48, 32), interpolation=cv2.INTER_AREA)
 
 
 @dataclass(frozen=True)
@@ -1024,16 +1033,14 @@ class BaseBD2Task(BaseTask):
         if point is None and (dimmed_home or backdrop_only) and bbox is not None:
             point = modal_backdrop_point(frame, bbox)
             action = "最左侧空白遮罩"
+            if calendar and point is not None:
+                boxes = self.ocr(frame=frame, threshold=.2, log=False, name="签到卡支付区域")
+                if near_home_purchase(point, boxes, frame_w, frame_h):
+                    return None
         if point is None:
             return None
 
-        # Compare the panel rather than animated home artwork.
-        if bbox is None:
-            region = frame
-        else:
-            x, y, width, height = bbox
-            region = frame[y:y + height, x:x + width]
-        sample = cv2.resize(to_gray(region), (48, 32), interpolation=cv2.INTER_AREA)
+        sample = _HomeModalClose.sample_panel(frame, bbox)
         return _HomeModalClose(bbox, point, action, sample)
 
     def _dismiss_home_modal_close(self, close, frame_h, context):
@@ -1339,6 +1346,8 @@ class BaseBD2Task(BaseTask):
         self._known_popup_next_try = {}
         self._pending_home_pvp_result = None
         self._login_calendar_clicked_at = None
+        self._login_calendar_before_click = None
+        self._login_calendar_unlocated_since = None
         self._home_modal_retry = None
         self._home_modal_input_retry = None
         self._home_modal_before_click = None
@@ -1746,9 +1755,12 @@ class BaseBD2Task(BaseTask):
             brightness=brightness, brightness_threshold=threshold, gacha_ocr_text=gacha,
         )
         if dimmed_home and not update_notice:
-            if (login_reward_calendar(notice)
-                    or getattr(self, "_login_calendar_clicked_at", None) is not None):
-                return self._dismiss_login_calendar(frame, context)
+            calendar = login_reward_calendar(notice)
+            if calendar or getattr(self, "_login_calendar_clicked_at", None) is not None:
+                if self._dismiss_login_calendar(frame, context, calendar):
+                    return True
+            else:
+                self._login_calendar_unlocated_since = None
         if dimmed_home and self.dismiss_home_modal_popup(frame, context=context, dimmed_home=True):
             return True
 
@@ -1824,24 +1836,38 @@ class BaseBD2Task(BaseTask):
         self._pending_home_pvp_result = None
         self.log_info(f"已关闭反复战斗结果：{summary}")
 
-    def _dismiss_login_calendar(self, frame, context):
+    def _dismiss_login_calendar(self, frame, context, calendar=True):
         clicked_at = getattr(self, "_login_calendar_clicked_at", None)
-        if clicked_at is not None:
-            if monotonic() - clicked_at < 1.0:
-                return True
-            self._save_flow_diagnostic("home_modal_stuck")
-            raise HomeModalStuck(f"{context}：签到卡点击后仍未确认返回首页，请手动检查。")
+        now = monotonic()
         bbox = modal_panel_bbox(frame)
+        if clicked_at is not None:
+            before = self._login_calendar_before_click
+            if not before.panel_changed(before.sample_panel(frame, bbox)):
+                if now - clicked_at < 1.0:
+                    return True
+                self._save_flow_diagnostic("home_modal_stuck")
+                raise HomeModalStuck(f"{context}：签到卡点击后画面未变化，请手动检查。")
+            self._login_calendar_clicked_at = self._login_calendar_before_click = None
+            if not calendar:
+                return False
         close = self._home_modal_close_target(
             frame, bbox, dimmed_home=True, backdrop_only=False, calendar=True,
         )
         if close is None:
+            since = getattr(self, "_login_calendar_unlocated_since", None)
+            if since is None:
+                self._login_calendar_unlocated_since = now
+            elif now - since >= 12:
+                self._save_flow_diagnostic("home_modal_stuck")
+                raise HomeModalStuck(f"{context}：签到卡超过 12 秒未确认关闭位置，请手动检查。")
             self.info_set("主页弹窗", "已识别登录签到卡，等待可确认的关闭位置。")
             return True
+        self._login_calendar_unlocated_since = None
         previous = getattr(self, "_last_home_overlay_click_ns", None)
         self._dismiss_home_modal_close(close, frame.shape[0], context)
         if getattr(self, "_last_home_overlay_click_ns", None) != previous:
             self._login_calendar_clicked_at = monotonic()
+            self._login_calendar_before_click = close
         return True
 
     def _frame_confirms_home(self, frame, name: str) -> bool:

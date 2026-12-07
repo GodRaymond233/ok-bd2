@@ -729,19 +729,23 @@ def home_popup_target(kind, frame, boxes):
                 for pattern in (r"已完成\d+次", r"\d+胜\d+负", r"[+-]积分\d+|积分[+-]\d+")
                 if (match := re.search(pattern, text))
             )
-    if point is not None:
-        for label, rect in labels:
-            if not re.search(r"购买|支付|[$¥￥＄]", label):
-                continue
-            if not rect:
-                return None, count, summary
-            x, y, w, h = rect
-            if (
-                x / width - 0.02 <= point[0] <= (x + w) / width + 0.02
-                and y / height - 0.02 <= point[1] <= (y + h) / height + 0.02
-            ):
-                return None, count, summary
+    if point is not None and near_home_purchase(point, boxes, width, height):
+        point = None
     return point, count, summary
+
+
+def near_home_purchase(point, boxes, width, height):
+    for box in boxes:
+        if not re.search(r"购买|支付|[$¥￥＄]", normalize_ocr_text(box.name)):
+            continue
+        rect = _box_geometry(box)
+        if not rect:
+            return True
+        x, y, w, h = rect
+        if (x / width - .02 <= point[0] <= (x + w) / width + .02
+                and y / height - .02 <= point[1] <= (y + h) / height + .02):
+            return True
+    return False
 
 
 def read_home_center(frame, vision):
@@ -1310,9 +1314,11 @@ def modal_backdrop_point(
     height, width = frame.shape[:2]
     if bbox[0] < width * .05:
         return None
-    if not modal_overlay_dimmed(frame[:, :bbox[0]]):
+    edge = min(bbox[0], round(width * .15))
+    if edge <= 0 or not modal_overlay_dimmed(frame[:, :edge]):
         return None
-    margin = frame[round(height * .30):round(height * .70), :round(width * .03)]
+    # Exclude the window's outer border while retaining the entire area around the tap.
+    margin = frame[round(height * .30):round(height * .70), round(width * .002):round(width * .03)]
     if margin.size == 0:
         return None
     gray = to_gray(margin)

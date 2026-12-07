@@ -532,6 +532,33 @@ class HomeModalTest(unittest.TestCase):
                 task.dismiss_home_announcement(panel, signals, "自动登录")
             self.assertEqual(1, len(task.clicks))
 
+    def test_calendar_chain_and_unlocated_purchase_timeout(self):
+        clock = FakeClock()
+        clock.sleep(10)
+        panel = _popup_frame(with_glyph=False)
+        panel[:, :round(WIDTH * .03)] = 30
+        panel[:, round(WIDTH * .16):REAL_PANEL[0]] = 195
+        self.assertEqual((.01, .5), modal_backdrop_point(panel, REAL_PANEL))
+        task = home_task()
+        with patch("src.tasks.BaseBD2Task.monotonic", clock):
+            self.assertTrue(task._dismiss_login_calendar(panel, "登录"))
+            clock.sleep(2)
+            panel = _popup_frame(with_glyph=True)
+            self.assertFalse(task._dismiss_login_calendar(panel, "登录", False))
+            self.assertTrue(task.dismiss_home_modal_popup(panel, context="公告"))
+            self.assertEqual(2, len(task.clicks))
+            task._reset_home_modal_attempts()
+            panel = _popup_frame(with_glyph=False)
+            panel[:, :round(WIDTH * .03)] = 30
+            task.ocr = lambda **_: [SimpleNamespace(name="购买", x=0, y=HEIGHT//2,
+                                                    width=100, height=30)]
+            self.assertTrue(task._dismiss_login_calendar(panel, "登录"))
+            clock.sleep(12)
+            with self.assertRaisesRegex(RuntimeError, "12 秒"):
+                task._dismiss_login_calendar(panel, "登录")
+            task._save_flow_diagnostic.assert_called_once_with("home_modal_stuck")
+            self.assertEqual(2, len(task.clicks))
+
     def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
         labels = "7天内不再显示 前往查看"
         for primary, alternate, gacha, margin, recognized, clicks in (
