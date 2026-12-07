@@ -328,12 +328,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
         def enter():
             view = self._read()
+            if view.settlement_page:
+                return True
+            if not self._frame_confirms_home(view.frame, "每日结算入口复核"):
+                return False
             _, point = view.find(".{0,2}每日结算", (0.04, 0.12, 0.30, 0.37))
             if point:
                 return self.operate_click(*point, name="每日结算入口")
             return self._click_reference(*SETTLEMENT_ENTRY_REFERENCE_POINT, after_sleep=0.0)
 
-        self.click_relocating_unsent(enter)
+        if self.click_relocating_unsent(enter) is False:
+            return None
         view = self._wait_page(
             lambda page: page.settlement_page,
             float(self.config.get("每日结算界面等待秒数", 12.0)),
@@ -484,12 +489,18 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         remaining = rice_before
         max_row = None
         for item in steps:
-            row = targets[item["target"]]
-            if view.row_state(row) != "active":
-                row = ROW_HUNT
-            if view.row_state(row) != "active":
-                continue
             n = plans.step_count(item, remaining, reserve)
+            if not n:
+                continue
+            row = targets[item["target"]]
+            state = view.row_state(row)
+            if state in ("locked", "done"):
+                row = ROW_HUNT
+                state = view.row_state(row)
+            if state == "missing":
+                return self._plan_error(f"未确认{row}行，已停止分配米饭")
+            if state != "active":
+                continue
             remaining -= n * plans.RICE_PER_HUNT
             counts[row] += n
             if item["mode"] == "all" and reserve == 0:
@@ -599,8 +610,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return True
         modal = self._open_settings(row)
         if not modal:
-            self.log_warning(f"每日结算：未定位 {row} 设置，保留游戏当前选择")
-            return self._read().settlement_page
+            return self._stop(f"未确认 {row} 设置，无法核对所选关卡与难度")
         identity = self._configure_modal(row, modal, stage)
         if identity:
             self._rice_labels[row] = identity

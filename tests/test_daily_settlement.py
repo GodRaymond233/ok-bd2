@@ -245,6 +245,32 @@ class SettlementFlowTest(unittest.TestCase):
         self.assertEqual(self.task._spend_rice(60), {ROW_HUNT: 8, ROW_GOBLIN: 0, ROW_SLIME: 0})
         self.task._set_count.assert_called_once_with(ROW_HUNT, 8, use_max=False)
 
+        self.task._read.return_value = screen(
+            box("每日结算", .18, .04), box("一键进行", .82, .95), box(ROW_HUNT, .18, .12),
+        )
+        self.task._set_count.reset_mock()
+        self.assertIsNone(self.task._spend_rice(60))
+        self.task._set_count.assert_not_called()
+
+    def test_unconfirmed_rice_settings_stop_before_count_changes(self):
+        self.task._read.return_value = screen(
+            box("每日结算", .18, .04), box("一键进行", .82, .95), box(ROW_GOBLIN, .18, .29),
+        )
+        self.task.config["每日结算米饭策略"] = "哥布林遗迹 MAX"
+        self.task._open_settings = Mock(return_value=None)
+        self.task._set_count = Mock()
+        self.assertIsNone(self.task._spend_rice(60))
+        self.task._set_count.assert_not_called()
+
+    def test_entry_rechecks_home_before_using_fallback_point(self):
+        self.task.prepare_home = Mock(return_value=True)
+        self.task._read.return_value = screen()
+        self.task._frame_confirms_home = Mock(return_value=False)
+        self.task._click_reference = Mock()
+        self.assertIsNone(self.task._enter_settlement())
+        self.task._click_reference.assert_not_called()
+        self.task.operate_click.assert_not_called()
+
     def test_submit_checks_cost_and_cave_and_persists_before_uncertain_input(self):
         view = Mock(paid=False, button=(0.8, 0.95))
         self.task._stable_balances = lambda _: (view, (60, 60))
