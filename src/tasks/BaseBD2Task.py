@@ -93,6 +93,8 @@ OVERLAY_CLEAR_FRAMES = 2
 # 场景界面「房子 + H」返回控件单次调用最多点几次（点完由下一轮 _home_scan 复核）。
 SCENE_HOME_MAX_CLICKS = 3
 NEWS_PAGE_BACK_MAX_CLICKS = 3
+# 全局两次点击之间的最小间隔（秒），避免连续点击过快导致界面过渡吞输入。
+MIN_CLICK_INTERVAL_SECONDS = 1.2
 
 # back_return_bar_arrow.png 是整条左上古返回条（218x76 @1080p），
 # 可点的 ‹ 箭头在模板内 (0.79, 0.49)，不是几何中心。
@@ -1302,16 +1304,41 @@ class BaseBD2Task(BaseTask):
                 vcenter=vcenter,
             )
 
+        self._wait_min_click_interval()
         result = self.operate(
             send,
             block=not background_click,
             restore_cursor=restore_cursor and not background_click,
         )
+        self._mark_click_sent()
         self.info_set("鼠标点击", click_log)
         if require_fresh_target:
             self.info_set("输入投递", f"{click_log}；调用已返回，等待游戏结果确认")
         self.sleep(after_sleep)
         return result
+
+    def _click_interval_holder(self):
+        executor = getattr(self, "executor", None)
+        return executor if executor is not None else self
+
+    def _wait_min_click_interval(self) -> None:
+        min_interval = getattr(self, "min_click_interval", MIN_CLICK_INTERVAL_SECONDS)
+        if not isinstance(min_interval, (int, float)) or min_interval <= 0:
+            return
+        last_click = getattr(self._click_interval_holder(), "_bd2_last_click_monotonic", None)
+        if not isinstance(last_click, (int, float)):
+            return
+        remaining = float(min_interval) - (monotonic() - float(last_click))
+        if remaining > 0:
+            self.sleep(remaining)
+
+    def _mark_click_sent(self) -> None:
+        now = monotonic()
+        holder = self._click_interval_holder()
+        try:
+            holder._bd2_last_click_monotonic = now
+        except (AttributeError, TypeError):
+            self._bd2_last_click_monotonic = now
 
     @staticmethod
     def _click_log_message(x, y, width: int, height: int, action_name: str) -> str:

@@ -404,6 +404,28 @@ class InputTest(unittest.TestCase):
                 self.assertEqual([call(0.1)] * max(0, len(scrolls) - 1), task.sleep.call_args_list)
                 self.set_cursor.assert_not_called()
 
+    def test_operate_click_enforces_minimum_interval_between_consecutive_clicks(self):
+        interaction, _ = make_interaction()
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task._check_action_interval = Mock(return_value=True)
+        task.operate = lambda action, **_: action()
+        task.info_set = Mock()
+        task.sleep = Mock()
+        task.click = Mock(return_value=True)
+
+        with patch("src.tasks.BaseBD2Task.monotonic", side_effect=[10.0, 10.3, 11.2, 13.0, 13.0]):
+            task.operate_click(10, 20, after_sleep=0)
+            task.operate_click(30, 40, after_sleep=0)
+            task.operate_click(50, 60, after_sleep=0)
+
+        sleeps = [entry.args[0] for entry in task.sleep.call_args_list]
+        self.assertEqual(4, len(sleeps))
+        self.assertEqual(0, sleeps[0])
+        self.assertAlmostEqual(0.9, sleeps[1], places=6)
+        self.assertEqual(0, sleeps[2])
+        self.assertEqual(0, sleeps[3])
+
 
 class TaskFeedbackTest(unittest.TestCase):
     def test_snapshots_are_independent_during_concurrent_info_updates(self):
