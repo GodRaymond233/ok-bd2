@@ -12,7 +12,7 @@ ACTIVITY_DAILY_OWNER = "ActivityDailyTask"
 MODES = ("挑战战斗", "普通战斗")
 QUICK_ONLY = ("挑战战斗", 15)
 ACTIVITY_DESCRIPTION = (
-    "仅在挑战15关使用免费活动AP速战；启用自动推关时，从普通战斗连续通关后的下一关开始。"
+    "使用免费活动AP速战挑战15。开启自动推关后，依次推进普通和挑战各15关。"
 )
 QUICK_BATTLE_STEP = "活动快速战斗"
 ADVANCE_STEP = "活动普通推关"
@@ -231,17 +231,31 @@ class ActivityScreen:
         _, battle = self.find(r"战斗[^\d]{0,3}1", (.55, .87, .76, .96))
         # Manual stages have one battle action and a victory objective.
         _, victory = self.find(r".{0,2}在战斗中获胜", (.40, .24, .56, .36))
-        if label and switch and battle and victory and not self.quick_button():
+        quick = self.quick_button()
+        if label and switch and battle and victory and not (quick and quick[0]):
             if self.brightness(battle[0], battle[1] - .013) > 150:
                 return switch
         return None
 
     @cached_property
-    def repeat_stage(self):
+    def cleared_non_milestone(self):
+        if not self.stage_page or self.stage_page[1] % 5 == 0:
+            return False
+        _, battle = self.find(r"战斗[^\d]{0,3}1", (.53, .87, .91, .96))
+        return bool(battle and self.brightness(battle[0], battle[1] - .013) > 150
+                    and not any(text in ("自动战斗", "off", "on") for text, (x, y) in self.labels
+                                if x > .83 and y > .86))
+
+    @cached_property
+    def repeat_target(self):
         _, title = self.find("自动战斗", (.41, .21, .59, .28))
-        stage, _ = self.find(r"普通战斗([1-9]|1[0-5])", (.42, .26, .58, .32))
+        stage, _ = self.find(r"(普通战斗|挑战战斗)([1-9]|1[0-5])", (.42, .26, .58, .32))
         _, next_stage = self.find(r"通关时将自动进行下一场战斗.*", (.35, .64, .65, .73))
-        return int(stage[1]) if title and stage and next_stage else None
+        return (stage[1], int(stage[2])) if title and stage and next_stage else None
+
+    @property
+    def repeat_stage(self):
+        return self.repeat_target[1] if self.repeat_target else None
 
     def repeat_free_switch(self):
         _, label = self.find("仅使用免费活动ap", (.33, .28, .53, .35))
@@ -283,7 +297,7 @@ class ActivityScreen:
         victories = [point for text, point in self.labels
                      if .68 < point[0] < .86 and .02 < point[1] < .12
                      and re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", text) == "victory"]
-        stage, _ = self.find(r"普通战斗([1-9]|1[0-5])", (.70, .14, .89, .23))
+        stage, _ = self.find(r"(普通战斗|挑战战斗)([1-9]|1[0-5])", (.70, .14, .89, .23))
         mission_labels = sorted(
             ((re.sub(r"^[^a-z]+|[^a-z]+$", "", text), point)
              for text, point in self.labels
@@ -301,7 +315,7 @@ class ActivityScreen:
         if (len(victories) == 1 and stage and mission and back and companion
                 and .07 <= companion[0] - back[0] <= .12
                 and abs(back[1] - companion[1]) < .02):
-            return int(stage[1]), back
+            return (stage[1], int(stage[2])), back
         return None
 
     @cached_property

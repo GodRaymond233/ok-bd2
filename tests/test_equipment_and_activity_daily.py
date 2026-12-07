@@ -1064,12 +1064,18 @@ class ActivityFlowTest(unittest.TestCase):
         labels = (("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
                   ("普通战斗10", .81, .18), ("0/5", .92, .055),
                   ("返回", .76, .935), ("前往下一个战斗", .85, .935))
-        for scenario in ("complete", "partial", "wrong_stage", "running", "unreadable_ap", "final"):
+        for scenario in ("complete", "partial", "wrong_stage", "running", "unreadable_ap", "final",
+                         "challenge", "wrong_mode", "defeat"):
             with self.subTest(scenario=scenario):
                 task = self.task()
                 tick, clicked = [0.0], []
                 task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
                 victory = activity_screen(labels, fill=180)
+                mode = CHALLENGE if scenario in ("challenge", "wrong_mode", "defeat") else NORMAL
+                if scenario == "challenge":
+                    victory = activity_screen([*labels[:2], ("挑战战斗10", .81, .18), *labels[3:]])
+                if scenario == "defeat":
+                    victory = activity_screen([("DEFEAT", .77, .06), ("重新挑战", .91, .935)])
                 if scenario == "final":
                     victory = activity_screen((
                         ("VICTORY,", .77, .065), ("ISSIONCOMPLETED", .76, .135),
@@ -1084,9 +1090,9 @@ class ActivityFlowTest(unittest.TestCase):
                 self.assertTrue(running.advancing)
                 self.assertIsNone(running.advance_progress)
                 self.assertIsNone(running.advance_result)
-                if scenario not in ("wrong_stage", "final"):
-                    self.assertEqual((10, (.76, .935)), victory.advance_result)
-                spent = activity_battle(NORMAL, 10, 0)
+                if scenario not in ("wrong_stage", "final", "challenge", "defeat"):
+                    self.assertEqual(((NORMAL, 10), (.76, .935)), victory.advance_result)
+                spent = activity_battle(mode, 10, 0)
                 spent.quick_button = lambda: None if scenario == "complete" else (True, (.58, .92))
                 task._ap = Mock(return_value=(None if scenario == "unreadable_ap" else
                                              (1 if scenario == "partial" else 0, 5)))
@@ -1101,7 +1107,7 @@ class ActivityFlowTest(unittest.TestCase):
                                               else activity_screen([], fill=180)
                                               if scenario == "final" and tick[0] == 1.0
                                               else victory)
-                evidence = dict(mode=NORMAL, stage=11 if scenario == "final" else 6,
+                evidence = dict(mode=mode, stage=11 if scenario == "final" else 6,
                                 before=5, capacity=5, amount=5,
                                 advance=True)
                 if scenario == "complete":
@@ -1109,14 +1115,16 @@ class ActivityFlowTest(unittest.TestCase):
                 run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
                                        evidence=evidence)
                 with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
-                    self.assertEqual(scenario in ("complete", "running", "final"),
+                    self.assertEqual(scenario in ("complete", "running", "final", "challenge"),
                                      task._run_activity())
                 record = run_history.read_stage(task, ADVANCE_STEP)
                 self.assertEqual({"complete": "done", "running": "done", "final": "done",
                                   "partial": "deferred",
+                                  "challenge": "done", "wrong_mode": "pending", "defeat": "pending",
                                   "wrong_stage": "pending", "unreadable_ap": "pending"}[scenario],
                                  record["state"])
-                self.assertEqual([] if scenario in ("wrong_stage", "unreadable_ap")
+                rejected = scenario in ("wrong_stage", "unreadable_ap", "wrong_mode", "defeat")
+                self.assertEqual([] if rejected
                                  else [(.8203 if scenario == "final" else .76, .935)], clicked)
 
     def test_victory_labels_require_stage_mission_and_paired_footer(self):
@@ -1199,23 +1207,24 @@ class ActivityFlowTest(unittest.TestCase):
         )
         return task
 
-    def setup_menu(self, task, eligible=None, normal_stage=6, cleared=5):
+    def setup_menu(self, task, eligible=None, normal_stage=6, cleared=5, challenge_cleared=0):
         menu = event_menu()
         pages = {}
         for mode in MODES:
             for stage in range(1, 16):
                 target = (mode, stage)
+                done = cleared if mode == NORMAL else challenge_cleared
                 pages[target] = SimpleNamespace(
                     stage_page=target,
-                    quick_button=Mock(return_value=(
-                        target == eligible or mode == NORMAL and stage <= cleared, (0.58, 0.92))),
-                    advance_entry=(.9, .9) if target == (NORMAL, normal_stage) and cleared < 15
-                    else None,
+                    quick_button=Mock(return_value=(target == eligible or stage <= done,
+                                                    (0.58, 0.92)) if stage % 5 == 0 else None),
+                    cleared_non_milestone=stage % 5 != 0 and stage <= done,
+                    advance_entry=(.9, .9) if stage == done + 1 else None,
                 )
         task._read_activity = Mock(return_value=menu)
         task._open_menu = Mock(return_value=menu)
         task._open_mode = Mock(side_effect=lambda _, mode: pages[
-            mode, 1 if mode == CHALLENGE else normal_stage])
+            mode, min(15, challenge_cleared + 1) if mode == CHALLENGE else normal_stage])
         task._back_to_menu = Mock(return_value=menu)
         task._ap = Mock(return_value=(5, 5))
         task._select_stage = Mock(side_effect=lambda _, mode, stage: pages[mode, stage])
@@ -1232,8 +1241,8 @@ class ActivityFlowTest(unittest.TestCase):
     def test_select_stage_retries_after_input_target_changed(self):
         task = self.task()
         task.sleep = Mock()
-        before = challenge_list(10, ((15, 0.24), (10, 0.42)))
-        after = challenge_list(15, ((15, 0.24), (10, 0.42)))
+        before = challenge_list(10, ((15, 0.88), (10, 0.42)))
+        after = challenge_list(15, ((15, 0.88), (10, 0.42)))
         task._read_activity = Mock(return_value=before)
         task._wait_activity = Mock(return_value=after)
         task.operate_click.side_effect = [InputTargetChanged("focus changed"), None]
@@ -1271,12 +1280,13 @@ class ActivityFlowTest(unittest.TestCase):
     def test_only_challenge_15_or_a_verified_normal_frontier_can_spend(self):
         for eligible, advance, cleared, action in (
             (QUICK_ONLY, True, 5, "quick"), (None, False, 5, "skip"),
-            (None, True, 5, "advance"), (None, True, 4, "skip"), (None, True, 15, "skip"),
+            (None, True, 5, "advance"), (None, True, 4, "advance"), (None, True, 15, "advance"),
         ):
             with self.subTest(eligible=eligible, advance=advance, cleared=cleared):
                 task = self.task()
                 task.config["未通关时自动推关"] = advance
-                pages = self.setup_menu(task, eligible=eligible, cleared=cleared)
+                pages = self.setup_menu(task, eligible=eligible, cleared=cleared,
+                                        normal_stage=min(15, cleared + 1))
                 self.assertEqual(action != "skip", task.run())
                 if action == "quick":
                     task._fight.assert_called_once_with(
@@ -1285,15 +1295,30 @@ class ActivityFlowTest(unittest.TestCase):
                 else:
                     task._fight.assert_not_called()
                 if action == "advance":
-                    task._advance.assert_called_once_with(pages[NORMAL, 6], (5, 5), CYCLE)
-                    self.assertEqual([QUICK_ONLY, (NORMAL, 5), (NORMAL, 6)],
-                                     [c.args[1:] for c in task._select_stage.call_args_list])
+                    target = (CHALLENGE, 1) if cleared == 15 else (NORMAL, cleared + 1)
+                    task._advance.assert_called_once_with(pages[target], (5, 5), CYCLE)
                 else:
                     task._advance.assert_not_called()
                 if action == "quick" or not advance:
                     self.assertEqual([CHALLENGE],
                                      [c.args[1] for c in task._open_mode.call_args_list])
                 task.operate_click.assert_not_called()
+
+    def test_both_modes_verify_previous_stage_and_reject_false_row_anchor(self):
+        for mode in MODES:
+            for cleared in (0, 4, 5, 10, 14):
+                with self.subTest(mode=mode, cleared=cleared):
+                    task = self.task()
+                    pages = self.setup_menu(task, cleared=cleared, challenge_cleared=cleared)
+                    current = pages[mode, cleared + 1]
+                    self.assertEqual(("frontier", current), task._frontier(current))
+                    if cleared == 4:
+                        pages[mode, 4].cleared_non_milestone = False
+                        self.assertEqual(("unknown", None), task._frontier(current))
+        rows = ((4,.19), (5,.28), (1,.46), (10,.74), (12,.92))
+        view = challenge_list(7, rows)
+        task = self.task()
+        self.assertNotIn(1, task._stage_rows(view, 1))
 
     def test_zero_ap_skips_navigation_and_keeps_history_empty(self):
         task = self.task()
@@ -1304,7 +1329,7 @@ class ActivityFlowTest(unittest.TestCase):
 
     def test_advance_submit_retires_only_proven_unsent_record(self):
         page = SimpleNamespace(stage_page=(NORMAL, 6), advance_entry=(.9, .9))
-        dialogs = [Mock(repeat_stage=6), Mock(repeat_stage=6)]
+        dialogs = [Mock(repeat_target=(NORMAL, 6)), Mock(repeat_target=(NORMAL, 6))]
         for cost, dialog in zip((1, 5), dialogs):
             dialog.repeat_free_switch.return_value = (True, (.65, .34))
             dialog.repeat_submission.return_value = (cost, (.55, .76))
@@ -1481,7 +1506,8 @@ class ActivityFlowTest(unittest.TestCase):
                                        evidence=evidence)
                 self.assertFalse(task.waits_for_login)
                 self.assertFalse(task.run())
-                self.assertEqual("pending", run_history.read_stage(task, QUICK_BATTLE_STEP)["state"])
+                record = run_history.read_stage(task, QUICK_BATTLE_STEP)
+                self.assertEqual("pending", record["state"])
             run_history.save_stage(
                 task, QUICK_BATTLE_STEP, "pending", scope=str(today), evidence=evidence
             )
