@@ -33,6 +33,7 @@ class NativeWidgetsTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_voice_patch_dialog_consent_background_cancel_and_executor_lock(self):
+        from ok.task.exceptions import ExecutorBusyException
         from PySide6.QtGui import QCloseEvent
 
         from src.compat.voice_patch import Cancelled, PatchState
@@ -109,6 +110,12 @@ class NativeWidgetsTest(unittest.TestCase):
             dialog.download.click()
             backend.assert_not_called()
             executor.paused = True
+            executor.acquire_exclusive.side_effect = ExecutorBusyException("another job")
+            dialog.start_work(backend)
+            self.assertIsNone(dialog.worker)
+            backend.assert_not_called()
+            executor.release_exclusive.assert_not_called()
+            executor.acquire_exclusive.side_effect = None
             dialog.download.click()
             self.assertTrue(started.wait(2))
             self.assertFalse(dialog.download.isEnabled())

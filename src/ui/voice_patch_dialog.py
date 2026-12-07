@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 from ok import og
+from ok.task.exceptions import ExecutorBusyException
 from ok.ui.qt.kit import (
     Button,
     Card,
@@ -789,7 +790,12 @@ class VoicePatchDialog(QDialog):
         ):
             self._set_status("请先结束任务、启动或问题报告，并暂停执行器。", "warning")
             return
-        if not executor.acquire_exclusive(self.OWNER):
+        try:
+            acquired = executor.acquire_exclusive(self.OWNER)
+        except ExecutorBusyException as error:
+            self._set_status(str(error), "warning")
+            return
+        if not acquired:
             self._set_status("其他操作正在控制程序，请稍后重试。", "warning")
             return
         if executor.current_task is not None or executor.current_job:
@@ -798,7 +804,7 @@ class VoicePatchDialog(QDialog):
             return
         try:
             self.worker = PatchWorker(operation, self)
-            self.worker.progress.connect(lambda msg: self._set_status(msg, "neutral"))
+            self.worker.progress.connect(self._set_status)
             self.worker.finished.connect(self.finished_work)
             self._set_status("正在处理，请稍候…", "neutral")
             self.update_actions()
