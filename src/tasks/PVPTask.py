@@ -180,7 +180,8 @@ class PVPTask(BaseBD2Task):
         self.icon = FluentIcon.GAME
         self.group_name = "日常/周常"
         self.group_icon = FluentIcon.CALENDAR
-        self.visible = True
+        # 随「每日结算」在日常页统一编排与配置，任务页隐藏独立入口但保留注册供批次与后台巡检调用。
+        self.visible = False
         self._templates: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
         self._missing_template_names: set[str] = set()
         self._match_error_names: set[str] = set()

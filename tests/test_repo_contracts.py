@@ -209,3 +209,36 @@ class DebugRegistryTest(unittest.TestCase):
         for registration in DEBUG_TRIGGER_TASKS:
             with self.subTest(registration=registration):
                 self.assertNotIn(tuple(registration), registered_triggers)
+
+    def test_visible_daily_tasks_match_daily_board_order(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from src.ui.task_icons import apply_task_icons
+
+        executor, app = Mock(), Mock()
+        tasks = [
+            getattr(import_module(module), class_name)(executor=executor, app=app)
+            for module, class_name in config["onetime_tasks"]
+        ]
+        apply_task_icons(SimpleNamespace(onetime_tasks=tasks, trigger_tasks=()))
+        visible_daily = [
+            task.name for task in tasks
+            if getattr(task, "group_name", None) == "日常/周常" and getattr(task, "visible", True)
+        ]
+        self.assertEqual(
+            [
+                "一键完成日常",
+                "公会与小屋签到",
+                "每日结算",
+                "每日活动",
+                "装备分解与精炼",
+                "每周跑图",
+                "每日跑商",
+                "每日及每周奖励",
+            ],
+            visible_daily,
+        )
+        pvp = next(task for task in tasks if type(task).__name__ == "PVPTask")
+        self.assertFalse(pvp.visible)

@@ -10,10 +10,10 @@ DAILY_COLOR = {"light": "#0F6CBD", "dark": "#62ABF5"}
 GROUPS = {
     "日常/周常": ("page-daily", DAILY_COLOR, {
         "DailyBatchTask": "daily-batch", "DailyTask": "guild-tavern",
-        "MapCollectionTask": "map-collection",
-        "MapTradeTask": "map-trade", "PVPTask": "mirror-war",
-        "EquipmentDailyTask": "equipment-refine", "ActivityDailyTask": "activity-daily",
-        "MissionRewardTask": "mission-reward", "DailySettlementTask": "mission-reward",
+        "DailySettlementTask": "mission-reward", "PVPTask": "mirror-war",
+        "ActivityDailyTask": "activity-daily", "EquipmentDailyTask": "equipment-refine",
+        "MapCollectionTask": "map-collection", "MapTradeTask": "map-trade",
+        "MissionRewardTask": "mission-reward",
     }),
     "领奖与互动": ("group-claim", {"light": "#0A7287", "dark": "#4CC6DC"}, {
         "MailRewardTask": "mail-reward", "GlutalkTask": "glutalk",
