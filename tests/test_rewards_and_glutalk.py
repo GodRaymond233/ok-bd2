@@ -739,5 +739,75 @@ class GlutalkTest(unittest.TestCase):
         self.assertIsNotNone(action)
         self.assertEqual("dismiss_reward", action.kind)
 
+    def test_encounter_counter_resets_after_progress_for_next_character(self):
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        enc_boxes = [
+            box("今日的剩余相遇 3", int(0.65 * WIDTH), int(0.14 * HEIGHT)),
+            box("相遇事件 EP.02", int(0.66 * WIDTH), int(0.62 * HEIGHT)),
+            box("进行相遇事件", int(0.66 * WIDTH), int(0.75 * HEIGHT)),
+        ]
+        reward_boxes = [
+            box("获得好感度奖励", int(0.675 * WIDTH), int(0.36 * HEIGHT)),
+            box("获得保健部 泰瑞丝的好感度奖励。", int(0.675 * WIDTH), int(0.69 * HEIGHT)),
+        ]
+        ended_boxes = [
+            box("今日的剩余相遇 2", int(0.65 * WIDTH), int(0.14 * HEIGHT)),
+            box("EP2. 对话结束", int(0.65 * WIDTH), int(0.75 * HEIGHT)),
+        ]
+        reads = iter(
+            [
+                (frame, enc_boxes, "GLU TALK 今日的剩余相遇 3 进行相遇事件"),
+                (frame, enc_boxes, "GLU TALK 今日的剩余相遇 3 进行相遇事件"),
+                (frame, reward_boxes, "获得好感度奖励 获得保健部 泰瑞丝的好感度奖励。"),
+                (frame, enc_boxes, "GLU TALK 今日的剩余相遇 3 进行相遇事件"),
+                (frame, ended_boxes, "GLU TALK 今日的剩余相遇 2 EP2. 对话结束"),
+            ]
+        )
+        task = make_probe_task(仅探测模式=False)
+        task._read = Mock(side_effect=lambda: next(reads))
+        task.operate_click = Mock(return_value=True)
+        task.sleep = Mock()
+        self.assertEqual("ended", task._advance_stage(1))
+        names = [entry.kwargs["name"] for entry in task.operate_click.call_args_list]
+        self.assertEqual(
+            [
+                "格鲁TALKencounter",
+                "格鲁TALKencounter",
+                "格鲁TALKdismiss_reward",
+                "格鲁TALKencounter",
+            ],
+            names,
+        )
+
+    def test_advance_stage_reobserves_on_unsent_input_target_changed(self):
+        from src.interaction.BD2Interaction import InputTargetChanged
+
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        enc_boxes = [
+            box("今日的剩余相遇 3", int(0.65 * WIDTH), int(0.14 * HEIGHT)),
+            box("相遇事件 EP.02", int(0.66 * WIDTH), int(0.62 * HEIGHT)),
+            box("进行相遇事件", int(0.66 * WIDTH), int(0.75 * HEIGHT)),
+        ]
+        ended_boxes = [
+            box("今日的剩余相遇 2", int(0.65 * WIDTH), int(0.14 * HEIGHT)),
+            box("EP2. 对话结束", int(0.65 * WIDTH), int(0.75 * HEIGHT)),
+        ]
+        reads = iter(
+            [
+                (frame, enc_boxes, "GLU TALK 今日的剩余相遇 3 进行相遇事件"),
+                (frame, enc_boxes, "GLU TALK 今日的剩余相遇 3 进行相遇事件"),
+                (frame, ended_boxes, "GLU TALK 今日的剩余相遇 2 EP2. 对话结束"),
+            ]
+        )
+        task = make_probe_task(仅探测模式=False)
+        task._read = Mock(side_effect=lambda: next(reads))
+        task.operate_click = Mock(
+            side_effect=[InputTargetChanged("等待期间游戏画面已变化，本次操作尚未发送"), True],
+        )
+        task.sleep = Mock()
+        self.assertEqual("ended", task._advance_stage(1))
+        self.assertEqual(2, task.operate_click.call_count)
+        self.assertIn("原地重新识别", task.info.get("输入恢复", ""))
+
 if __name__ == "__main__":
     unittest.main()

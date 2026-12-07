@@ -23,6 +23,7 @@ import cv2
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.icons import TaskIcon
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.glutalk_vision import (
     AVAILABLE_TASK_DEFAULT_KEYWORDS,
@@ -271,7 +272,14 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
             if monotonic() >= deadline:
                 return False
-            self.operate_click(*close, name="格鲁TALK关闭")
+            try:
+                self.operate_click(*close, name="格鲁TALK关闭")
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched:
+                    raise
+                self.info_set("输入恢复", "关闭格鲁TALK未发送，下一帧重新识别")
+                self.sleep(min(0.3, max(0.0, deadline - monotonic())))
+                continue
             self.sleep(min(0.6, max(0.0, deadline - monotonic())))
             end_at = min(deadline, monotonic() + 3.0)
             while monotonic() < end_at:
@@ -408,6 +416,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         tab_attempts = 0
         encounter_attempts = 0
         encounter_confirm_attempts = 0
+        unsent_retries = 0
         unreadable_quota = 0
         unlock_attempts = 0
         conversation_attempts: dict[tuple[float, float], int] = {}
@@ -455,6 +464,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     self.info_set("状态", "好感度特效解锁页多次尝试仍无法退出，停止。")
                     return "failed"
                 unlock_attempts += 1
+                encounter_attempts = 0
+                encounter_confirm_attempts = 0
                 replies.reset()
                 clicks += 1
                 self._click_total += 1
@@ -482,6 +493,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 and bool(self.config.get("使用跳过按钮", True))
                 and self._click_skip_template(frame)
             ):
+                encounter_attempts = 0
+                encounter_confirm_attempts = 0
                 replies.reset()
                 clicks += 1
                 self._click_total += 1
@@ -505,6 +518,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     if self._click_skip_template(frame) or self._click_template(
                         frame, TALK_TEMPLATE,
                     ):
+                        encounter_attempts = 0
+                        encounter_confirm_attempts = 0
                         replies.reset()
                         clicks += 1
                         self._click_total += 1
@@ -643,9 +658,18 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     return "failed"
             if monotonic() >= end_at:
                 break
-            dispatched = self.operate_click(
-                *action.point, name=f"格鲁TALK{action.kind}", after_sleep=0.3,
-            )
+            try:
+                dispatched = self.operate_click(
+                    *action.point, name=f"格鲁TALK{action.kind}", after_sleep=0.3,
+                )
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched or unsent_retries >= 2:
+                    raise
+                unsent_retries += 1
+                self.info_set("输入恢复", f"原地重新识别（{unsent_retries}/2）")
+                self.sleep(min(0.3, max(0.0, end_at - monotonic())))
+                continue
+            unsent_retries = 0
             if dispatched is False:
                 self.sleep(interval)
                 continue
@@ -653,14 +677,19 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 replies.reset()
             else:
                 replies.dispatched(reply_state)
+            if action.kind == "encounter":
+                encounter_attempts += 1
+                encounter_confirm_attempts = 0
+            elif action.kind == "encounter_confirm":
+                encounter_confirm_attempts += 1
+                encounter_attempts = 0
+            else:
+                encounter_attempts = 0
+                encounter_confirm_attempts = 0
             if action.kind == "character":
                 character_attempts[action.evidence] = character_attempts.get(action.evidence, 0) + 1
             elif action.kind == "conversation_tab":
                 tab_attempts += 1
-            elif action.kind == "encounter":
-                encounter_attempts += 1
-            elif action.kind == "encounter_confirm":
-                encounter_confirm_attempts += 1
             elif action.kind == "conversation":
                 key = tuple(round(value, 2) for value in action.point)
                 conversation_attempts[key] = conversation_attempts.get(key, 0) + 1
