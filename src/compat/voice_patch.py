@@ -931,6 +931,7 @@ def install_voice_patch(
         ):
             record["base_config_created"] = False
         files[BASE_CONFIG] = _edit_ini(base_cfg, "Chainloader", "HideManagerGameObject", "true")
+        voice_config_created = voice_cfg is None
         if voice_cfg is None:
             voice_cfg = b"[UI]\nShowFloatingButton = false\n"
         updated_voice = _edit_ini(voice_cfg, "General", "Mode", mode)
@@ -943,13 +944,14 @@ def install_voice_patch(
             )
         files[VOICE_CONFIG] = updated_voice
         previous_backups = record.get("disabled_plugins", []) if record else []
-        record = (record if record and not clean else None) or {
+        record = (record if record and record["files"] and not clean else None) or {
             "schema": 1,
             "game_dir": str(root),
             "files": {},
             "owns_bepinex": clean,
             "old_hide_manager": state.hide_manager,
             "base_config_created": base_cfg is None,
+            "voice_config_created": voice_config_created,
             "disabled_plugins": previous_backups,
         }
         tx = _Transaction(cancel)
@@ -1031,6 +1033,7 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
         remove_base = record["owns_bepinex"] and not other_mods and not base_changed
         tx = _Transaction(cancel)
         retained = []
+        removed = []
         try:
             for name, expected in list(record["files"].items()):
                 if name == BASE_CONFIG:
@@ -1041,14 +1044,17 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
                     continue
                 path = _safe(root, name)
                 data = _read(path)
-                if data is not None and _sha(data) != expected:
-                    if name == VOICE_CONFIG and _is_managed_voice_config(data):
-                        pass
-                    else:
-                        retained.append(name)
-                        del record["files"][name]
-                        continue
+                if name == VOICE_CONFIG:
+                    owned = record.get("voice_config_created") and _is_managed_voice_config(data)
+                else:
+                    owned = data is None or _sha(data) == expected
+                if data is not None and not owned:
+                    retained.append(name)
+                    del record["files"][name]
+                    continue
                 tx.put(path, None)
+                if data is not None:
+                    removed.append(path)
                 del record["files"][name]
             path = _safe(root, BASE_CONFIG)
             data = _read(path)
@@ -1068,8 +1074,11 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
                 )
             ):
                 tx.put(path, None)
+                removed.append(path)
             # Retain ownership and backup locations for files preserved during uninstall.
             record["files"].pop(BASE_CONFIG, None)
+            if remove_base or base_changed:
+                record["owns_bepinex"] = False
             _write_manifest(tx, manifest_path, record)
         except Exception as error:
             _apply_failed(tx, error)
@@ -1080,14 +1089,19 @@ def uninstall_voice_patch(game_dir=None, *, restore_cfg=False, manifest_path=Non
                     artifact_path = _safe(root, artifact)
                     if artifact_path.exists() and artifact_path.is_file():
                         artifact_path.unlink(missing_ok=True)
+                        removed.append(artifact_path)
                 except (OSError, VoicePatchError) as error:
                     cleanup_errors.append(str(error))
         base = root / "BepInEx"
-        for path in [*sorted(base.rglob("*"), key=lambda p: len(p.parts), reverse=True), base]:
+        directories = {p for file in removed for p in file.parents if p.is_relative_to(base)}
+        if remove_base:
+            directories.add(base / "patchers")
+        for path in sorted(directories, key=lambda p: len(p.parts), reverse=True):
             try:
+                _safe(root, path.relative_to(root).as_posix())
                 if path.is_dir() and not any(path.iterdir()):
                     path.rmdir()
-            except OSError as error:
+            except (OSError, VoicePatchError) as error:
                 cleanup_errors.append(str(error))
         message = "语音补丁已卸载。"
         if record.get("disabled_plugins"):

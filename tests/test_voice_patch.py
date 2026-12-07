@@ -196,8 +196,13 @@ class VoicePatchTest(unittest.TestCase):
         self.assertIn(b"Mode = HybridFallback", data)
         self.assertIn(b"Custom = keep", data)
         self.assertIn(b"ShowFloatingButton = true", data)
+        user_folder = self.root / "BepInEx/private"
+        user_folder.mkdir()
+        self.install(local_files={vp.PLUGIN: self.plugin}, mode="HybridFallback")
         vp.uninstall_voice_patch(self.root, restore_cfg=True, manifest_path=self.manifest)
         self.assertEqual(config, (self.root / vp.BASE_CONFIG).read_bytes())
+        self.assertEqual(data, (self.root / vp.VOICE_CONFIG).read_bytes())
+        self.assertTrue(user_folder.is_dir())
 
     def test_uninstall_keeps_base_for_other_mods_or_changed_base_files(self):
         self.install()
@@ -443,6 +448,7 @@ class VoicePatchTest(unittest.TestCase):
             vp.VOICE_CONFIG,
             b"[General]\nMode = FullOriginal\n[UI]\nShowFloatingButton = true\n",
         )
+        vp.set_voice_patch_mode(self.root, "OfficialR18", manifest_path=self.manifest)
         msg = vp.uninstall_voice_patch(self.root, restore_cfg=True, manifest_path=self.manifest)
         self.assertIn(vp.VOICE_CONFIG, msg)
         self.assertTrue((self.root / vp.VOICE_CONFIG).exists())
