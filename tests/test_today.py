@@ -242,6 +242,16 @@ class TodaySummaryTest(unittest.TestCase):
         self.assertEqual("镜中之战", steps["follow_up"]["task_name"])
         self.assertIn("40倍开战按钮未确认", steps["follow_up"]["detail"])
 
+        with tempfile.TemporaryDirectory() as directory:
+            fresh = RunHistoryStore(str(Path(directory) / "history.json"))
+            fresh.save_stage("DailySettlementTask", "每日结算资源提交", "done",
+                             scope=str(task_day_start_ts("每日结算", NOW)),
+                             evidence={"phase": "not_executed"})
+            item, = batch_items(executor, fresh, NOW)
+            for step in item["substeps"][:3]:
+                self.assertEqual("pending", step["state"])
+                self.assertTrue(step["will_run"])
+
 
 class RecentRunsTest(unittest.TestCase):
     def setUp(self):

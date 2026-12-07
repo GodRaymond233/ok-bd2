@@ -78,7 +78,8 @@ def _settlement_substeps(
     rows = evidence.get("rows") if isinstance(evidence.get("rows"), dict) else {}
     before = evidence.get("before") if isinstance(evidence.get("before"), list) else []
     after = evidence.get("after") if isinstance(evidence.get("after"), list) else []
-    settled = done or stage_state == "done"
+    phase = str(evidence.get("phase") or "")
+    settled = done or (stage_state == "done" and phase != "not_executed")
 
     rice_strategy = str(config.get("每日结算米饭策略", ""))
     if rice_strategy == "不动米饭":
@@ -138,7 +139,6 @@ def _settlement_substeps(
             detail=base_detail, finished=base_finished, will_run=enabled and not done,
         )
 
-    phase = str(evidence.get("phase") or "")
     if settled and phase in ("verified", "verified_soft"):
         one_click_detail = "已核账"
     elif settled:
