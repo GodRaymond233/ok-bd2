@@ -31,12 +31,16 @@ def normalized_version(value: str) -> str:
     return str(value).strip().removeprefix("v")
 
 
-_SEMVER_CORE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:[-.](?:alpha|beta|rc)(?:\.\d+)?)?")
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:[-.](alpha|beta|rc)(?:\.(\d+))?)?")
 
 
-def _semver_core(value: str) -> tuple[int, int, int] | None:
-    match = _SEMVER_CORE.fullmatch(normalized_version(value))
-    return tuple(map(int, match.groups())) if match else None
+def _version_order(value: str) -> tuple[int, ...] | None:
+    match = _VERSION.fullmatch(normalized_version(value))
+    if not match:
+        return None
+    major, minor, patch, stage, number = match.groups()
+    rank = ("alpha", "beta", "rc", None).index(stage)
+    return int(major), int(minor), int(patch), rank, int(number or 0)
 
 
 class ConfigVersionError(ValueError):
@@ -82,20 +86,29 @@ class BackupStore:
     def __init__(self, working: Path, config_folder="configs"):
         self.working = Path(working).absolute()
         folder = Path(config_folder)
-        if folder.is_absolute() or ".." in folder.parts or not folder.parts:
+        if folder.anchor or ".." in folder.parts or not folder.parts:
             raise ValueError("备份只支持安装目录内的配置文件夹")
         self.configs = self.working / folder
         base = installed_base(self.working)
         self.root = base / "backups" if base else self.working / ".local-dev" / "backups"
-        if self.root.is_relative_to(self.configs):
-            raise ValueError("备份目录不能位于配置目录内")
+        if self.root.is_relative_to(self.configs) or self.configs.is_relative_to(self.root):
+            raise ValueError("配置与备份目录不能相互包含")
+        self._check_paths()
+
+    def _check_paths(self):
+        base = installed_base(self.working) or self.working
+        for path in (self.configs, self.root):
+            while path != base:
+                if path.is_symlink() or path.is_junction():
+                    raise ValueError("配置或备份路径不能经过链接")
+                path = path.parent
 
     def _root(self):
+        self._check_paths()
         self.root.mkdir(parents=True, exist_ok=True)
-        if self.root.is_symlink() or self.root.is_junction():
-            raise ValueError("备份目录不能是链接")
 
     def recover_restore(self):
+        self._check_paths()
         journal = self.root / "restore.json"
         if not journal.exists():
             return
@@ -204,8 +217,7 @@ class BackupStore:
     def read(self, backup_id: str):
         if not isinstance(backup_id, str) or not BACKUP_ID.fullmatch(backup_id):
             raise ValueError("无效的备份编号")
-        if self.root.is_symlink() or self.root.is_junction():
-            raise ValueError("备份目录不能是链接")
+        self._check_paths()
         try:
             metadata = self._verify(self.root / backup_id)
         except (KeyError, TypeError, AttributeError) as error:
@@ -246,16 +258,16 @@ class BackupStore:
         previous = marker.read_text("utf-8").strip() if marker.exists() else "unknown"
         if previous == version:
             return None
-        prev_core = _semver_core(previous)
-        cur_core = _semver_core(version)
-        if prev_core and cur_core and prev_core > cur_core:
+        previous_order = _version_order(previous)
+        current_order = _version_order(version)
+        if previous_order and current_order and previous_order > current_order:
             raise ConfigVersionError(previous, version, [item for item in self.list()
                                      if not item.get("invalid") and item["version"] == version])
         reason = "version-change"
         base = installed_base(self.working)
         if (base is not None and base.name.lower() == "ok-bd2"
-                and prev_core is not None and cur_core is not None
-                and prev_core <= (2, 2, 6) < cur_core
+                and previous_order is not None and current_order is not None
+                and previous_order[:3] <= (2, 2, 6) < current_order[:3]
                 and any(path.exists() for path in (
                     base / "shell", base / "shell-data", self.working / "main_desktop.py",
                     self.working / "src/desktop",

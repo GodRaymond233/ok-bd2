@@ -112,8 +112,27 @@ class ConfigurationBackupTest(unittest.TestCase):
             self.store.prepare_startup("2.2.6")
         self.assertEqual([item["id"] for item in ctx.exception.backups], [snapshot["id"]])
         self.store.prepare_startup("2.3.0")
+        with self.assertRaises(ConfigVersionError) as ctx:
+            self.store.prepare_startup("2.3.0-rc.1")
+        self.assertTrue(ctx.exception.backups)
+        self.assertEqual("2.3.0", (self.store.configs / ".core_version").read_text("utf-8"))
         self.assertEqual([item["id"] for item in self.store.list()
                           if item["reason"] == "pre-qt-migration"], [snapshot["id"]])
+
+    @unittest.skipUnless(os.name == "nt", "Windows path rules")
+    def test_configs_must_stay_in_the_working_directory(self):
+        for folder in (r"\configs", r"C:configs"):
+            with self.subTest(folder=folder), self.assertRaises(ValueError):
+                BackupStore(self.working, folder)
+        store = BackupStore(self.working, "profile/configs")
+        outside = Path(self.temporary.name) / "relocated-profile"
+        outside.mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(store.configs.parent), str(outside)],
+                       check=True, capture_output=True)
+        with self.assertRaises(ValueError):
+            store.prepare_startup("3.0.0")
+        self.assertFalse(store.root.exists())
+        self.assertEqual([], list(outside.iterdir()))
 
     def seed_legacy(self):
         paths = [self.working.parent / "shell/1.0/ok-bd2-desktop.exe",
