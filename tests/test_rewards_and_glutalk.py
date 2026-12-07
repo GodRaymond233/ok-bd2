@@ -278,10 +278,13 @@ class MissionRewardFlowTest(unittest.TestCase):
         popup = screen([])
         popup[1].extend([box("REWARD", 590, 182, 100, 25),
                          box("点击画面即可返回。", 515, 654, 250, 28)])
+        purchase = (popup[0], [*popup[1], box("获得1种", 590, 235, 100, 25),
+                               box("购买", 570, 360, 80, 24)])
         for pages, reaches_home, success, fallback, actions in (
             ([first, second, second, done], True, True, False, ["任务奖励", "玩法奖励"]),
             ([grey], True, True, False, []),
             ([active, grey, popup, grey], True, True, False, ["任务奖励", "关闭扫尾奖励"]),
+            ([active, purchase], True, False, False, ["任务奖励"]),
             ([grey, extra, bottom], True, True, False, ["玩法奖励"]),
             ([extra, grey, bottom], True, True, False, ["玩法奖励"]),
             ([bottom], True, True, True, []),

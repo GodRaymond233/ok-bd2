@@ -58,15 +58,15 @@ def sweep_reward_rows(task):
     extra_search_until = deadline
     while monotonic() < deadline:
         view = read()
+        if view.paid:
+            return False
         dismiss = reward_popup(view.frame, view.boxes)
-        if dismiss is None and not view.paid:
+        if dismiss is None:
             dismiss = view.reward_dismiss
         if awaiting_popup and dismiss:
             task.operate_click(*dismiss, name="关闭扫尾奖励", after_sleep=.6)
             awaiting_popup = False
             continue
-        if view.paid:
-            return False
         if not view.settlement_page or dismiss:
             task.sleep(.4)
             continue
