@@ -76,6 +76,18 @@ def _notify_headless_failure(arguments, message):
             try:
                 import base64
                 import subprocess
+                import winreg
+
+                try:
+                    with winreg.CreateKey(
+                        winreg.HKEY_CURRENT_USER,
+                        r"Software\Classes\AppUserModelId\io.github.godraymond233.okbd2.desktop",
+                    ) as key:
+                        winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "ok-bd2")
+                        winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ,
+                                          str(Path("icons/icon.ico").absolute()))
+                except OSError:
+                    pass
 
                 script = """
 [Windows.UI.Notifications.ToastNotificationManager,

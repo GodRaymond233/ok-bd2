@@ -41,6 +41,27 @@ from src.game_path import (
 
 
 class StartApplicationTest(unittest.TestCase):
+    def test_scheduled_failure_registers_toast_identity_and_survives_registry_denial(self):
+        import winreg
+
+        for denied in (False, True):
+            with (self.subTest(denied=denied),
+                  patch.object(winreg, "CreateKey", side_effect=OSError("denied") if denied
+                               else None) as create_key,
+                  patch.object(winreg, "SetValueEx") as write_value,
+                  patch("subprocess.Popen") as launch,
+                  patch("threading.Thread") as worker):
+                startup._notify_headless_failure(SimpleNamespace(task="daily"), "test failure")
+                create_key.assert_called_once()
+                self.assertEqual(write_value.call_count, 0 if denied else 2)
+                if not denied:
+                    self.assertEqual(write_value.call_args_list[0].args[1:],
+                                     ("DisplayName", 0, winreg.REG_SZ, "ok-bd2"))
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.kwargs["env"]["OKBD2_START_FAILURE"],
+                                 "test failure")
+                worker.return_value.start.assert_called_once()
+
     def test_launch_modes_reuse_windows_and_dispatch_only_the_selected_target(self):
         from src.compat.starter_launch import (
             ATTACH,

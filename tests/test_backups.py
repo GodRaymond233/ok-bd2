@@ -1,10 +1,19 @@
 import json
+import os
+import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.compat.backups import BackupStore
+from src.compat.legacy_electron import (
+    inspect_legacy_electron,
+    is_legacy_shell_running,
+    remove_legacy_electron,
+)
 
 
 class ConfigurationBackupTest(unittest.TestCase):
@@ -74,3 +83,121 @@ class ConfigurationBackupTest(unittest.TestCase):
         self.store.prepare_startup("1.4.12")
         self.assertIn("before", self.data.read_text("utf-8"))
         self.assertFalse(previous.exists())
+
+    def test_migration_baseline_survives_updates_and_restores_with_v1_format(self):
+        (self.working.parent / "shell").mkdir()
+        self.store.prepare_startup("2.2.6")
+        snapshot = self.store.prepare_startup("2.3.0")
+        self.assertEqual(snapshot["reason"], "pre-qt-migration")
+        self.assertEqual(self.store.read(snapshot["id"])["format"], 1)
+        self.data.write_text("new configuration", "utf-8")
+        for number in range(1, 9):
+            self.store.prepare_startup(f"2.3.{number}")
+        self.assertEqual(len(self.store.list()), 6)
+        self.assertIn(snapshot["id"], [item["id"] for item in self.store.list()])
+        self.store.restore(snapshot["id"], "2.2.6")
+        self.assertIn("before", self.data.read_text("utf-8"))
+        self.store.prepare_startup("2.3.9")
+        self.assertEqual([item["id"] for item in self.store.list()
+                          if item["reason"] == "pre-qt-migration"], [snapshot["id"]])
+
+    def seed_legacy(self):
+        paths = [self.working.parent / "shell/1.0/ok-bd2-desktop.exe",
+                 self.working.parent / "shell-data/desktop-state.json",
+                 self.working / "main_desktop.py", self.working / "src/desktop/bootstrap.py"]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"legacy")
+        return paths
+
+    def test_cleanup_only_removes_owned_paths_and_preserves_data_and_dependencies(self):
+        paths = self.seed_legacy()
+        protected = [self.data, self.working.parent / "python/fastapi/__init__.py",
+                     self.working.parent / "python/wsproto/__init__.py",
+                     self.working / "src/ui/backups.py", self.working / "src/desktop-other/x.py",
+                     self.working.parent / ".removing-electron-user-file"]
+        for path in protected[1:]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"keep")
+        snapshot = self.store.create("2.2.6", "manual")
+        before = {path: path.read_bytes() for path in protected}
+        self.assertEqual(inspect_legacy_electron(self.working).bytes, 24)
+        with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):
+            result = remove_legacy_electron(self.working)
+        self.assertEqual(result.bytes, 24)
+        self.assertEqual(result.skipped, [])
+        self.assertTrue(all(not path.exists() for path in paths))
+        self.assertEqual(before, {path: path.read_bytes() for path in protected})
+        self.store.read(snapshot["id"])
+        self.assertEqual(inspect_legacy_electron(self.working).items, [])
+        self.assertEqual(inspect_legacy_electron(Path(self.temporary.name)).items, [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction protection")
+    def test_junction_in_candidate_or_ancestor_blocks_cleanup(self):
+        self.seed_legacy()
+        outside = Path(self.temporary.name) / "outside"
+        outside.mkdir()
+        sentinel = outside / "keep.txt"
+        sentinel.write_text("protected")
+        for link in (self.working.parent / "shell/link", self.working / "src/desktop/link"):
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                           check=True, capture_output=True)
+        report = inspect_legacy_electron(self.working)
+        self.assertEqual(len([item for item in report.items if item.blocked]), 2)
+        with self.assertRaises(ValueError):
+            remove_legacy_electron(self.working)
+        ancestor = Path(self.temporary.name) / "alias/data"
+        ancestor.parent.mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(ancestor), str(self.working.parents[2])],
+                       check=True, capture_output=True)
+        with self.assertRaises(ValueError):
+            inspect_legacy_electron(ancestor / "apps/ok-bd2/working")
+        self.assertEqual(sentinel.read_text(), "protected")
+
+    def test_running_shell_and_unreadable_executable_refuse_cleanup(self):
+        import psutil
+
+        self.seed_legacy()
+        base = self.working.parent
+        for executable, expected in ((str(base / "shell/1.0/ok-bd2-desktop.exe"), True),
+                                     (str(base / "other/ok-bd2-desktop.exe"), False)):
+            process = SimpleNamespace(info={"name": "ok-bd2-desktop.exe", "exe": executable})
+            with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[process]):
+                self.assertEqual(is_legacy_shell_running(base), expected)
+                if expected:
+                    with self.assertRaisesRegex(RuntimeError, "仍在运行"):
+                        remove_legacy_electron(self.working)
+        process.info["exe"] = None
+        with (patch("src.compat.legacy_electron.psutil.process_iter", return_value=[process]),
+              self.assertRaisesRegex(RuntimeError, "无法核验")):
+            remove_legacy_electron(self.working)
+        with (patch("src.compat.legacy_electron.psutil.process_iter",
+                    side_effect=psutil.AccessDenied(123)), self.assertRaises(psutil.AccessDenied)):
+            remove_legacy_electron(self.working)
+
+    def test_locked_file_and_cancelled_staging_can_be_resumed(self):
+        self.seed_legacy()
+        unlink = Path.unlink
+
+        def locked(path, *args, **kwargs):
+            if path.name == "desktop-state.json":
+                raise PermissionError("locked")
+            return unlink(path, *args, **kwargs)
+
+        with (patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]),
+              patch.object(Path, "unlink", locked)):
+            result = remove_legacy_electron(self.working)
+        self.assertTrue(result.skipped)
+        self.assertTrue(inspect_legacy_electron(self.working).items)
+        with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):
+            self.assertGreater(remove_legacy_electron(self.working).bytes, 0)
+        self.seed_legacy()
+        cancel = threading.Event()
+        with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):
+            result = remove_legacy_electron(self.working, cancel=cancel,
+                                            progress=lambda _: cancel.set())
+            self.assertTrue(result.cancelled)
+            self.assertTrue(any(item.path.name.startswith(".removing-electron-")
+                                for item in inspect_legacy_electron(self.working).items))
+            remove_legacy_electron(self.working)
+        self.assertEqual(inspect_legacy_electron(self.working).items, [])

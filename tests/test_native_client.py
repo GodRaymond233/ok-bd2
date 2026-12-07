@@ -271,6 +271,67 @@ class NativeWidgetsTest(unittest.TestCase):
         self.assertEqual(json.loads(data.read_text("utf-8"))["progress"], 1)
         self.assertEqual(store.list()[0]["reason"], "before-restore")
 
+    def test_backup_cleanup_visibility_background_cancel_and_executor_lock(self):
+        from PySide6.QtGui import QCloseEvent
+
+        from src.compat.legacy_electron import CleanupResult
+        from src.ui.backups import BackupDialog
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        working = root / "data/apps/ok-bd2/working"
+        working.mkdir(parents=True)
+        executor = SimpleNamespace(paused=True, current_task=None, current_job=None,
+                                   exclusive_owner=None, onetime_tasks=[],
+                                   acquire_exclusive=Mock(return_value=True),
+                                   release_exclusive=Mock())
+        runtime = SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(
+            starting=False)), executor=executor, config={"version": "2.3.0"})
+        started = threading.Event()
+
+        def cleanup(_working, *, cancel, progress):
+            started.set()
+            progress("Cleaning")
+            if not cancel.wait(3):
+                raise RuntimeError("test cancellation timed out")
+            return CleanupResult(cancelled=True)
+
+        with (patch("src.ui.backups.og", runtime), patch.object(Path, "cwd", return_value=working),
+              patch("src.ui.backups.remove_legacy_electron", side_effect=cleanup) as backend,
+              patch("ok.ui.qt.kit.confirm", return_value=False) as confirm):
+            dialog = BackupDialog()
+            self.assertTrue(dialog.cleanup_card.isHidden())
+            shell = working.parent / "shell"
+            shell.mkdir()
+            (shell / "ok-bd2-desktop.exe").write_bytes(b"legacy")
+            dialog.refresh()
+            self.assertFalse(dialog.cleanup_card.isHidden())
+            dialog.cleanup.click()
+            self.assertTrue(confirm.call_args.kwargs["danger"])
+            backend.assert_not_called()
+            executor.paused = False
+            dialog.start_cleanup()
+            executor.acquire_exclusive.assert_not_called()
+            executor.paused = True
+            dialog.start_cleanup()
+            self.assertTrue(started.wait(2))
+            self.assertFalse(dialog.create.isEnabled())
+            self.assertFalse(dialog.restore.isEnabled())
+            self.assertTrue(runtime.app.diagnostic_pause)
+            worker = dialog.worker
+            close = QCloseEvent()
+            dialog.closeEvent(close)
+            self.assertFalse(close.isAccepted())
+            self.assertTrue(worker.cancel.is_set())
+            self.assertTrue(worker.wait(3000))
+            deadline = time.monotonic() + 3
+            while dialog.worker is not None and time.monotonic() < deadline:
+                self.app.processEvents()
+            self.assertIsNone(dialog.worker)
+            self.assertFalse(runtime.app.diagnostic_pause)
+            executor.release_exclusive.assert_called_once_with(dialog.OWNER)
+            self.assertIn("取消", dialog.status.text())
+            dialog.deleteLater()
+
     def test_running_child_shows_status_before_rebinding_persistent_config(self):
         from ok.ui.qt.tasks.config_form import ConfigForm
 

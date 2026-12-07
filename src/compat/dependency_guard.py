@@ -48,6 +48,7 @@ CORE_MODULE_PACKAGES = {
 # 依次尝试的 --index-url；None 表示不指定，走用户本机 pip 配置（含官方源）。
 PIP_INDEX_FALLBACK: tuple[str | None, ...] = (
     "https://mirrors.aliyun.com/pypi/simple/",
+    "https://mirrors.cloud.tencent.com/pypi/simple/",
     None,
 )
 

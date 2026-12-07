@@ -221,9 +221,13 @@ class BackupStore:
 
     def prune(self):
         valid = [item for item in self.list() if not item.get("invalid")]
-        for manual in (False, True):
-            items = [item for item in valid if (item["reason"] == "manual") == manual]
-            for item in items[MAX_BACKUPS:]:
+        groups = (("manual", MAX_BACKUPS), ("pre-qt-migration", 1), (None, MAX_BACKUPS))
+        for reason, limit in groups:
+            items = [item for item in valid if (
+                item["reason"] == reason if reason else
+                item["reason"] not in ("manual", "pre-qt-migration")
+            )]
+            for item in items[limit:]:
                 shutil.rmtree(self.root / item["id"])
 
     def prepare_startup(self, version: str):
@@ -238,7 +242,20 @@ class BackupStore:
             if tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
                 raise ConfigVersionError(previous, version, [item for item in self.list()
                                          if not item.get("invalid") and item["version"] == version])
-        result = self.create(previous, "version-change") if self.configs.exists() else None
+        reason = "version-change"
+        base = installed_base(self.working)
+        if (base is not None and base.name.lower() == "ok-bd2"
+                and re.fullmatch(r"\d+\.\d+\.\d+", previous)
+                and re.fullmatch(r"\d+\.\d+\.\d+", version)
+                and tuple(map(int, previous.split("."))) <= (2, 2, 6)
+                < tuple(map(int, version.split(".")))
+                and any(path.exists() for path in (
+                    base / "shell", base / "shell-data", self.working / "main_desktop.py",
+                    self.working / "src/desktop",
+                ))
+                and not any(item.get("reason") == "pre-qt-migration" for item in self.list())):
+            reason = "pre-qt-migration"
+        result = self.create(previous, reason) if self.configs.exists() else None
         self.configs.mkdir(parents=True, exist_ok=True)
         temporary = marker.with_name(MARKER + ".tmp")
         temporary.write_text(version, "utf-8")

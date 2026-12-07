@@ -45,7 +45,7 @@ class EnsureCoreDependenciesTest(unittest.TestCase):
         for repaired in (False, True):
             missing = [["win32con"], [] if repaired else ["win32con"]]
             attempts = [
-                subprocess.CompletedProcess([], code, "", "") for code in (1, int(not repaired))
+                subprocess.CompletedProcess([], code, "", "") for code in (1, 1, int(not repaired))
             ]
             with (
                 self.subTest(repaired=repaired),
@@ -67,7 +67,8 @@ class EnsureCoreDependenciesTest(unittest.TestCase):
                 "pywin32==311",
             ]
             self.assertEqual(
-                [command + ["--index-url", guard.PIP_INDEX_FALLBACK[0]], command],
+                [command + ["--index-url", url]
+                 for url in guard.PIP_INDEX_FALLBACK[:-1]] + [command],
                 [call.args[0] for call in install.call_args_list],
             )
             self.assertEqual(not repaired, notify.call_args.kwargs.get("error", False))
