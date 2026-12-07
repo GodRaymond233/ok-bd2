@@ -619,6 +619,14 @@ class GamePathTest(unittest.TestCase):
                 with self.assertRaises(LaunchClientError):
                     get_launch_game_id(env, CLIENT_002)
 
+                shared = root / "custom"
+                shared.mkdir()
+                (shared / "BrownDust II.exe").touch()
+                records[:] = [(gid, str(shared), exe) for gid, _, exe in records]
+                installs = discover_client_installs(env)
+                self.assertEqual({"identity_mismatch"}, {v.status for v in installs.values()})
+                self.assertEqual("", game_id_for_exe(str(shared / "BrownDust II.exe"), installs))
+
     def test_client_directory_discovery_and_first_run_defaults(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -651,6 +659,13 @@ class GamePathTest(unittest.TestCase):
                 )
                 self.assertEqual("10000002", game_id_for_exe(str(new / "BrownDust II.exe"), {}))
                 self.assertEqual(CLIENT_002, default_launch_client({}))
+                (old / "launcher.settings").write_text('{"service":"bd2"}', "utf-8")
+                records.clear()
+                env["OK_BD2_INSTALL_DIR"] = str(old)
+                # Simulate only the old installation being present.
+                (new / "BrownDust II.exe").unlink()
+                self.assertEqual("missing", discover_client_installs(env)["10000002"].status)
+                self.assertEqual("", game_id_for_exe(str(old / "BrownDust II.exe"), {}))
 
     def test_starter_failure_stops_launch_but_connected_game_can_continue(self):
         from src.compat.starter_launch import LAUNCH_CLIENT, start_with_launch_mode

@@ -109,6 +109,10 @@ def _folder_game_id(root: Path) -> str:
                  if root.name.casefold() == folder.casefold()), "")
 
 
+def _local_game_ids(root: Path) -> set[str]:
+    return {_settings_game_id(root), _folder_game_id(root)} - {""}
+
+
 def discover_client_installs(env: dict[str, str] | None = None) -> dict[str, ClientInstall]:
     registered = {gid: (path, exe) for gid, path, exe in _neowiz_registered_games()}
     configured = Path(get_configured_install_dir(env))
@@ -117,6 +121,7 @@ def discover_client_installs(env: dict[str, str] | None = None) -> dict[str, Cli
     roots.extend(drive / "Neowiz" / "Browndust2" for drive in _windows_drive_roots())
     installs = {}
     for gid, folder in CLIENT_FOLDER_NAMES.items():
+        other_paths = {Path(path) for other, (path, _) in registered.items() if other != gid}
         if gid in registered:
             path, execute = registered[gid]
             root = Path(path)
@@ -124,9 +129,7 @@ def discover_client_installs(env: dict[str, str] | None = None) -> dict[str, Cli
                 status = "bad_execute"
             elif not (root / execute).is_file():
                 status = "exe_missing"
-            elif (identity := _settings_game_id(root)) and identity != gid:
-                status = "identity_mismatch"
-            elif (identity := _folder_game_id(root)) and identity != gid:
+            elif root in other_paths or _local_game_ids(root) - {gid}:
                 status = "identity_mismatch"
             else:
                 status = "ready"
@@ -139,10 +142,8 @@ def discover_client_installs(env: dict[str, str] | None = None) -> dict[str, Cli
                 root
                 for root in candidates
                 if (root / DEFAULT_GAME_EXE).is_file()
-                and (
-                    _settings_game_id(root) == gid
-                    or (root.name.casefold() == folder.casefold() and not _settings_game_id(root))
-                )
+                and _local_game_ids(root) == {gid}
+                and root not in other_paths
             ),
             None,
         )
@@ -199,13 +200,12 @@ def game_id_for_exe(exe_path: str, installs=None) -> str:
     if not exe_path or Path(exe_path).name.casefold() != DEFAULT_GAME_EXE.casefold():
         return ""
     root = Path(exe_path).parent
-    if identity := _settings_game_id(root):
-        return identity
-    if identity := _folder_game_id(root):
-        return identity
+    identities = _local_game_ids(root)
+    if identities:
+        return identities.pop() if len(identities) == 1 else ""
     installs = discover_client_installs() if installs is None else installs
     for gid, install in installs.items():
-        if install.path and str(root).casefold() == str(Path(install.path)).casefold():
+        if install.status == "ready" and install.path and root == Path(install.path):
             return gid
     return ""
 
