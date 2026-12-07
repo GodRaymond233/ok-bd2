@@ -245,13 +245,20 @@ class StartApplicationTest(unittest.TestCase):
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         settings = {**config, "config_folder": str(root)}
+        retired = {"FreeGachaTask", "QuickHuntTask", "SquareGoddessTask"}
         for index, name in enumerate((
             "DailyBatchTask", "DailyTask", "FreeGachaTask", "QuickHuntTask",
             "BargainLevelTask", "QuickSuppressionTask", "SquareGoddessTask", "MapCollectionTask",
             "MapTradeTask", "PVPTask", "EquipmentDailyTask", "ActivityDailyTask",
             "MissionRewardTask", "MailRewardTask", "MainStoryFarmTask", "GlutalkTask",
         ), start=1):
-            self.assertEqual(f"src.tasks.{name}.{name}", resolve_schedule(str(index), settings))
+            if name in retired:
+                with self.assertRaisesRegex(ValueError, "已下线|每日结算"):
+                    resolve_schedule(str(index), settings)
+            else:
+                self.assertEqual(
+                    f"src.tasks.{name}.{name}", resolve_schedule(str(index), settings),
+                )
         self.assertEqual(resolve_schedule("19", settings), LEGACY_LAUNCHER)
         self.assertEqual(resolve_schedule(LEGACY_LAUNCHER, settings), LEGACY_LAUNCHER)
         for selector in ("17", "18"):

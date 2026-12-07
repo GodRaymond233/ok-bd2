@@ -10,8 +10,7 @@ DAILY_COLOR = {"light": "#0F6CBD", "dark": "#62ABF5"}
 GROUPS = {
     "日常/周常": ("page-daily", DAILY_COLOR, {
         "DailyBatchTask": "daily-batch", "DailyTask": "guild-tavern",
-        "FreeGachaTask": "free-gacha", "QuickHuntTask": "quick-hunt",
-        "SquareGoddessTask": "square-goddess", "MapCollectionTask": "map-collection",
+        "MapCollectionTask": "map-collection",
         "MapTradeTask": "map-trade", "PVPTask": "mirror-war",
         "EquipmentDailyTask": "equipment-refine", "ActivityDailyTask": "activity-daily",
         "MissionRewardTask": "mission-reward", "DailySettlementTask": "mission-reward",

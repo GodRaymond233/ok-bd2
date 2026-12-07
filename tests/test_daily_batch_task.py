@@ -117,6 +117,17 @@ class DailyBatchTaskTest(unittest.TestCase):
                     dest.write_text("{}", encoding="utf8")
                     migrate_daily_config(folder)
                     self.assertEqual("{}", dest.read_text(encoding="utf8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            batch = folder / "DailyBatchTask.json"
+            batch.write_text(
+                json.dumps({"公会、小屋、酒馆": False, VERSION_KEY: 2}), encoding="utf8",
+            )
+            migrate_daily_config(folder)
+            self.assertEqual(
+                {"公会与小屋签到": False, VERSION_KEY: 2},
+                json.loads(batch.read_text(encoding="utf8")),
+            )
 
     def test_pending_background_battle_waits_before_rewards_and_blocks_power_actions(self):
         from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
@@ -204,7 +215,7 @@ class DailyBatchTaskTest(unittest.TestCase):
         ))
 
         self.assertEqual(
-            ["公会、小屋、酒馆", "每日结算", "每日活动", "装备分解与精炼", "跑图", "跑商",
+            ["公会与小屋签到", "每日结算", "每日活动", "装备分解与精炼", "跑图", "跑商",
              "领取每日及每周奖励"],
             [child.config_key for child in DAILY_BATCH_CHILDREN],
         )

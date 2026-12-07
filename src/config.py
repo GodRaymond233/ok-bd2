@@ -229,12 +229,9 @@ config = {
     "onetime_tasks": [
         ["src.tasks.DailyBatchTask", "DailyBatchTask"],
         ["src.tasks.DailyTask", "DailyTask"],
-        ["src.tasks.FreeGachaTask", "FreeGachaTask"],
-        ["src.tasks.QuickHuntTask", "QuickHuntTask"],
         ["src.tasks.DailySettlementTask", "DailySettlementTask"],
         ["src.tasks.BargainLevelTask", "BargainLevelTask"],
         ["src.tasks.QuickSuppressionTask", "QuickSuppressionTask"],
-        ["src.tasks.SquareGoddessTask", "SquareGoddessTask"],
         ["src.tasks.MapCollectionTask", "MapCollectionTask"],
         ["src.tasks.MapTradeTask", "MapTradeTask"],
         ["src.tasks.PVPTask", "PVPTask"],

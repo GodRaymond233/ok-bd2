@@ -87,6 +87,7 @@ class SchedulePolicy:
 # 不注册“一键完成日常”自身：自动调度只消费子任务账本，批处理整体只在
 # “仅执行今日未完成”模式下作为载体启动，其自身 next_run 无消费者。
 TASK_POLICIES: dict[str, SchedulePolicy] = {
+    "公会与小屋签到": SchedulePolicy("daily"),
     "公会、小屋、酒馆": SchedulePolicy("daily"),
     "快速狩猎": SchedulePolicy("daily"),
     "每日结算": SchedulePolicy("daily"),

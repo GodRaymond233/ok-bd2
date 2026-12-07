@@ -79,7 +79,7 @@ class DailyBatchChild:
 
 
 DAILY_BATCH_CHILDREN = (
-    DailyBatchChild("公会、小屋、酒馆", DailyTask),
+    DailyBatchChild("公会与小屋签到", DailyTask),
     DailyBatchChild("每日结算", DailySettlementTask,
                     follow_up=DailyBatchChild("镜中之战", PVPTask)),
     DailyBatchChild(ACTIVITY_DAILY_NAME, ActivityDailyTask, default_enabled=False),

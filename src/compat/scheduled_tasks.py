@@ -18,6 +18,13 @@ LEGACY_V226_TASKS = (
 )
 
 
+RETIRED_V226_TASKS = {
+    3: "白嫖抽抽乐",
+    4: "快速狩猎",
+    7: "广场女神像",
+}
+
+
 def numeric_target(index, task_ids):
     # v2.2.6 reserved 17 and 18 for mouse probes. Qt reuses 17 for LauncherTask.
     if index in (17, 18):
@@ -29,6 +36,11 @@ def numeric_target(index, task_ids):
         target = f"src.tasks.{name}.{name}"
         if target in task_ids:
             return target
+        if index in RETIRED_V226_TASKS:
+            raise ValueError(
+                f"旧计划任务「{RETIRED_V226_TASKS[index]}」（编号 {index}）"
+                "已下线或由「每日结算」替代，请重新选择任务。"
+            )
     raise ValueError(f"无效的计划任务编号 {index}，请重新选择任务。")
 
 

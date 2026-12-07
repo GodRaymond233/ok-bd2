@@ -156,8 +156,8 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = "公会、小屋、酒馆"
-        self.daily_display_name = "公会签到"
+        self.name = "公会与小屋签到"
+        self.daily_display_name = "公会与小屋签到"
         self.description = "执行公会签到和小屋签到。"
         self.icon = FluentIcon.CAR
         self.group_name = "日常/周常"

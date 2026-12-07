@@ -20,11 +20,23 @@ def _read(path):
     return data
 
 
+LEGACY_SIGN_IN_KEY = "公会、小屋、酒馆"
+SIGN_IN_KEY = "公会与小屋签到"
+
+
 def migrate_daily_config(folder):
     folder = Path(folder)
     batch_file = folder / "DailyBatchTask.json"
     batch = _read(batch_file)
-    if not batch or batch.get(VERSION_KEY, 1) >= 2:
+    if not batch:
+        return
+    renamed = LEGACY_SIGN_IN_KEY in batch
+    if renamed:
+        previous = batch.pop(LEGACY_SIGN_IN_KEY)
+        batch.setdefault(SIGN_IN_KEY, previous)
+    if batch.get(VERSION_KEY, 1) >= 2:
+        if renamed:
+            write_config(batch_file, batch)
         return
     hunt = batch.pop("快速狩猎", False) is True
     gacha = batch.pop("免费抽抽乐", False) is True
