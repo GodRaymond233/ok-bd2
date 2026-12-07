@@ -48,29 +48,13 @@ def _pending_activity():
     return run_history.default_store().pending_stages(ACTIVITY_DAILY_OWNER, "")
 
 
-def _older_ap_day(record, current_cycle):
-    try:
-        previous = _record_cycle(record)
-        if previous is not None and previous < current_cycle:
-            return datetime.fromtimestamp(previous, run_history.BEIJING_TZ).date().isoformat()
-    except (OverflowError, OSError, ValueError, TypeError):
-        pass
-    return None
-
-
 def activity_ap_needs_review(config):
     try:
         records = _pending_activity()
     except RuntimeError:
         return True
-    return any(not _acknowledged(record, config) for record in records.values())
-
-
-def _acknowledged(record, config):
-    day = _older_ap_day(record, _activity_cycle())
-    # Acknowledgement identifies one persisted submission, including its timestamp.
-    expected = f"{day}@{record.get('time')}" if day else None
-    return expected is not None and str(config.get(ACKNOWLEDGED_AP_DAY, "")).strip() == expected
+    current = _activity_cycle()
+    return any((cycle := _record_cycle(r)) is None or cycle >= current for r in records.values())
 
 
 class ActivityDailyTask(BaseBD2Task):
@@ -85,10 +69,7 @@ class ActivityDailyTask(BaseBD2Task):
         self.default_config.update({
             "启用": True, ACKNOWLEDGED_AP_DAY: "", "未通关时自动推关": True,
         })
-        self.config_description[ACKNOWLEDGED_AP_DAY] = (
-            "跨日仍有待核对扣款时，在游戏中核对后填写提示的日期@记录时间。"
-            "仅归档该笔记录，不会批量清除同日其他待核对扣款。"
-        )
+        self.config_type[ACKNOWLEDGED_AP_DAY] = {"hidden": True}
 
     def _read_activity(self):
         frame = self.capture_frame()
@@ -791,20 +772,19 @@ class ActivityDailyTask(BaseBD2Task):
         self.info_set("活动周期", float(cycle))
         self.info_set("日常周期", float(cycle))
         pending = _pending_activity()
+        older = {s: r for s, r in pending.items()
+                 if (previous := _record_cycle(r)) is not None and previous < float(cycle)}
+        if older:
+            run_history.default_store().retire_stages(run_history.stage_owner(self), older, "跨日退役")
+            self.log_warning(f"每日活动：已自动归档 {len(older)} 笔跨日未核对记录。")
+            pending = _pending_activity()
         if pending:
             if len(pending) != 1:
                 return self._stop("存在多笔活动AP待核对记录，请分别核对")
             step, record = next(iter(pending.items()))
             record_cycle = _record_cycle(record)
             if record_cycle != float(cycle):
-                if not _acknowledged(record, self.config):
-                    day = _older_ap_day(record, float(cycle))
-                    token = f"{day}@{record.get('time')}" if day else "记录日期不明"
-                    return self._stop(
-                        f"请核对上次活动AP，并将「{ACKNOWLEDGED_AP_DAY}」填为 {token}")
-                run_history.default_store().retire_stages(
-                    run_history.stage_owner(self), {step: record}, "用户已核对该笔跨日活动AP",
-                )
+                return self._stop("待核对的活动AP记录周期异常，请检查时间与记录")
             else:
                 evidence = {**record["evidence"], "cycle": record_cycle}
                 if evidence.get("advance"):

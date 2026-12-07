@@ -1449,7 +1449,7 @@ class ActivityFlowTest(unittest.TestCase):
                     task.operate_click.assert_not_called()
                     self.assertEqual(record, run_history.read_stage(task, QUICK_BATTLE_STEP))
 
-    def test_only_the_acknowledged_older_cycle_can_be_archived(self):
+    def test_only_older_cycles_are_archived_automatically(self):
         task = self.task()
         prior = datetime(2026, 11, 22, 4, tzinfo=run_history.BEIJING_TZ).timestamp()
         today = prior + 86400
@@ -1462,17 +1462,7 @@ class ActivityFlowTest(unittest.TestCase):
             run_history, "day_start_ts",
             side_effect=lambda stamp=None, **_: stamp if stamp is not None else today
         ):
-            for date in ("", "2026-11-21", "2026-11-23"):
-                task.config[ACKNOWLEDGED_AP_DAY] = date
-                self.assertFalse(task.waits_for_login)
-                self.assertFalse(task.run())
-                task._read_activity.assert_not_called()
-                task._fight.assert_not_called()
-                self.assertEqual(
-                    evidence, run_history.read_stage(task, QUICK_BATTLE_STEP)["evidence"]
-                )
-            record = run_history.read_stage(task, QUICK_BATTLE_STEP)
-            task.config[ACKNOWLEDGED_AP_DAY] = f"2026-11-22@{record['time']}"
+            task.config[ACKNOWLEDGED_AP_DAY] = ""
             self.assertTrue(task.waits_for_login)
             menu, home = event_menu(), activity_screen(())
             login = self.home_task((menu, menu, home), home)
@@ -1485,6 +1475,13 @@ class ActivityFlowTest(unittest.TestCase):
             self.assertEqual({}, run_history.read_stage(task, QUICK_BATTLE_STEP))
             store = run_history.default_store()
             self.assertEqual(evidence, store._retired_stages[-1]["record"]["evidence"])
+            self.assertEqual("跨日退役", store._retired_stages[-1]["reason"])
+            for scope in ("", str(today + 86400)):
+                run_history.save_stage(task, QUICK_BATTLE_STEP, "pending", scope=scope,
+                                       evidence=evidence)
+                self.assertFalse(task.waits_for_login)
+                self.assertFalse(task.run())
+                self.assertEqual("pending", run_history.read_stage(task, QUICK_BATTLE_STEP)["state"])
             run_history.save_stage(
                 task, QUICK_BATTLE_STEP, "pending", scope=str(today), evidence=evidence
             )
