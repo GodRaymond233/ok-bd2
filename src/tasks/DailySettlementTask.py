@@ -397,10 +397,29 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 x, expected = PLUS_TEN_X, count + 10
             else:
                 x, expected = PLUS_X, count + 1
-            point = view.row_action_point(row, x)
-            if not point:
+            first_try = True
+
+            def click_step():
+                nonlocal view, first_try
+                if not first_try:
+                    view = self._read()
+                    if (
+                        not view.settlement_page
+                        or view.paid
+                        or view.row_state(row) != "active"
+                        or (sublabel is not None and view.row_sublabel(row) != sublabel)
+                        or view.row_count(row) != count
+                    ):
+                        return False
+                first_try = False
+                point = view.row_action_point(row, x)
+                if not point:
+                    return False
+                self._click(point, name=f"每日结算 {row} 次数")
+                return True
+
+            if not self.click_relocating_unsent(click_step):
                 return False
-            self._click(point, name=f"每日结算 {row} 次数")
             view = self._read()
             if (
                 not view.settlement_page

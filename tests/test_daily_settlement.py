@@ -212,6 +212,17 @@ class StoneStockTest(unittest.TestCase):
         self.assertFalse(task._set_count(ROW_STONE, 10, use_max=True))
         self.assertEqual(1, task._click.call_count)
 
+        # Unsent InputTargetChanged must re-read the page and relocate before clicking again.
+        from src.interaction.BD2Interaction import InputTargetChanged
+
+        task.info_set = Mock()
+        task.sleep = Mock()
+        task._click = Mock(side_effect=[InputTargetChanged("未发送"), None])
+        task._read = Mock(side_effect=[make_view(1), make_view(1), make_view(10)])
+        self.assertTrue(task._set_count(ROW_STONE, 10, use_max=True))
+        self.assertEqual(2, task._click.call_count)
+        self.assertEqual(3, task._read.call_count)
+
 
 class SettlementFlowTest(unittest.TestCase):
     def test_default_plan_uses_one_hunt_and_gold_regardless_of_badges(self):
