@@ -488,6 +488,9 @@ class PVPTask(BaseBD2Task):
         record = run_history.read_stage(self, BACKGROUND_STAGE)
         pending = record.get("state") == "pending"
         expected = record.get("evidence", {}).get("count")
+        if pending and indicator.total not in (None, expected):
+            self.info_set("PVP 后台进度", "进行中（次数未读清）")
+            return "running"
         self.info_set("PVP 后台进度", format_background_progress(indicator, expected))
         if indicator.status == "running":
             if pending:
@@ -598,17 +601,22 @@ class PVPTask(BaseBD2Task):
             return True
         return self.wait_background_pvp()
 
-    def wait_background_pvp(self, max_wait=None) -> bool:
+    def wait_background_pvp(self, max_wait=None, *, on_progress=None) -> bool:
         """Wait for persisted work, including an interrupted start. max_wait is in seconds."""
         if not self.background_pvp_pending():
             return True
         if max_wait is None:
             max_wait = float(self.config.get("后台 PVP 最长等待分钟", 30)) * 60
-        deadline = monotonic() + max(0, max_wait)
+        started = monotonic()
+        deadline = started + max(0, max_wait)
         home_recovered = False
         missing_frames = 0
         while self.background_pvp_pending():
             state = self.poll_background_pvp()
+            if on_progress:
+                progress = self.info.get("PVP 后台进度") if state == "running" else None
+                minutes = int((monotonic() - started) // 60)
+                on_progress(f"等待后台 PVP（{progress or '进度未读清'}，已等待 {minutes} 分钟）")
             record = run_history.read_stage(self, BACKGROUND_STAGE)
             if record.get("state") != "pending":
                 break

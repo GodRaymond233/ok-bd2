@@ -30,7 +30,7 @@ def parse_background_indicator(text: str) -> BackgroundIndicator | None:
     cleaned = re.sub(r"\s*/\s*", "/", cleaned)
     counts = set()
     for token in cleaned.split():
-        match = re.fullmatch(r"(\d{1,3})/(\d{1,3})", token)
+        match = re.fullmatch(r"(\d{1,4})/(\d{1,4})", token)
         if not match or any(len(n) > 1 and n.startswith("0") for n in match.groups()):
             continue
         n, limit = map(int, match.groups())
@@ -40,7 +40,7 @@ def parse_background_indicator(text: str) -> BackgroundIndicator | None:
     if len(counts) == 1:
         done, total = counts.pop()
     completed = any(word in compact for word in ("完成", "结束")) or (
-        total is not None and done == total
+        "战斗中" not in compact and total is not None and done == total
     )
     return BackgroundIndicator("completed" if completed else "running", done, total, text)
 
@@ -49,7 +49,9 @@ def can_claim_background(indicator, expected_total=None) -> bool:
     if indicator is None or indicator.status != "completed":
         return False
     text = normalize_ocr_text(unicodedata.normalize("NFKC", indicator.text).translate(
-        str.maketrans("結束", "结束")))
+        str.maketrans("結束戰鬥", "结束战斗")))
+    if "战斗中" in text or (expected_total and indicator.total not in (None, expected_total)):
+        return False
     return (
         any(word in text for word in ("完成", "结束"))
         or (type(expected_total) is int and expected_total > 0
@@ -85,9 +87,23 @@ def stop_auto_battle_cancel_point(boxes, frame_width, frame_height):
     return "pending", None
 
 
-def home_background_pvp_state(boxes, frame_width, frame_height):
+@dataclass(frozen=True)
+class RecentCartridgeState:
+    template_passed: bool = False
+    ocr_hit: bool = False
+    bg_running: bool = False
+    bg_completed: bool = False
+
+    @property
+    def recent_pvp(self):
+        return self.template_passed or self.ocr_hit
+
+
+def recent_cartridge_state(boxes, frame_width, frame_height, template_passed=False):
     """Read routing hints from a frame whose home identity is already confirmed."""
     recent = False
+    if frame_width <= 0 or frame_height <= 0:
+        return RecentCartridgeState()
     region_labels = {"box": [], "indicator": []}
     for box in boxes:
         x = (box.x + box.width / 2) / frame_width
@@ -105,7 +121,13 @@ def home_background_pvp_state(boxes, frame_width, frame_height):
     indicators = [parse_background_indicator(" ".join(labels))
                   for labels in region_labels.values()]
     running = any(indicator and indicator.status == "running" for indicator in indicators)
-    return recent, running
+    completed = any(can_claim_background(indicator) for indicator in indicators)
+    return RecentCartridgeState(template_passed, recent, running, completed)
+
+
+def home_background_pvp_state(boxes, frame_width, frame_height):
+    state = recent_cartridge_state(boxes, frame_width, frame_height)
+    return state.recent_pvp, state.bg_running
 
 
 def format_background_progress(indicator, expected_total=None) -> str:

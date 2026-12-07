@@ -71,6 +71,7 @@ SKIP_REASONS = {
     "done": "今日已完成，本次跳过",
     "settlement": "赛季结算期间，本次跳过",
     "cocktail": "鲜血鸡尾酒不足，本次跳过战斗",
+    "cartridge": "后台 PVP 尚未确认完成，本次跳过切卡",
     "not_due": "失败后等待重试",
 }
 COMPLETION = {"week": "本周已完成", "quota": "今日额度已用完"}
@@ -995,7 +996,7 @@ class DailyTab(CustomTab):
     def _row_subtitle(self, item, label, reason, task):
         last = item.get("last") or {}
         if label == "执行中":
-            return tr("正在执行")
+            return self._running_status(task)
         if label == "失败" and reason:
             return tr(reason)
         if (label == "已完成" and last.get("ok")
@@ -1170,7 +1171,7 @@ class DailyTab(CustomTab):
             label, tone, reason = states[key]
             self.title.setText(tr(item["name"]))
             self.description.setText(tr(str(getattr(task, "description", "") or "")))
-            status, status_tone = self.child_status(item, label, summary["skipped"].get(key))
+            status, status_tone = self.child_status(item, label, summary["skipped"].get(key), task)
             self.status.setText(status)
             self.status.setStyleSheet(f"color: {theme.color(status_tone).name()};")
             self.status.setVisible(bool(status))
@@ -1224,10 +1225,18 @@ class DailyTab(CustomTab):
         self.notice.ignore.setVisible(latest is not None)
 
     @staticmethod
-    def child_status(item, label, skip):
+    def _running_status(task):
+        from src.tasks.BaseBD2Task import task_info_snapshot
+
+        info = task_info_snapshot(task) if task else {}
+        status = info.get("当前阶段") or info.get("状态") or tr("正在执行")
+        return " ".join(str(status).split())[:90]
+
+    @classmethod
+    def child_status(cls, item, label, skip, task=None):
         last = item["last"] or {}
         if label == "执行中":
-            return tr("正在执行"), "accent"
+            return cls._running_status(task), "accent"
         if label == "已完成":
             text = tr(COMPLETION.get(item["completion"], "今日已完成"))
             if (last.get("ok")

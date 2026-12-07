@@ -28,6 +28,8 @@ from src.tasks.map_trade.navigator_constants import CHAPTER_HOME_POINT
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.pvp_background import (
+    RecentCartridgeState,
+    can_claim_background,
     format_background_progress,
     home_background_pvp_state,
     is_mirror_wars_repeat_result,
@@ -130,7 +132,7 @@ class RecentCartridgeTest(unittest.TestCase):
                                          get_task_by_class=lambda _: None)
         task.info_set = Mock()
         task._sleep_after_recognition = lambda: None
-        task._recent_cartridge_is_pvp = lambda: recent_pvp
+        task._recent_cartridge_state = lambda: RecentCartridgeState(template_passed=recent_pvp)
         task._save_flow_diagnostic = Mock()
         task.log_warning = Mock()
         task.capture_frame = Mock(return_value=np.zeros((size[1], size[0], 3), np.uint8))
@@ -246,7 +248,8 @@ class RecentCartridgeTest(unittest.TestCase):
                     task.operate_click = Mock()
                     task._sleep_after_recognition = Mock()
                     task._save_flow_diagnostic = Mock()
-                    task._recent_cartridge_is_pvp = Mock(side_effect=[pvp, pvp])
+                    state = pvp if isinstance(pvp, Exception) else RecentCartridgeState(ocr_hit=pvp)
+                    task._recent_cartridge_state = Mock(side_effect=[state, state])
                     task._handle_recent_cartridge_special_pages = Mock(side_effect=overlays)
                     ensure, click, confirm = (Mock(side_effect=seq) for seq in (home, quick, pages))
                     field = Mock()
@@ -308,7 +311,8 @@ class RecentCartridgeTest(unittest.TestCase):
         ):
             task = self.make_task([boxes("酒馆")])
             task._handle_recent_cartridge_special_pages = Mock(side_effect=results)
-            task._recent_cartridge_is_pvp = Mock(side_effect=[False, True])
+            task._recent_cartridge_state = Mock(side_effect=[
+                RecentCartridgeState(), RecentCartridgeState(ocr_hit=True)])
             home, quick = Mock(return_value=True), Mock(return_value=True)
             self.assertEqual(succeeds, task.open_cartridge_quick_switcher(
                 home, quick, lambda: True))
@@ -342,7 +346,7 @@ class RecentCartridgeTest(unittest.TestCase):
         self.assertEqual((False, False), home_background_pvp_state(
             [box("自动战斗", .24, .18), box("完成", .24, .16)], 1920, 1080))
         task = self.make_task([boxes("酒馆")])
-        del task._recent_cartridge_is_pvp
+        del task._recent_cartridge_state
         vision = SimpleNamespace(ocr_boxes=Mock(return_value=labels))
         task._quick_vision = lambda: vision
         self.assertTrue(task._recent_cartridge_is_pvp())
@@ -358,12 +362,21 @@ class RecentCartridgeTest(unittest.TestCase):
             pvp.poll_background_pvp.return_value = "running"
             pvp.wait_background_pvp.return_value = finishes
             task._executor.get_task_by_class = lambda _: pvp
-            task._recent_background_running = not finishes
+            task._recent_cartridge_state = lambda: RecentCartridgeState(ocr_hit=True, bg_running=True)
+            task.config = {"后台PVP经珍藏集绕行": False}
             quick = Mock(return_value=True)
             self.assertEqual(finishes, task.open_cartridge_quick_switcher(
                 lambda: True, quick, lambda: True))
             self.assertEqual(int(finishes), len(self.clicks))
             self.assertEqual(pending, pvp.wait_background_pvp.called)
+            if pending:
+                pvp.wait_background_pvp.call_args.kwargs["on_progress"]("18/40")
+                task.info_set.assert_any_call("当前阶段", "18/40")
+                task.info_set.assert_any_call("状态", "18/40")
+            task._recent_cartridge_state = lambda: RecentCartridgeState(bg_running=True)
+            pvp.wait_background_pvp.reset_mock()
+            self.assertTrue(task.open_cartridge_quick_switcher(lambda: True, quick, lambda: True))
+            pvp.wait_background_pvp.assert_not_called()
 
     def make_story_entry(self, scene, *, ambush=False, pvp=False, retreat_error=None):
         task = self.make_task([boxes("酒馆")], recent_pvp=pvp)
@@ -1144,6 +1157,13 @@ class PVPTaskTest(unittest.TestCase):
             ("重複戰鬥 完成", ("completed", None, None)),
             ("反复战斗结束", ("completed", None, None)),
             ("自动战斗 50/40", ("running", None, None)),
+            ("自动战斗中 207/207", ("running", 207, 207)),
+            ("自动战斗中 30/30", ("running", 30, 30)),
+            ("自动战斗中 1/2071", ("running", 1, 2071)),
+            ("自动战斗中 1/207", ("running", 1, 207)),
+            ("自动战斗 完成 2071/2071", ("completed", 2071, 2071)),
+            ("自动战斗 22/403", ("running", 22, 403)),
+            ("自动战斗 22/4031", ("running", 22, 4031)),
             ("自动战斗 0/0", ("running", None, None)),
             ("131 0/40 自动战斗", ("running", 0, 40)),
             ("自动战斗 22/40 3", ("running", 22, 40)),
@@ -1162,6 +1182,7 @@ class PVPTaskTest(unittest.TestCase):
                 indicator = parse_background_indicator(text)
                 actual = (indicator.status, indicator.done, indicator.total) if indicator else None
                 self.assertEqual(expected, actual)
+        self.assertFalse(can_claim_background(parse_background_indicator("自动战斗中 完成 30/30"), 30))
         self.assertEqual("已完成 3/3", format_background_progress(
             parse_background_indicator("自动战斗 完成"), 3,
         ))
@@ -1314,7 +1335,7 @@ class PVPTaskTest(unittest.TestCase):
                 trade._executor = executor
                 trade.info_set = Mock()
                 trade.log_warning = Mock()
-                trade._recent_cartridge_is_pvp = Mock(return_value=False)
+                trade._recent_cartridge_state = Mock(return_value=RecentCartridgeState())
                 trade._sleep_after_recognition = Mock()
                 trade.operate_click = Mock()
                 trade._handle_recent_cartridge_special_pages = Mock(

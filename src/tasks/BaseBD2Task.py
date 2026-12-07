@@ -35,7 +35,7 @@ from src.scene.BD2Scene import BD2Scene
 from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_ROI,
-    home_background_pvp_state,
+    recent_cartridge_state,
     is_mirror_wars_repeat_result,
     stop_auto_battle_cancel_point,
 )
@@ -1965,22 +1965,22 @@ class BaseBD2Task(BaseTask):
                 state = pvp.poll_background_pvp(allow_claim=True)
                 if state in ("done", "pending") and not ensure_home():
                     return False
-                if pvp.background_pvp_pending():
-                    self.info_set("当前阶段", "等待后台 PVP 完成并领取战报后切换卡带")
-                    if not pvp.wait_background_pvp():
-                        self._cartridge_entry_blocked(CartridgeSpecialPageResult.BLOCKED_BG_RUNNING)
-                        return False
-                    if not ensure_home():
-                        return False
             try:
-                recent_cartridge_is_pvp = self._recent_cartridge_is_pvp()
+                state = self._recent_cartridge_state()
+                if state.bg_completed and pvp is not None:
+                    if pvp.poll_background_pvp(allow_claim=True) != "done" or not ensure_home():
+                        self._save_flow_diagnostic("background_report_unconfirmed")
+                        return False
+                    state = self._recent_cartridge_state()
             except RuntimeError as exc:
                 self.info_set("最近卡带 PVP 模板错误", str(exc))
                 self.log_warning(str(exc), notify=True)
                 return False
-            if getattr(self, "_recent_background_running", False):
-                self._cartridge_entry_blocked(CartridgeSpecialPageResult.BLOCKED_BG_RUNNING)
-                return False
+            recent_cartridge_is_pvp = state.recent_pvp
+            pending = pvp is not None and pvp.background_pvp_pending()
+            if recent_cartridge_is_pvp and (state.bg_running or pending):
+                if not self._wait_for_cartridge_pvp(pvp, pending, ensure_home):
+                    return False
 
             self._sleep_after_recognition()
             self.info_set("当前阶段", "点击最近卡带")
@@ -2032,6 +2032,19 @@ class BaseBD2Task(BaseTask):
             self._save_flow_diagnostic("cartridge_quick_switch_page_failed")
         return confirmed
 
+    def _wait_for_cartridge_pvp(self, pvp, pending, ensure_home):
+        def progress(message):
+            self.info_set("当前阶段", message)
+            self.info_set("状态", message)
+
+        progress("等待后台 PVP 完成并领取战报")
+        if pending and pvp.wait_background_pvp(on_progress=progress):
+            return ensure_home()
+        if ensure_home():
+            self.info_set("卡带跳过原因", "后台 PVP 尚未确认完成")
+        self._cartridge_entry_blocked(CartridgeSpecialPageResult.BLOCKED_BG_RUNNING)
+        return False
+
     def _cartridge_entry_blocked(self, result) -> bool:
         if result in (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
                       CartridgeSpecialPageResult.BLOCKED_BG_RUNNING):
@@ -2054,6 +2067,9 @@ class BaseBD2Task(BaseTask):
             self.log_warning(f"诊断截图保存失败：{exc}")
 
     def _recent_cartridge_is_pvp(self) -> bool:
+        return self._recent_cartridge_state().recent_pvp
+
+    def _recent_cartridge_state(self):
         """Detect whether clicking the recent cartridge may open a PVP page."""
         frame = self.capture_frame()
         if not self._frame_confirms_home(frame, "最近卡带主页复核"):
@@ -2064,16 +2080,17 @@ class BaseBD2Task(BaseTask):
         for roi in ((.70, .82, .99, .99), BACKGROUND_INDICATOR_ROI):
             boxes.extend(vision.ocr_boxes(frame, "主页后台战斗", relative_roi=roi, ocr_scale=2))
         h, w = frame.shape[:2]
-        recent_pvp, self._recent_background_running = home_background_pvp_state(boxes, w, h)
+        state = recent_cartridge_state(boxes, w, h, result.passed)
         verdict = "PVP" if result.passed else "非 PVP"
         self.info_set(
             "最近卡带 PVP 模板",
             (
-                f"{verdict} m={result.score:.3f} p={result.pixel_score:.3f} "
+                f"{verdict} OCR={state.ocr_hit} 后台={state.bg_running} 完成={state.bg_completed} "
+                f"m={result.score:.3f} p={result.pixel_score:.3f} "
                 f"z={result.zncc_score:.3f} box={result.position}+{result.size}"
             ),
         )
-        return result.passed or recent_pvp
+        return state
 
     def _match_recent_pvp_cartridge(
         self,
@@ -2299,12 +2316,14 @@ class BaseBD2Task(BaseTask):
         ):
             return text, "赛季奖励", cls._find_ocr_box(boxes, "点击画面即可返回")
         for title in RANK_OVERLAY_TITLES:
-            titles = [b for b in boxes if normalize_ocr_text(b.name).rstrip("。.!！") == title]
-            confirms = [b for b in boxes if normalize_ocr_text(b.name) == "确认"]
+            titles = [b for b in boxes if normalize_ocr_text(getattr(b, "name", "")).rstrip("。.!！") == title]
+            confirms = [b for b in boxes if normalize_ocr_text(getattr(b, "name", "")) == "确认"]
             if len(titles) == 1 and len(confirms) == 1:
-                tx, ty = cls._ocr_box_center(titles[0])
-                cx, cy = cls._ocr_box_center(confirms[0])
-                if cy > ty and abs(cx - tx) <= max(titles[0].width, confirms[0].width):
+                title_point = cls._ocr_box_center(titles[0])
+                confirm_point = cls._ocr_box_center(confirms[0])
+                if (title_point and confirm_point and confirm_point[1] > title_point[1]
+                        and abs(confirm_point[0] - title_point[0]) <= max(
+                            getattr(titles[0], "width", 0), getattr(confirms[0], "width", 0))):
                     return text, title, confirms[0]
         return text, "", None
 

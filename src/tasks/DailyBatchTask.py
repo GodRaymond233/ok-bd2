@@ -355,26 +355,19 @@ class DailyBatchTask(BaseTask):
                 if child.task_class is PVPTask:
                     task._daily_batch_active = True
                 with suppress_task_completion_notifications(task):
-                    navigation_ready = True
-                    if child.task_class in (MapCollectionTask, MapTradeTask):
-                        pvp = self.executor.get_task_by_class(PVPTask)
-                        if pvp is not None and pvp.background_pvp_pending():
-                            self.info_set("状态", "等待后台 PVP 完成并领取战报后继续跑图/跑商。")
-                            navigation_ready = bool(pvp.wait_background_pvp())
-                            if not navigation_ready:
-                                self.log_warning("后台 PVP 尚未确认完成，本次卡带任务停止。",
-                                                 notify=True)
-                    child_result = navigation_ready and bool(task.run())
+                    child_result = bool(task.run())
                     child_finished = time.time()
                     info = task_info_snapshot(task)
                     cocktail_skip = info.get("PVP 跳过原因")
                     activity_skip = info.get("活动跳过原因")
-                    if info.get("PVP 结算休战") or cocktail_skip or activity_skip:
+                    cartridge_skip = info.get("卡带跳过原因") if not child_result else None
+                    if info.get("PVP 结算休战") or cocktail_skip or activity_skip or cartridge_skip:
                         child_result = None
-                        skip_reason = activity_skip or cocktail_skip or "赛季结算"
+                        skip_reason = cartridge_skip or activity_skip or cocktail_skip or "赛季结算"
                         skipped.append(child.config_key)
                         self._skip_reasons[group.config_key] = {
-                            "reason": ("activity" if activity_skip else
+                            "reason": ("cartridge" if cartridge_skip else
+                                       "activity" if activity_skip else
                                        "cocktail" if cocktail_skip else "settlement"),
                             "minutes": None,
                         }

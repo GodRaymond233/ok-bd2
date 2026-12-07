@@ -42,28 +42,25 @@ class _ChildTask:
 
 
 class DailyBatchTaskTest(unittest.TestCase):
-    def test_cartridge_children_wait_for_pending_pvp_before_starting(self):
+    def test_cartridge_children_route_independently_and_safe_skip_continues(self):
         for cls in (MapCollectionTask, MapTradeTask):
             for finished in (True, False):
                 with self.subTest(cls=cls.__name__, finished=finished):
                     calls = []
-                    pending = True
                     pvp = mock.Mock()
-                    pvp.background_pvp_pending.side_effect = lambda: pending
-
-                    def wait():
-                        nonlocal pending
-                        calls.append("wait")
-                        pending = not finished
-                        return finished
-
-                    pvp.wait_background_pvp.side_effect = wait
-                    work = _ChildTask(cls.__name__, calls)
+                    pvp.background_pvp_pending.return_value = True
+                    work = _ChildTask(cls.__name__, calls, result=finished)
+                    work.info = {} if finished else {"卡带跳过原因": "后台 PVP 尚未确认完成"}
+                    later = _ChildTask("后续领取", calls)
                     task, _ = self.make_task(
-                        {PVPTask: pvp, cls: work}, (DailyBatchChild("卡带任务", cls),), {},
+                        {PVPTask: pvp, cls: work, str: later},
+                        (DailyBatchChild("卡带任务", cls), DailyBatchChild("后续领取", str)), {},
                     )
-                    self.assertEqual(finished, task.run())
-                    self.assertEqual(["wait"] + ([(cls.__name__, True)] if finished else []), calls)
+                    self.assertTrue(task.run())
+                    self.assertEqual([(cls.__name__, True), ("后续领取", True)], calls)
+                    pvp.wait_background_pvp.assert_not_called()
+                    if not finished:
+                        self.assertEqual("cartridge", task.skip_reasons()["卡带任务"]["reason"])
 
     def test_deferred_activity_continues_other_children_without_completion_or_shutdown(self):
         calls = []
