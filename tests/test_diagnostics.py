@@ -259,6 +259,10 @@ class DiagnosticRedactorTest(unittest.TestCase):
             ),
             ("https://example.test/report?account=42", ("account=42",), ("example.test",)),
             (
+                "request Cookie: sid=sample-first; role=sample-second\nnext diagnostic",
+                ("sample-first", "sample-second"), ("Cookie: <REDACTED>", "next diagnostic"),
+            ),
+            (
                 "bot_token=abcdefgh123 auth_token=xyz bot_secret=s3cr3t db_password=hunter2",
                 ("abcdefgh123", "xyz", "s3cr3t", "hunter2"),
                 (
