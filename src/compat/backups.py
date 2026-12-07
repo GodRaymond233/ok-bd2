@@ -31,6 +31,14 @@ def normalized_version(value: str) -> str:
     return str(value).strip().removeprefix("v")
 
 
+_SEMVER_CORE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:[-.](?:alpha|beta|rc)(?:\.\d+)?)?")
+
+
+def _semver_core(value: str) -> tuple[int, int, int] | None:
+    match = _SEMVER_CORE.fullmatch(normalized_version(value))
+    return tuple(map(int, match.groups())) if match else None
+
+
 class ConfigVersionError(ValueError):
     def __init__(self, previous, version, backups):
         super().__init__(f"配置来自较新版本 {previous}，当前为 {version}。"
@@ -238,17 +246,16 @@ class BackupStore:
         previous = marker.read_text("utf-8").strip() if marker.exists() else "unknown"
         if previous == version:
             return None
-        if re.fullmatch(r"\d+\.\d+\.\d+", previous) and re.fullmatch(r"\d+\.\d+\.\d+", version):
-            if tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
-                raise ConfigVersionError(previous, version, [item for item in self.list()
-                                         if not item.get("invalid") and item["version"] == version])
+        prev_core = _semver_core(previous)
+        cur_core = _semver_core(version)
+        if prev_core and cur_core and prev_core > cur_core:
+            raise ConfigVersionError(previous, version, [item for item in self.list()
+                                     if not item.get("invalid") and item["version"] == version])
         reason = "version-change"
         base = installed_base(self.working)
         if (base is not None and base.name.lower() == "ok-bd2"
-                and re.fullmatch(r"\d+\.\d+\.\d+", previous)
-                and re.fullmatch(r"\d+\.\d+\.\d+", version)
-                and tuple(map(int, previous.split("."))) <= (2, 2, 6)
-                < tuple(map(int, version.split(".")))
+                and prev_core is not None and cur_core is not None
+                and prev_core <= (2, 2, 6) < cur_core
                 and any(path.exists() for path in (
                     base / "shell", base / "shell-data", self.working / "main_desktop.py",
                     self.working / "src/desktop",

@@ -305,6 +305,8 @@ class NativeWidgetsTest(unittest.TestCase):
             (shell / "ok-bd2-desktop.exe").write_bytes(b"legacy")
             dialog.refresh()
             self.assertFalse(dialog.cleanup_card.isHidden())
+            self.assertIn("6 B", dialog.space.text())
+            self.assertNotIn("0.0 MB", dialog.space.text())
             dialog.cleanup.click()
             self.assertTrue(confirm.call_args.kwargs["danger"])
             backend.assert_not_called()
@@ -330,7 +332,29 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertFalse(runtime.app.diagnostic_pause)
             executor.release_exclusive.assert_called_once_with(dialog.OWNER)
             self.assertIn("取消", dialog.status.text())
+            dialog._set_status("部分占用", "warning", "shell-data/lock")
+            self.assertEqual(dialog.status.toolTip(), "shell-data/lock")
+            dialog.refresh()
+            self.assertEqual(dialog.status.toolTip(), "")
             dialog.deleteLater()
+        external = SimpleNamespace(
+            app=runtime.app,
+            executor=executor,
+            config={"version": "2.3.0", "config_folder": str(root / "external")},
+        )
+        with patch("src.ui.backups.og", external), patch.object(Path, "cwd", return_value=working):
+            bad_dialog = BackupDialog()
+            self.assertFalse(bad_dialog.create.isEnabled())
+            self.assertFalse(bad_dialog.restore.isEnabled())
+            self.assertIn("配置文件夹", bad_dialog.status.text())
+            bad_dialog.deleteLater()
+        with (patch("src.ui.backups.og", runtime), patch.object(Path, "cwd", return_value=working),
+              patch("src.ui.backups.inspect_legacy_electron", side_effect=ValueError("link"))):
+            link_dialog = BackupDialog()
+            self.assertTrue(link_dialog.cleanup_card.isHidden())
+            self.assertTrue(link_dialog.create.isEnabled())
+            self.assertIn("link", link_dialog.status.text())
+            link_dialog.deleteLater()
 
     def test_running_child_shows_status_before_rebinding_persistent_config(self):
         from ok.ui.qt.tasks.config_form import ConfigForm

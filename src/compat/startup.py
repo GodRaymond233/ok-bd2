@@ -79,13 +79,14 @@ def _notify_headless_failure(arguments, message):
                 import winreg
 
                 try:
+                    icon_path = Path(__file__).resolve().parents[2] / "icons/icon.ico"
                     with winreg.CreateKey(
                         winreg.HKEY_CURRENT_USER,
                         r"Software\Classes\AppUserModelId\io.github.godraymond233.okbd2.desktop",
                     ) as key:
                         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "ok-bd2")
-                        winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ,
-                                          str(Path("icons/icon.ico").absolute()))
+                        if icon_path.is_file():
+                            winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon_path))
                 except OSError:
                     pass
 

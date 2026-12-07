@@ -101,6 +101,20 @@ class ConfigurationBackupTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in self.store.list()
                           if item["reason"] == "pre-qt-migration"], [snapshot["id"]])
 
+    def test_prerelease_qt_upgrade_keeps_migration_baseline_and_blocks_downgrade(self):
+        from src.compat.backups import ConfigVersionError
+
+        (self.working.parent / "shell").mkdir()
+        self.store.prepare_startup("2.2.6")
+        snapshot = self.store.prepare_startup("2.3.0-rc.1")
+        self.assertEqual(snapshot["reason"], "pre-qt-migration")
+        with self.assertRaises(ConfigVersionError) as ctx:
+            self.store.prepare_startup("2.2.6")
+        self.assertEqual([item["id"] for item in ctx.exception.backups], [snapshot["id"]])
+        self.store.prepare_startup("2.3.0")
+        self.assertEqual([item["id"] for item in self.store.list()
+                          if item["reason"] == "pre-qt-migration"], [snapshot["id"]])
+
     def seed_legacy(self):
         paths = [self.working.parent / "shell/1.0/ok-bd2-desktop.exe",
                  self.working.parent / "shell-data/desktop-state.json",
@@ -171,6 +185,20 @@ class ConfigurationBackupTest(unittest.TestCase):
         with (patch("src.compat.legacy_electron.psutil.process_iter", return_value=[process]),
               self.assertRaisesRegex(RuntimeError, "无法核验")):
             remove_legacy_electron(self.working)
+        zombie = SimpleNamespace(info={"name": "ok-bd2-desktop.exe", "exe": None})
+        with patch("src.compat.legacy_electron.psutil.process_iter",
+                   return_value=[zombie]):
+            with self.assertRaisesRegex(RuntimeError, "无法核验"):
+                is_legacy_shell_running(base)
+
+        class _ZombieProc:
+            @property
+            def info(self):
+                raise psutil.ZombieProcess(999)
+
+        with patch("src.compat.legacy_electron.psutil.process_iter",
+                   return_value=[_ZombieProc()]):
+            self.assertFalse(is_legacy_shell_running(base))
         with (patch("src.compat.legacy_electron.psutil.process_iter",
                     side_effect=psutil.AccessDenied(123)), self.assertRaises(psutil.AccessDenied)):
             remove_legacy_electron(self.working)
@@ -191,6 +219,23 @@ class ConfigurationBackupTest(unittest.TestCase):
         self.assertTrue(inspect_legacy_electron(self.working).items)
         with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):
             self.assertGreater(remove_legacy_electron(self.working).bytes, 0)
+        self.seed_legacy()
+        rename = Path.rename
+
+        def sharing_violation(path, target):
+            if path.name == "shell-data":
+                err = OSError("in use")
+                err.winerror = 32
+                raise err
+            return rename(path, target)
+
+        with (patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]),
+              patch.object(Path, "rename", sharing_violation)):
+            result = remove_legacy_electron(self.working)
+        self.assertTrue(any(p.endswith("shell-data") for p in result.skipped))
+        self.assertFalse((self.working.parent / "shell").exists())
+        with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):
+            remove_legacy_electron(self.working)
         self.seed_legacy()
         cancel = threading.Event()
         with patch("src.compat.legacy_electron.psutil.process_iter", return_value=[]):

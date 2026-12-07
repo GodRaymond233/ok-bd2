@@ -100,11 +100,15 @@ def is_legacy_shell_running(base: Path) -> bool:
                 return True
             if path.is_relative_to(base) and REMOVING.fullmatch(path.relative_to(base).parts[0]):
                 return True
-        except psutil.NoSuchProcess:
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
         except psutil.AccessDenied as error:
             raise RuntimeError("无法核验旧版 Electron 进程，请先关闭旧客户端后重试。") from error
     return False
+
+
+def _is_lock_error(error: OSError) -> bool:
+    return isinstance(error, PermissionError) or getattr(error, "winerror", None) in (5, 32, 145)
 
 
 def remove_legacy_electron(working: Path, *, cancel=None, progress=None) -> CleanupResult:
@@ -130,8 +134,7 @@ def remove_legacy_electron(working: Path, *, cancel=None, progress=None) -> Clea
             path.rmdir() if directory else path.unlink()
             result.bytes += size
         except OSError as error:
-            if (isinstance(error, PermissionError)
-                    or getattr(error, "winerror", None) in (5, 32, 145)):
+            if _is_lock_error(error):
                 result.skipped.append(str(path))
             else:
                 raise
@@ -154,9 +157,11 @@ def remove_legacy_electron(working: Path, *, cancel=None, progress=None) -> Clea
             _assert_no_links(path)
             try:
                 path.rename(staged)
-            except PermissionError:
-                result.skipped.append(str(path))
-                continue
+            except OSError as error:
+                if _is_lock_error(error):
+                    result.skipped.append(str(path))
+                    continue
+                raise
             path = staged
         _files(path)
         if path.is_file():
