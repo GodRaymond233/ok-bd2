@@ -968,11 +968,11 @@ class CalendarTest(unittest.TestCase):
             }
 
         routes, previous = routes_for(latest), routes_for(calendar)
-        self.assertEqual(63, sum(map(len, latest.days.values())))
+        self.assertEqual(64, sum(map(len, latest.days.values())))
+        self.assertEqual(calendar.entries_for(18), latest.entries_for(18))
         self.assertEqual({(8, "S13", "海苔"), (11, "S7", "牛奶"), (22, "S5", "三文鱼芥末寿司"),
                           (25, "E1", "巧克力面包")}, routes - previous)
-        self.assertEqual({(14, "S8", "洋葱"), (17, "S16", "土豆"), (18, "R3", "萝卜缨")},
-                         previous - routes)
+        self.assertEqual({(14, "S8", "洋葱"), (17, "S16", "土豆")}, previous - routes)
         targets = set(trader._selected_cooking_recipes()) | {"海苔", "牛奶"}
         for entries in latest.days.values():
             for entry in entries:

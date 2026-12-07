@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-24T00:00:00+08:00",
+  "updated_at": "2026-12-07T00:00:00+08:00",
   "timezone": "Asia/Shanghai",
-  "source_note": "Maintainer's November 24 sale table. Sale day N begins at 23:00 UTC+8 on day N-1.",
+  "source_note": "Maintainer's November 24 sale table with the December 7 correction for day 18. Sale day N begins at 23:00 UTC+8 on day N-1.",
   "source_url": "https://browndust2-db.souseha.com/en/market-data",
   "days": {
     "1": [],
@@ -382,6 +382,15 @@
         "aliases": [
           "甜辣醬",
           "Sweet Chili Sauce"
+        ],
+        "reserve": 0
+      },
+      {
+        "item": "萝卜缨",
+        "shop": "R3",
+        "aliases": [
+          "蘿蔔纓",
+          "Radish Greens"
         ],
         "reserve": 0
       }
