@@ -158,6 +158,8 @@ SALE_DIALOG_REGION = (
 )
 SALE_MIN_POINT = (677 / FHD_1080.width, 721 / FHD_1080.height)
 SALE_MAX_POINT = (903 / FHD_1080.width, 724 / FHD_1080.height)
+SALE_MAX_REGION = (845 / FHD_1080.width, 702 / FHD_1080.height,
+                   959 / FHD_1080.width, 742 / FHD_1080.height)
 SALE_CONFIRM_POINT = (1312 / FHD_1080.width, 728 / FHD_1080.height)
 SALE_CLOSE_POINT = (1420 / FHD_1080.width, 323 / FHD_1080.height)
 # Quantity follows the thumb center; its 30px diameter insets the track ends by 15px.

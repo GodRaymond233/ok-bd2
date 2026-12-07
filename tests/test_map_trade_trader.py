@@ -525,7 +525,7 @@ class SaleLedgerTest(StageHistoryTestCase):
                 trader = create_trader()
                 trader.task = SimpleNamespace(
                     config={"出售保险": insurance},
-                    operate_click=lambda x, y, after_sleep=0: clicks.append((x, y)),
+                    operate_click=lambda x, y, **_kw: clicks.append((x, y)),
                     log_info=lambda *_a: None,
                     log_warning=lambda *_a: None,
                     info_set=lambda *_a: None,
@@ -554,6 +554,35 @@ class SaleLedgerTest(StageHistoryTestCase):
                 self.assertEqual((owned, True) if confirmed else None, result)
                 self.assertEqual(confirmed, SALE_CONFIRM_POINT in clicks)
                 self.assertEqual(selected if confirmed else 0, sum(trader._sale_sold.values()))
+
+    def test_interrupted_max_requires_same_item_counts_and_quantity_button(self):
+        entry = CalendarEntry("咖啡豆", "S1")
+        for title, owned, available, buttons, accepted in (
+            ("咖啡豆", "61,060", "61060", [900], True),
+            ("苹果", "61,060", "61060", [900], False),
+            ("咖啡豆 苹果", "61,060", "61060", [900], False),
+            ("咖啡豆", "61,059", "61060", [900], False),
+            ("咖啡豆", "61,060", "61059", [900], False),
+            ("咖啡豆", "61,060", "61060 可购买10", [900], False),
+            ("咖啡豆", "61,060", "61060", [], False),
+            ("咖啡豆", "61,060", "61060", [898, 901], False),
+            ("咖啡豆", "61,060", "61060", [1312], False),
+        ):
+            with self.subTest(title=title, owned=owned, available=available, buttons=buttons):
+                trader = sale_harness()
+                frame = np.zeros((1080, 1920, 3), np.uint8)
+                trader.vision.capture = Mock(return_value=frame)
+                labels = [
+                    text_box(s, 0, 0, 10, 10)
+                    for s in (f"拥有{owned}个", f"可购买{available}个", "出售")
+                ]
+                labels.extend(text_box("MAX", x - 10, 710, 20, 20) for x in buttons)
+                titles = [text_box(name, 0, 0, 40, 20) for name in title.split()]
+                trader.vision.ocr_boxes = Mock(side_effect=[titles, labels])
+                trader._choose_sale_quantity(entry, 61060, 61060)
+                target = trader.task.operate_click.call_args.kwargs["retry_target"]()
+                self.assertEqual((900 / 1920, 720 / 1080) if accepted else None, target)
+                trader.vision.capture.assert_called_once()
 
     def test_partial_sale_confirms_remaining_stock_without_resubmitting(self):
         for scenario in (

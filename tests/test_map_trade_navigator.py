@@ -51,6 +51,7 @@ from src.tasks.map_trade.navigator_constants import (
     TELEPORT_MAP_FORWARD_TEMPLATE,
     TELEPORT_MAP_TRAVEL_SETTLE_SECONDS,
     AreaMapContext,
+    MapPageDetection,
 )
 from src.tasks.map_trade.navigator_sandbox import TELEPORT_PAGE_ARROW_REFERENCE
 from src.tasks.map_trade.vision import Vision
@@ -962,17 +963,55 @@ class NavigationRecoveryTest(unittest.TestCase):
 
                 def detect(_):
                     clock.sleep(read_time)
-                    return SimpleNamespace(mode=next(observations))
+                    return MapPageDetection(next(observations), header_text="安全罗戴夫镇 普通")
 
                 nav._detect_map_page_mode = detect
                 nav.classify = Mock(return_value=ScreenState.UNKNOWN)
-                nav._click_map_return = Mock()
+                nav._click_map_return = Mock(return_value=None)
                 nav._wait_for_current_sandbox = Mock(
                     side_effect=[NavigationResult(value, ScreenState.UNKNOWN) for value in waits]
                 )
                 with patch(NAV_CLOCK, clock):
                     self.assertEqual(expected, nav._close_field_map())
                 self.assertEqual(clicks, nav._click_map_return.call_count)
+
+    def test_interrupted_map_return_reacquires_the_control_or_confirms_the_field(self):
+        large = MapPageMode.SANDBOX_LARGE_MAP
+        town = MapPageDetection(large, header_text="安全罗戴夫镇 普通")
+        other = MapPageDetection(large, header_text="安全贫民区 普通")
+        teleport = MapPageDetection(MapPageMode.DIRECT_TELEPORT)
+        for page, state, back_visible, success, clicked in (
+            (town, ScreenState.SANDBOX_MAP, True, True, True),
+            (town, ScreenState.SANDBOX_MAP, False, False, False),
+            (other, ScreenState.SANDBOX_MAP, True, False, False),
+            (MapPageDetection(MapPageMode.UNKNOWN), ScreenState.SANDBOX, False, True, False),
+            (MapPageDetection(MapPageMode.UNKNOWN), ScreenState.HOME, True, False, False),
+            (teleport, ScreenState.AREA_MAP, True, False, False),
+        ):
+            with self.subTest(page=page, state=state, back_visible=back_visible):
+                frame = np.zeros((100, 200, 3), np.uint8)
+                nav = frame_navigator(frame)
+                nav._detect_map_page_mode = Mock(side_effect=[town, page])
+                nav.classify = Mock(return_value=state)
+                nav.vision.match = Mock(side_effect=[
+                    MatchResult(1, (10, 10), (5, 5)), MatchResult(1, (12, 11), (5, 5)),
+                ])
+                nav.vision.passes = Mock(side_effect=[True, back_visible])
+                sent = []
+
+                def interrupt(*_, retry_target, **kwargs):
+                    point = retry_target()
+                    if point is None:
+                        raise InputTargetChanged()
+                    sent.append(point)
+
+                nav.task.operate_click = interrupt
+                nav._wait_for_current_sandbox = Mock(
+                    return_value=NavigationResult(True, ScreenState.SANDBOX),
+                )
+                self.assertEqual(success, nav._close_field_map("安全罗戴夫镇普通"))
+                self.assertEqual([(14 / 200, 13 / 100)] if clicked else [], sent)
+                self.assertEqual(int(success), nav._wait_for_current_sandbox.call_count)
 
     def test_portal_retry_waits_for_field_and_honors_cancellation(self):
         passed = NavigationResult(
@@ -1183,7 +1222,9 @@ class NavigationRecoveryTest(unittest.TestCase):
                         ocr_text=Mock(return_value="自动狩猎 M 离开"),
                     )
                     navigator = Navigator(task, vision)
-                    navigator._detect_map_page_mode = lambda _frame: SimpleNamespace(mode=state[0])
+                    navigator._detect_map_page_mode = lambda _frame: MapPageDetection(
+                        state[0], header_text="安全罗戴夫镇 普通",
+                    )
                     navigator.classify = lambda _frame: (
                         ScreenState.SANDBOX
                         if state[0] == MapPageMode.UNKNOWN

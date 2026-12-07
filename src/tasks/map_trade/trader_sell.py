@@ -49,6 +49,7 @@ from src.tasks.map_trade.trader_constants import (
     SALE_MARKER_SEARCH_WIDTH,
     SALE_MARKER_VERTICAL_PADDING,
     SALE_MAX_POINT,
+    SALE_MAX_REGION,
     SALE_MIN_POINT,
     SALE_NAME_FRAGMENT_MIN_CHARS,
     SALE_OCR_INTERVAL,
@@ -617,7 +618,7 @@ class SellFlowMixin:
         self.task.log_info(
             f"卖：{entry.item}出售弹窗记录库存{owned}个，当前组可购买{available}个。"
         )
-        if not self._choose_sale_quantity(entry, owned):
+        if not self._choose_sale_quantity(entry, owned, available):
             self._last_sale_reason = "未出售：安全出售数量无法选择"
             return None
         expected_selected = None
@@ -1393,6 +1394,7 @@ class SellFlowMixin:
 
     def _sale_dialog_title_identity(
         self, frame: np.ndarray, catalog: dict[str, set[str]], expected: str,
+        *, require_unique: bool = False,
     ) -> bool | None:
         """Resolve one complete title; None is unknown, False is a conflicting item."""
         _left, _top, original = relative_roi_frame(frame, SALE_DIALOG_TITLE_REGION)
@@ -1426,7 +1428,7 @@ class SellFlowMixin:
             seen_ids = set(full_ids)
             for text in texts:
                 seen_ids.update(catalog.get(self._normal(text), set()))
-            if expected in seen_ids:
+            if expected in seen_ids and (not require_unique or len(seen_ids) == 1):
                 return True
             if seen_ids - {expected}:
                 self.task.log_warning(
@@ -1565,7 +1567,35 @@ class SellFlowMixin:
                 values.append(int(digits))
         return max(values, default=None)
 
-    def _choose_sale_quantity(self, entry: CalendarEntry, owned: int) -> bool:
+    def _reread_sale_max(
+        self, entry: CalendarEntry, owned: int, available: int,
+    ) -> tuple[float, float] | None:
+        frame = self.vision.capture()
+        catalog = self._sale_title_catalog(entry)
+        identities = catalog.get(self._normal(entry.item), set())
+        if len(identities) != 1 or not self._sale_dialog_title_identity(
+            frame, catalog, next(iter(identities)), require_unique=True,
+        ):
+            return None
+        boxes = self.vision.ocr_boxes(frame, "复核出售数量按钮", relative_roi=SALE_DIALOG_REGION)
+        labels = [self.vision.simplify(str(box.name)).strip() for box in boxes]
+        body = " ".join(labels)
+        for pattern, expected in ((SALE_OWNED_PATTERN, owned), (SALE_AVAILABLE_PATTERN, available)):
+            values = pattern.findall(body)
+            if len(values) != 1 or self._quantity_from_text(values[0]) != expected:
+                return None
+        max_boxes = [box for box, label in zip(boxes, labels) if label.upper() == "MAX"]
+        if len(max_boxes) != 1 or "出售" not in labels:
+            return None
+        center = self._ocr_box_center(max_boxes[0])
+        if center is not None:
+            x, y = center[0] / frame.shape[1], center[1] / frame.shape[0]
+            left, top, right, bottom = SALE_MAX_REGION
+            if left <= x <= right and top <= y <= bottom:
+                return x, y
+        return None
+
+    def _choose_sale_quantity(self, entry: CalendarEntry, owned: int, available: int) -> bool:
         if entry.reserve > 0:
             slider_point = self._sale_slider_point(owned, entry.reserve)
             if slider_point is None:
@@ -1581,7 +1611,10 @@ class SellFlowMixin:
         if bool(self.task.config.get("出售保险", False)):
             self.task.operate_click(*SALE_MIN_POINT, after_sleep=0.5)
         else:
-            self.task.operate_click(*SALE_MAX_POINT, after_sleep=0.5)
+            self.task.operate_click(
+                *SALE_MAX_POINT, after_sleep=0.5, require_fresh_target=True,
+                retry_target=lambda: self._reread_sale_max(entry, owned, available),
+            )
         return True
 
     @staticmethod
