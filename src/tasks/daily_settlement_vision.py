@@ -66,6 +66,7 @@ STONE_STOCK_ROI = (0.881, 0.068, 0.95, 0.272)
 STONE_STOCK_FIRST_Y = 0.093
 STONE_STOCK_ROW_GAP = 0.039
 STONE_STOCK_Y_TOLERANCE = 0.014
+STONE_STOCK_MIN_PIXEL_VALUE = 110
 STONE_MAX_AMOUNT = 2_000_000
 
 REWARD_KEYWORDS = ("REWARD", "点击画面即可返回", "获得")
@@ -164,6 +165,23 @@ def stone_target(strategy: str, stock) -> str | None:
     if strategy in STONE_ORDER:
         return strategy
     return None
+
+
+def mask_dim_stone_stock_backdrop(image):
+    """Zero out dimmed modal-backdrop pixels before OCRing bright HUD numbers.
+
+    圣石库存胶囊位于弹窗暗色遮罩之上，数字为亮白色（峰值约 255）；
+    右侧可能透出被压暗的背景双倍角标（如 +100%，峰值约 60）。在 4K 原图
+    不缩放时 OCR 会把背景角标误读成多余数字，触发同槽位重复拒收。
+    """
+    if image is None or getattr(image, "size", 0) == 0:
+        return image
+    masked = image.copy()
+    if masked.ndim == 2:
+        masked[masked < STONE_STOCK_MIN_PIXEL_VALUE] = 0
+    else:
+        masked[masked[:, :, :3].max(axis=2) < STONE_STOCK_MIN_PIXEL_VALUE] = 0
+    return masked
 
 
 def parse_stone_stock(boxes, width: int, height: int):

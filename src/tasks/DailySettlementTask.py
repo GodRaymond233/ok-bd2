@@ -40,6 +40,7 @@ from src.tasks.daily_settlement_vision import (
     STONE_STOCK_ROI,
     SettlementScreen,
     double_badge_present,
+    mask_dim_stone_stock_backdrop,
     parse_stone_stock,
     pick_rice_row,
     stone_target,
@@ -385,6 +386,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         count = view.row_count(row)
         if count is None:
             return False
+        sublabel = view.row_sublabel(row) if use_max and row == ROW_STONE else None
+        max_retries = 0
         while count != wanted:
             if use_max:
                 x, expected = MAX_X, wanted
@@ -403,10 +406,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 not view.settlement_page
                 or view.paid
                 or view.row_state(row) != "active"
-                or view.row_count(row) != expected
+                or (sublabel is not None and view.row_sublabel(row) != sublabel)
             ):
                 return False
-            count = expected
+            updated = view.row_count(row)
+            if updated == expected:
+                count = expected
+                continue
+            if use_max and updated == count and max_retries < 2:
+                max_retries += 1
+                continue
+            return False
         return True
 
     def _read_rice_badges(self, view):
@@ -574,6 +584,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 to_y=bottom,
                 threshold=self._ocr_threshold(),
                 target_height=(1440 if attempt < 2 else 1800),
+                frame_processor=mask_dim_stone_stock_backdrop,
                 name="圣石洞穴库存",
             )
             stock = parse_stone_stock(boxes, view.width, view.height)

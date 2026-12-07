@@ -20,6 +20,7 @@ from src.tasks.daily_settlement_vision import (
     SettlementScreen,
     choose_least_stone,
     double_badge_present,
+    mask_dim_stone_stock_backdrop,
     parse_amount,
     parse_balance_pair,
     parse_count,
@@ -155,12 +156,61 @@ class StoneStockTest(unittest.TestCase):
         self.assertEqual({"火": 10, "水": 9, "风": 8, "光": 7, "暗": 0}, stock)
         self.assertIs(page, final)
         self.assertEqual(3, task.ocr.call_count)
+        for entry in task.ocr.call_args_list:
+            self.assertIs(entry.kwargs.get("frame_processor"), mask_dim_stone_stock_backdrop)
+
+    def test_mask_dim_stone_stock_backdrop_drops_dim_badges_and_keeps_bright_digits(self):
+        crop = np.zeros((20, 40, 3), dtype=np.uint8)
+        crop[4:14, 4:18] = (255, 255, 255)
+        crop[6:12, 18:22] = (180, 180, 180)
+        crop[8:16, 26:34] = (59, 57, 56)
+        crop[2:6, 34:39] = (95, 85, 70)
+        original = crop.copy()
+
+        masked = mask_dim_stone_stock_backdrop(crop)
+
+        np.testing.assert_array_equal(crop, original)
+        self.assertTrue(np.all(masked[4:14, 4:18] == 255))
+        self.assertTrue(np.all(masked[6:12, 18:22] == 180))
+        self.assertTrue(np.all(masked[8:16, 26:34] == 0))
+        self.assertTrue(np.all(masked[2:6, 34:39] == 0))
 
     def test_closed_modal_never_reads_background_amounts(self):
         page = SimpleNamespace(modal_page=False)
         task = SimpleNamespace(ocr=Mock())
         self.assertEqual((None, page), DailySettlementTask._read_stone_stock(task, page))
         task.ocr.assert_not_called()
+
+    def test_set_count_retries_stone_max_when_unchanged_and_rejects_overshoot_or_cave_drift(self):
+        def make_view(count, sublabel="风之洞穴·极难"):
+            return SimpleNamespace(
+                settlement_page=True,
+                paid=False,
+                row_state=lambda _row: "active",
+                row_count=lambda _row: count,
+                row_sublabel=lambda _row: sublabel,
+                row_action_point=lambda _row, _x: (0.835, 0.50),
+            )
+
+        task = object.__new__(DailySettlementTask)
+        task._click = Mock()
+        task._read = Mock(side_effect=[make_view(1), make_view(1), make_view(10)])
+        self.assertTrue(task._set_count(ROW_STONE, 10, use_max=True))
+        self.assertEqual(2, task._click.call_count)
+
+        # Overshoot beyond expected count must fail immediately without retrying MAX.
+        task._click.reset_mock()
+        task._read = Mock(side_effect=[make_view(1), make_view(12)])
+        self.assertFalse(task._set_count(ROW_STONE, 10, use_max=True))
+        self.assertEqual(1, task._click.call_count)
+
+        # Cave sublabel drift must also fail immediately.
+        task._click.reset_mock()
+        task._read = Mock(
+            side_effect=[make_view(1, "风之洞穴·极难"), make_view(1, "光明洞穴·极难")],
+        )
+        self.assertFalse(task._set_count(ROW_STONE, 10, use_max=True))
+        self.assertEqual(1, task._click.call_count)
 
 
 class SettlementFlowTest(unittest.TestCase):
