@@ -39,10 +39,6 @@ REFERENCE_HEIGHT = FHD_1080.height
 HD720_REFERENCE_WIDTH = HD_720.width
 HD720_REFERENCE_HEIGHT = HD_720.height
 SQUARE_HOME_POINT = (1797 / REFERENCE_WIDTH, 63 / REFERENCE_HEIGHT)
-# 主页右下角「返回战场 F」右边那格卡带入口（P），点开就是带类别标签的卡带列表。
-CARTRIDGE_LIST_ENTRY_POINT = (0.900, 0.911)
-CARTRIDGE_COLLECTION_TITLE_ROI = (220, 20, 245, 65)
-CARTRIDGE_COLLECTION_SCROLL_POINT = (0.52, 0.55)
 # The dispatch notice sits in the right-center task column; slot 5 in the
 # lower action wheel is outside this candidate-center region.
 SQUARE_NOTICE_CANDIDATE_CENTER_ROI = (0.68, 0.75, 0.80, 0.92)
@@ -202,18 +198,30 @@ class SquareGoddessTask(BaseBD2Task):
         return True
 
     def _enter_square_from_home(self) -> bool:
-        self.info_set("当前阶段", "打开卡带列表")
-        if not self._is_cartridge_collection(self.capture_frame()):
-            if not self._wait_for_cartridge_home():
-                self.log_info("广场女神像：未确认主页，停止进入梦幻广场。")
-                return False
-            if not self._open_cartridge_list():
-                self.log_info("广场女神像：未能从主页打开卡带列表。")
-                return False
+        self.info_set("当前阶段", "打开卡带快速切换")
+
+        def click_quick_switch():
+            return self.click_relocating_unsent(
+                lambda: self._click_template_until(
+                    QUICK_SWITCH_TEMPLATE,
+                    timeout=float(self.config.get("快速卡带等待秒数", 10.0)),
+                    name="快速切换按钮",
+                    after_sleep=0.0,
+                    stabilize=True,
+                )
+            )
+
+        if not self.open_cartridge_quick_switcher(
+            ensure_home=self._wait_for_cartridge_home,
+            click_quick_switch=click_quick_switch,
+            confirm_quick_switch_page=self._wait_for_quick_switch_page,
+        ):
+            self.log_info("广场女神像：未能从主页打开卡带快速切换页面。")
+            return False
 
         self.info_set("当前阶段", "选择梦幻广场卡带")
         if not self._open_square_cartridge():
-            self.log_info("广场女神像：卡带选择页中没有找到梦幻广场卡带。")
+            self.log_info("广场女神像：卡带快速切换页中没有找到梦幻广场卡带。")
             self._save_flow_diagnostic("square_cartridge_not_found")
             return False
 
@@ -238,19 +246,6 @@ class SquareGoddessTask(BaseBD2Task):
     def _wait_for_cartridge_home(self, interval: float = 0.35) -> bool:
         return self.prepare_home("广场入口", interval=interval, recover=False)
 
-    def _open_cartridge_list(self) -> bool:
-        """主页右下角的卡带入口（P）直接打开卡带列表，不再经过卡带场景。"""
-        self.click_relocating_unsent(
-            lambda: self.operate_click(*CARTRIDGE_LIST_ENTRY_POINT, after_sleep=0.0)
-        )
-        return self._wait_for_quick_switch_page()
-
-    def _is_cartridge_collection(self, frame) -> bool:
-        title = self._ocr_text(
-            frame, name="游戏卡珍藏集标题", roi=CARTRIDGE_COLLECTION_TITLE_ROI
-        )
-        return "游戏卡珍藏集" in normalize_ocr_text(title)
-
     def _wait_for_quick_switch_page(self, interval: float = 0.5) -> bool:
         self.info_set("当前阶段", "确认卡带选择页")
         self.sleep(1.0)
@@ -260,9 +255,6 @@ class SquareGoddessTask(BaseBD2Task):
         last_text = ""
         while self._active_time(monotonic) <= end_at:
             frame = self.capture_frame()
-            if self._is_cartridge_collection(frame):
-                self.info_set("卡带选择页 OCR", "游戏卡珍藏集")
-                return True
             text = self._ocr_text(frame, name="卡带选择页")
             last_text = text or last_text
             match_count = sum(
@@ -289,8 +281,6 @@ class SquareGoddessTask(BaseBD2Task):
 
     def _open_square_cartridge(self) -> bool:
         frame = self.capture_frame()
-        if self._is_cartridge_collection(frame):
-            return self._search_square_collection(frame)
         if self._click_square_card(frame):
             return True
         point = self._text_point(LIFE_GAMEPLAY_CATEGORY_LABEL)
@@ -303,105 +293,6 @@ class SquareGoddessTask(BaseBD2Task):
                 return True
             self.sleep(0.4)
         return False
-
-    def _search_square_collection(self, frame) -> bool:
-        # 生活玩法卡带靠近列表底部，先向下找，再向上回扫。
-        for amount in (0, -3, -3, -3, 3, 3, 3, 3):
-            if amount:
-                if not self.click_relocating_unsent(
-                    lambda: self._scroll_square_collection(amount)
-                ):
-                    return False
-                frame = self.capture_frame()
-                if not self._is_cartridge_collection(frame):
-                    return False
-            point = self._collection_square_card_point(frame)
-            if point is None:
-                continue
-            self.sleep(0.35)
-            if self.click_relocating_unsent(lambda: self._click_stable_collection_card(point)):
-                return True
-        return False
-
-    def _scroll_square_collection(self, amount: int) -> bool:
-        if not self._is_cartridge_collection(self.capture_frame()):
-            return False
-        self.info_set("当前阶段", "向下查找梦幻广场卡带" if amount < 0 else "向上查找梦幻广场卡带")
-        self.scroll_client(CARTRIDGE_COLLECTION_SCROLL_POINT, amount, after_sleep=0.7)
-        return True
-
-    def _click_stable_collection_card(self, previous_point: tuple[float, float]) -> bool:
-        def locate():
-            frame = self.capture_frame()
-            if not self._is_cartridge_collection(frame):
-                return None
-            point = self._collection_square_card_point(frame)
-            if point is not None and max(
-                abs(a - b) for a, b in zip(point, previous_point)
-            ) <= 0.008:
-                return point
-            return None
-
-        point = locate()
-        if point is None:
-            return False
-        self.operate_click(*point, require_fresh_target=True)
-        return True
-
-    def _collection_square_card_point(self, frame) -> tuple[float, float] | None:
-        point = self._square_card_point(frame)
-        if point is not None:
-            return point
-
-        # 「游戏中」的遮罩会挡住卡面模板。读取相邻的两行标题以区分梦幻广场和梦幻领地。
-        height, width = frame.shape[:2]
-        left, top, right, bottom = SQUARE_CARTRIDGE_TEMPLATE.relative_roi
-        points = []
-        try:
-            titles = self.ocr(
-                x=left, y=top, to_x=right, to_y=bottom, frame=frame,
-                threshold=0.75, name="广场卡带标题", log=False,
-            )
-            for title in titles:
-                text = normalize_ocr_text(title.name, alnum_only=True)
-                if text == "fantasiasquare" or (
-                    text == "fantasia" and self._has_square_card_subtitle(frame, title)
-                ):
-                    points.append((
-                        (title.x + title.width / 2) / width,
-                        (title.y + title.height / 2) / height,
-                    ))
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self.info_set("广场卡带 OCR 错误", str(exc))
-            return None
-
-        if len(points) == 1:
-            self.info_set("广场卡带", "OCR 确认 FANTASIA SQUARE")
-            return points[0]
-        return None
-
-    def _has_square_card_subtitle(self, frame, title) -> bool:
-        height, width = frame.shape[:2]
-        left, top, right, bottom = SQUARE_CARTRIDGE_TEMPLATE.relative_roi
-        x1 = max(round(left * width), round(title.x - title.width * 0.25))
-        y1 = max(round(top * height), round(title.y - title.height * 0.35))
-        x2 = min(round(right * width), round(title.x + title.width * 1.25))
-        y2 = min(round(bottom * height), round(title.y + title.height * 3))
-        patch = frame[y1:y2, x1:x2]
-        if patch.size == 0:
-            return False
-        scale = max(1.0, min(2.5, 2160 / height))
-        if scale > 1:
-            patch = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        lines = self.ocr(frame=patch, threshold=0.75, name="广场卡带副标题", log=False)
-        return any(
-            line.y > (title.y - y1 + title.height * 0.4) * scale
-            and normalize_ocr_text(line.name, alnum_only=True)
-            in {"square", "souare", "stuare", "tuare"}
-            for line in lines
-        )
 
     def _square_card_point(self, frame) -> tuple[float, float] | None:
         result = self._match(frame, SQUARE_CARTRIDGE_TEMPLATE)
