@@ -43,8 +43,10 @@ MAX_X = 0.835
 MIN_X = 0.554
 SETTINGS_X = 0.342
 COUNT_X = (0.665, 0.728)
-# 次数行比行标题低约 0.042 帧高；次数文本与标题同一水平线。
+# 次数行比行标题低约 0.042 帧高；MIN/MAX 胶囊按钮比左侧设置条略低，
+# 点到按钮下半区（+0.050）才能稳定命中；次数文本与标题同一水平线。
 ACTION_OFFSET_Y = 0.042
+COUNT_ACTION_OFFSET_Y = 0.050
 COUNT_OFFSET_Y = 0.002
 SUBLABEL_OFFSET_Y = 0.041
 
@@ -75,6 +77,7 @@ STONE_STOCK_ROI = (0.881, 0.068, 0.95, 0.272)
 STONE_STOCK_FIRST_Y = 0.093
 STONE_STOCK_ROW_GAP = 0.039
 STONE_STOCK_Y_TOLERANCE = 0.014
+STONE_STOCK_MIN_PIXEL_VALUE = 110
 STONE_MAX_AMOUNT = 2_000_000
 
 REWARD_KEYWORDS = ("REWARD", "点击画面即可返回", "获得")
@@ -187,6 +190,23 @@ def stone_target(strategy: str, stock) -> str | None:
     return None
 
 
+def mask_dim_stone_stock_backdrop(image):
+    """Zero out dimmed modal-backdrop pixels before OCRing bright HUD numbers.
+
+    圣石库存胶囊位于弹窗暗色遮罩之上，数字为亮白色（峰值约 255）；
+    右侧可能透出被压暗的背景双倍角标（如 +100%，峰值约 60）。在 4K 原图
+    不缩放时 OCR 会把背景角标误读成多余数字，触发同槽位重复拒收。
+    """
+    if image is None or getattr(image, "size", 0) == 0:
+        return image
+    masked = image.copy()
+    if masked.ndim == 2:
+        masked[masked < STONE_STOCK_MIN_PIXEL_VALUE] = 0
+    else:
+        masked[masked[:, :, :3].max(axis=2) < STONE_STOCK_MIN_PIXEL_VALUE] = 0
+    return masked
+
+
 def parse_stone_stock(boxes, width: int, height: int):
     """Require a unique quantity in each of the five cave inventory slots."""
     left, top, right, bottom = STONE_STOCK_ROI
@@ -296,7 +316,8 @@ class SettlementScreen:
         row = self.row(name)
         if row is None:
             return None
-        return (x, row[1] + ACTION_OFFSET_Y)
+        offset_y = COUNT_ACTION_OFFSET_Y if x in (MIN_X, MAX_X) else ACTION_OFFSET_Y
+        return (x, row[1] + offset_y)
 
     def row_count(self, name: str):
         row = self.row(name)

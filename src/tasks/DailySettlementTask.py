@@ -38,6 +38,7 @@ from src.tasks.daily_settlement_vision import (
     STONE_STOCK_ROI,
     SettlementScreen,
     double_badge_present,
+    mask_dim_stone_stock_backdrop,
     parse_stone_stock,
     pick_rice_row,
     stone_cave_identity,
@@ -376,22 +377,27 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return None
         target = (element, difficulty)
 
-        def select_max():
-            view = self._read()
-            point = view.row_action_point(ROW_STONE, MAX_X)
-            if not view.settlement_page or view.modal_page or point is None:
-                return False
-            if stone_cave_identity(view.row_sublabel(ROW_STONE)) != target:
-                return False
-            self._click(point, name="每日结算 圣石洞穴 MAX")
-            return True
+        view = None
+        count = None
+        for _ in range(3):
+            def select_max():
+                fresh = self._read()
+                point = fresh.row_action_point(ROW_STONE, MAX_X)
+                if not fresh.settlement_page or fresh.modal_page or point is None:
+                    return False
+                if stone_cave_identity(fresh.row_sublabel(ROW_STONE)) != target:
+                    return False
+                self._click(point, name="每日结算 圣石洞穴 MAX")
+                return True
 
-        if not self.click_relocating_unsent(select_max):
-            self._stop("未确认圣石洞穴行与目标一致")
-            return None
-        self.sleep(0.8)
-        view = self._read()
-        count = view.row_count(ROW_STONE)
+            if not self.click_relocating_unsent(select_max):
+                self._stop("未确认圣石洞穴行与目标一致")
+                return None
+            self.sleep(0.8)
+            view = self._read()
+            count = view.row_count(ROW_STONE)
+            if count is not None and count > 0:
+                break
         self.info_set("每日结算火把次数", str(count))
         if count is None or count <= 0:
             self._stop("圣石洞穴点 MAX 后次数仍为 0")
@@ -412,6 +418,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             boxes = self.ocr(
                 frame=view.frame, x=left, y=top, to_x=right, to_y=bottom,
                 threshold=self._ocr_threshold(), target_height=(1440 if attempt < 2 else 1800),
+                frame_processor=mask_dim_stone_stock_backdrop,
                 name="圣石洞穴库存",
             )
             stock = parse_stone_stock(boxes, view.width, view.height)

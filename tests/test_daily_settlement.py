@@ -18,6 +18,7 @@ from src.tasks.daily_settlement_vision import (
     SettlementScreen,
     choose_least_stone,
     double_badge_present,
+    mask_dim_stone_stock_backdrop,
     parse_amount,
     parse_balance_pair,
     parse_count,
@@ -167,6 +168,24 @@ class StoneStockTest(unittest.TestCase):
         self.assertEqual({"火": 10, "水": 9, "风": 8, "光": 7, "暗": 0}, stock)
         self.assertIs(page, final)
         self.assertEqual(3, task.ocr.call_count)
+        for call in task.ocr.call_args_list:
+            self.assertIs(call.kwargs.get("frame_processor"), mask_dim_stone_stock_backdrop)
+
+    def test_mask_dim_stone_stock_backdrop_drops_dim_badges_and_keeps_bright_digits(self):
+        crop = np.zeros((20, 40, 3), dtype=np.uint8)
+        crop[4:14, 4:18] = (255, 255, 255)      # bright foreground HUD digit
+        crop[6:12, 18:22] = (180, 180, 180)     # anti-aliased digit edge
+        crop[8:16, 26:34] = (59, 57, 56)        # dimmed +100% backdrop badge
+        crop[2:6, 34:39] = (95, 85, 70)         # nearby brighter dimmed backdrop
+        original = crop.copy()
+
+        masked = mask_dim_stone_stock_backdrop(crop)
+
+        np.testing.assert_array_equal(crop, original)
+        self.assertTrue(np.all(masked[4:14, 4:18] == 255))
+        self.assertTrue(np.all(masked[6:12, 18:22] == 180))
+        self.assertTrue(np.all(masked[8:16, 26:34] == 0))
+        self.assertTrue(np.all(masked[2:6, 34:39] == 0))
 
     def test_expands_collapsed_inventory_once_then_reads_all_rows(self):
         frame = np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8)
@@ -301,6 +320,39 @@ class SettlementTorchFlowTest(unittest.TestCase):
         task._click.reset_mock()
         self.assertIsNone(DailySettlementTask._spend_torches(task, 60))
         task._click.assert_not_called()
+
+    def test_stone_max_retries_when_first_click_leaves_zero(self):
+        modal = object()
+        zero_view = SimpleNamespace(
+            settlement_page=True, modal_page=False, row_action_point=Mock(return_value=(.83, .50)),
+            row_count=Mock(return_value=0), row_sublabel=Mock(return_value="风之洞穴·极难"),
+        )
+        ten_view = SimpleNamespace(
+            settlement_page=True, modal_page=False, row_action_point=Mock(return_value=(.83, .50)),
+            row_count=Mock(return_value=10), row_sublabel=Mock(return_value="风之洞穴·极难"),
+        )
+        task = SimpleNamespace(
+            config={}, info_set=Mock(), _open_stone_settings=Mock(return_value=modal),
+            _read_stone_stock=Mock(
+                return_value=({"火": 14, "水": 13, "风": 12, "光": 14, "暗": 15}, modal),
+            ),
+            _select_cave=Mock(return_value="极难"),
+            _read=Mock(side_effect=[zero_view, zero_view, zero_view, ten_view]),
+            _click=Mock(), _stop=Mock(), sleep=Mock(),
+            click_relocating_unsent=lambda callback: callback(),
+        )
+        self.assertEqual((("风", "极难"), 10), DailySettlementTask._spend_torches(task, 60))
+        self.assertEqual(2, task._click.call_count)
+        task._stop.assert_not_called()
+
+    def test_row_action_point_aims_lower_half_for_min_and_max(self):
+        page = screen(box("圣石洞穴", x=.18, y=.457))
+        settings_pt = page.row_action_point(ROW_STONE, .342)
+        min_pt = page.row_action_point(ROW_STONE, .554)
+        max_pt = page.row_action_point(ROW_STONE, .835)
+        self.assertAlmostEqual(settings_pt[1], .457 + .042, places=3)
+        self.assertAlmostEqual(min_pt[1], .457 + .050, places=3)
+        self.assertAlmostEqual(max_pt[1], .457 + .050, places=3)
 
     def test_submit_saves_checked_plan_and_never_uses_a_changed_cave(self):
         for cave in ("黑暗洞穴·极难", "光明洞穴·极难", "黑暗洞穴·困难"):
