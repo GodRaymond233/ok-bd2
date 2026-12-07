@@ -20,7 +20,7 @@ MAX_PASS_TABS = 3
 
 class MissionRewardTask(MailboxTaskBase):
     title = "每日及每周奖励"
-    description_text = "依次领取每日、每周任务奖励和赛季、角色通行证奖励，最后领取邮件并返回主页。"
+    description_text = "每日与每周任务奖励可在每日结算合领，随后按设置领取通行证奖励和邮件。"
     task_icon = TaskIcon.CERTIFICATE
     recheck_in_batch = True
     ocr_threshold_key = "奖励 OCR 阈值"
@@ -36,8 +36,8 @@ class MissionRewardTask(MailboxTaskBase):
         })
         self.config_description.update({
             "启用": "领取已完成任务的奖励，不执行尚未完成的任务。",
-            "领取每日奖励": "检查每日任务页的全部获得按钮。",
-            "领取每周奖励": "每次均检查每周任务页，领取本周后来新增的奖励。",
+            "领取每日奖励": "与每周奖励同时开启时在每日结算合领。单独开启时只领每日任务。",
+            "领取每周奖励": "与每日奖励同时开启时在每日结算合领。单独开启时只领每周任务。",
             "领取赛季通行证奖励": (
                 "用全部获得领取赛季与角色通行证的等级奖励和任务经验，跳过指南通行证。"
             ),

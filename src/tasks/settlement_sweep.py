@@ -9,11 +9,19 @@ from src.tasks.daily_settlement_vision import SettlementScreen
 from src.tasks.mission_rewards import reward_popup
 
 
-def _row_button(view, name, action):
-    _, title = view.find(r".{0,2}" + name + r".{0,2}", (.12, .10, .38, .89))
-    if title is None:
-        return None
-    _, point = view.find(f"{action}|完成", (.89, title[1] - .012, .95, title[1] + .064))
+def _row_button(task, view, title, action):
+    y = title[1]
+    bounds = (.89, y - .012, .95, y + .064)
+    pattern = f"{action}|完成"
+    _, point = view.find(pattern, bounds)
+    if point is None and not any(text in (action, "完成") for text, _, _ in view.labels_in(bounds)):
+        # Small grey lettering can disappear in the full-page OCR.
+        boxes = task.ocr(
+            frame=view.frame, x=.886, y=y - .022, to_x=.956, to_y=y + .078,
+            target_height=2 * view.height, threshold=float(task.config.get("奖励 OCR 阈值", .55)),
+            log=False, name="结算奖励行按钮",
+        )
+        _, point = SettlementScreen(view.frame, boxes).find(pattern, bounds)
     if point is None:
         return None
     x, y = point
@@ -28,7 +36,7 @@ def _row_button(view, name, action):
 
 
 def sweep_reward_rows(task):
-    """True on verified sweep, None for legacy fallback, False on uncertain claim."""
+    """True for verified missions, None for a missing entry/row, False on uncertainty."""
     def read():
         frame, boxes = task._read_reward_frame()
         return SettlementScreen(frame, boxes)
@@ -43,15 +51,19 @@ def sweep_reward_rows(task):
         return None
     task.operate_click(*entry, name="每日结算扫尾", after_sleep=.6)
     pending = None
-    dismissed = False
+    awaiting_popup = False
+    mission_seen = False
     completed = set()
     deadline = monotonic() + 40
+    extra_search_until = deadline
     while monotonic() < deadline:
         view = read()
         dismiss = reward_popup(view.frame, view.boxes)
-        if pending and dismiss and not dismissed:
+        if dismiss is None and not view.paid:
+            dismiss = view.reward_dismiss
+        if awaiting_popup and dismiss:
             task.operate_click(*dismiss, name="关闭扫尾奖励", after_sleep=.6)
-            dismissed = True
+            awaiting_popup = False
             continue
         if view.paid:
             return False
@@ -59,30 +71,51 @@ def sweep_reward_rows(task):
             task.sleep(.4)
             continue
         scroll = True
-        for name, action in (("玩法奖励", "结算"), ("任务奖励", "领取")):
-            if name in completed or (pending and pending != name):
+        for name, title_pattern, action in (
+            ("任务奖励", "任务奖励", "领取"),
+            ("玩法奖励", "(?:游戏内容奖励|玩法奖励|内容奖励)", "结算"),
+        ):
+            if name in completed:
                 continue
-            button = _row_button(view, name, action)
+            _, title = view.find(f".{{0,2}}{title_pattern}.{{0,2}}", (.12, .10, .38, .89))
+            if title is None:
+                continue
+            if name == "任务奖励":
+                mission_seen = True
+            button = _row_button(task, view, title, action)
             if button is None:
                 continue
             point, enabled = button
             if not enabled:
                 completed.add(name)
-                pending = None
+                if pending == name:
+                    pending = None
+                if name == "任务奖励":
+                    task.info_set("任务奖励", "每日、每周当前可领取奖励已领完")
+                    extra_search_until = monotonic() + 5
+                else:
+                    task.info_set("玩法奖励", "当前可领取奖励已领完")
             elif pending is None:
                 pending = name
-                dismissed = False
+                awaiting_popup = True
                 task.operate_click(*point, name=name, after_sleep=.65)
+            elif pending != name:
+                continue
             scroll = False
             break
         if len(completed) == 2:
-            return bool(return_from_challenge(task))
-        if scroll:
-            if view.contains("助手工作情况") and not pending:
+            break
+        if scroll and not pending:
+            if view.contains("助手工作情况") or monotonic() >= extra_search_until:
                 break
             task.scroll_client((.60, .64), -4, count=2, after_sleep=.5)
         else:
             task.sleep(.35)
-    if pending or not return_from_challenge(task):
+    if "玩法奖励" not in completed:
+        task.info_set("玩法奖励", "领取结果未确认" if pending == "玩法奖励" else "本次未确认")
+    mission_done = "任务奖励" in completed
+    if not mission_done and (mission_seen or pending):
         return False
-    return None
+    if not return_from_challenge(task):
+        return False
+    return True if mission_done else None

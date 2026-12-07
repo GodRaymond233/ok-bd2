@@ -1,6 +1,7 @@
 import importlib
 import json
 import unittest
+from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -247,9 +248,7 @@ class MissionRewardVisionTest(unittest.TestCase):
 
 
 class MissionRewardFlowTest(unittest.TestCase):
-    def test_settlement_sweep_relocates_rewards_and_never_submits_hunt_rows(self):
-        from src.tasks.settlement_sweep import sweep_reward_rows
-
+    def test_settlement_rows_route_missions_before_passes_and_mail(self):
         def screen(rows):
             frame = np.full((720, 1280, 3), 48, np.uint8)
             labels = []
@@ -269,14 +268,56 @@ class MissionRewardFlowTest(unittest.TestCase):
         home, labels = screen([])
         labels.append(box("每日结算", 110, 159, 62, 15))
         first = screen([("玩法奖励", "结算", .6, True), ("任务奖励", "领取", .72, True)])
-        second = screen([("任务奖励", "领取", .30, True), ("玩法奖励", "完成", .70, False)])
+        second = screen([("任务奖励", "领取", .30, False), ("玩法奖励", "结算", .70, True)])
         done = screen([("任务奖励", "领取", .30, False), ("玩法奖励", "完成", .70, False)])
-        task = Mock()
-        task._read_reward_frame.side_effect = [(home, labels), first, second, second, done]
-        with patch("src.tasks.settlement_sweep.return_from_challenge", return_value=True):
-            self.assertTrue(sweep_reward_rows(task))
-        actions = [click.kwargs["name"] for click in task.operate_click.call_args_list]
-        self.assertEqual(["每日结算扫尾", "玩法奖励", "任务奖励"], actions)
+        grey = screen([("任务奖励", "领取", .72, False)])
+        active = screen([("任务奖励", "领取", .72, True)])
+        unreadable = screen([("任务奖励", "?", .72, False)])
+        extra = screen([("游戏内容奖励", "结算", .60, True)])
+        bottom = screen([("助手工作情况", "结算", .6, True)])
+        popup = screen([])
+        popup[1].extend([box("REWARD", 590, 182, 100, 25),
+                         box("点击画面即可返回。", 515, 654, 250, 28)])
+        for pages, reaches_home, success, fallback, actions in (
+            ([first, second, second, done], True, True, False, ["任务奖励", "玩法奖励"]),
+            ([grey], True, True, False, []),
+            ([active, grey, popup, grey], True, True, False, ["任务奖励", "关闭扫尾奖励"]),
+            ([grey, extra, bottom], True, True, False, ["玩法奖励"]),
+            ([extra, grey, bottom], True, True, False, ["玩法奖励"]),
+            ([bottom], True, True, True, []),
+            ([active, bottom], True, False, False, ["任务奖励"]),
+            ([unreadable, bottom], True, False, False, []),
+            ([grey], False, False, False, []),
+        ):
+            with self.subTest(actions=actions, fallback=fallback, success=success):
+                task, clock = Mock(), FakeClock()
+                task.config = {}
+                task.ocr.return_value = []
+                task._fail.return_value = False
+                task.sleep.side_effect = clock.sleep
+                task.scroll_client.side_effect = lambda *a, **k: clock.sleep(.5)
+                task._read_reward_frame.side_effect = chain(
+                    [(home, labels)], pages, repeat(pages[-1]),
+                )
+                with (patch("src.tasks.settlement_sweep.monotonic", clock),
+                      patch("src.tasks.settlement_sweep.return_from_challenge",
+                            return_value=reaches_home)):
+                    self.assertIs(MissionRewardTask.run(task), success)
+                self.assertEqual(["每日结算扫尾", *actions],
+                                 [c.kwargs["name"] for c in task.operate_click.call_args_list])
+                self.assertEqual([call(list(SECTIONS))] if fallback else [],
+                                 task._claim_missions.call_args_list)
+                self.assertEqual(int(success), task._claim_season_passes.call_count)
+                self.assertEqual(int(success), task._claim_mail.call_count)
+
+    def test_single_mission_setting_claims_only_the_selected_tab(self):
+        for index, key in enumerate(("领取每日奖励", "领取每周奖励")):
+            with self.subTest(disabled=key):
+                task = Mock()
+                task.config = {key: False, "领取赛季通行证奖励": False, "领取邮件": False}
+                self.assertTrue(MissionRewardTask.run(task))
+                task._claim_missions.assert_called_once_with([SECTIONS[1 - index]])
+                task._read_reward_frame.assert_not_called()
 
     def make_task(self, views, **config):
         task = object.__new__(MissionRewardTask)
