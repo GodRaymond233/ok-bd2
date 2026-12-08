@@ -205,8 +205,6 @@ config = {
     "about": """
         <p>本软件免费开源，供个人学习 Python、计算机视觉和界面自动化使用。</p>
         <p>使用前请了解游戏服务条款及账号风险，自行决定是否启用自动化。</p>
-        <p>本软件使用 MiSans 字体。MiSans © 小米科技有限责任公司。
-        字体许可协议随附于 assets/fonts/LICENSE.txt。</p>
     """,
     "log_file": "logs/ok-bd2.log",
     "error_log_file": "logs/ok-bd2_error.log",
