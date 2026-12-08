@@ -25,7 +25,7 @@ REFERENCE_HEIGHT = 1080
 SETTLEMENT_ENTRY_REFERENCE_POINT = (165, 260)
 BACK_POINT = (0.09, 0.046)
 TITLE_ROI = (0.07, 0.005, 0.26, 0.065)
-TOP_BAR_ROI = (0.60, 0.005, 0.99, 0.065)
+TOP_BAR_ROI = (0.45, 0.018, 0.90, 0.072)
 ROW_LABEL_ROI = (0.09, 0.09, 0.38, 0.90)
 
 ROW_HUNT = "狩猎场"
@@ -385,24 +385,51 @@ class SettlementScreen:
         bounds = (0.09, row[1] + 0.020, 0.30, row[1] + 0.060)
         return " ".join(text for text, _, _ in self.labels_in(bounds))
 
-    def balances(self):
+    def resource_balances(self):
         if top_banner_present(self.frame) or self.modal_page:
             return None
-        values = []
-        for left, right, cap in ((0.717, 0.795, 180), (0.797, 0.867, 60)):
-            pairs = [
-                parse_balance_pair(text)
-                for text, _, _ in self.labels_in((left, 0.022, right, 0.065))
-                if "/" in text
-            ]
-            if len(pairs) != 1 or pairs[0] is None or pairs[0][1] != cap:
-                return None
-            values.append(pairs[0][0])
-        return tuple(values)
+        left, top, right, bottom = TOP_BAR_ROI
+        labels = []
+        for box in self.boxes:
+            x = (box.x + box.width / 2) / self.width
+            y = (box.y + box.height / 2) / self.height
+            if left < x < right and top < y < bottom:
+                text = re.sub(r"\s*/\s*", "/", box.name.replace("／", "/"))
+                labels.append((text, x, y))
+        labels.sort(key=lambda label: label[1])
+        pairs = {180: [], 60: []}
+        base = []
+        for text, x, _ in labels:
+            for match in re.finditer(r"([0-9][0-9,.]*)/(180|60)(?![0-9])", text):
+                pairs[int(match[2])].append((int(re.sub(r"[,.]", "", match[1])), x))
+                # OCR may merge the medicine count with the rice capsule.
+                if match[2] == "180" and match.start():
+                    number = parse_amount(text[:match.start()].replace(".", ","))
+                    if number is not None:
+                        base.append(number)
+        if any(len(values) != 1 for values in pairs.values()):
+            return None
+        rice, torch = pairs[180][0], pairs[60][0]
+        if rice[1] > torch[1]:
+            return None
+        for text, x, _ in labels:
+            if x < rice[1] and "/" not in text and ":" not in text:
+                number = parse_amount(text.replace(".", ","))
+                if number is not None:
+                    base.append(number)
+        result = {"rice": rice[0], "torch": torch[0]}
+        if len(base) == 1:
+            result["base"] = base[0]
+        return result
+
+    def balances(self):
+        values = self.resource_balances()
+        return (values["rice"], values["torch"]) if values is not None else None
 
     def torch_balance(self):
-        match, _ = self.find(r"(\d+)/60", (0.797, 0.022, 0.867, 0.065))
-        return int(match[1]) if match else None
+        pairs = [pair[0] for text, _, _ in self.labels_in(TOP_BAR_ROI)
+                 if (pair := parse_balance_pair(text)) is not None and pair[1] == 60]
+        return pairs[0] if len(pairs) == 1 else None
 
     @property
     def modal_name(self):

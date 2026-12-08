@@ -43,6 +43,7 @@ from src.tasks.daily_settlement_vision import (
     SettlementScreen,
     double_badge_present,
     mask_dim_stone_stock_backdrop,
+    parse_amount,
     parse_stone_stock,
     pick_rice_row,
     stone_target,
@@ -251,7 +252,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if ready is None:
             return self._stop("未确认免费米饭和火把，稍后可重试")
         view, balances = ready
-        initial = {} if view.button_enabled is False else self._costs(view)
+        if view.button_enabled is False:
+            initial = {}
+        else:
+            view, initial = self._read_costs(view)
         if initial is None or initial.get("base", 30) != 30:
             return self._stop("未确认入页成本栏")
         baseline = {k: v for k, v in initial.items() if k == "base"}
@@ -259,9 +263,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if not self._set_count(row, 0):
                 return self._stop(f"{row} 未确认归零")
         cleared = self._read()
-        clear_cost = (
-            {} if cleared.button_enabled is False and not baseline else self._costs(cleared)
-        )
+        if cleared.button_enabled is False and not baseline:
+            clear_cost = {}
+        else:
+            cleared, clear_cost = self._read_costs(cleared)
         if clear_cost != baseline:
             return self._stop("归零后仍有未确认的结算成本")
         self.info_set("每日结算米饭", str(balances[0]))
@@ -320,6 +325,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 name="结算页脚",
             )
             view = SettlementScreen(frame, [*boxes, *footer])
+        if view.settlement_page:
+            top = self.ocr(
+                frame=frame, x=.45, y=.018, to_x=.90, to_y=.072,
+                target_height=1080, threshold=self._ocr_threshold(),
+                name="结算持有物资", log=False,
+            )
+            boxes = [box for box in view.boxes if not (
+                .45 < (box.x + box.width / 2) / view.width < .90
+                and .018 < (box.y + box.height / 2) / view.height < .072
+            )]
+            view = SettlementScreen(frame, [*boxes, *top])
         return view
 
     def _wait_page(self, predicate, timeout: float):
@@ -439,6 +455,16 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return footer_costs(
             view, lambda crops: self.executor.ocr_lib().ocr(crops, det=False, cls=False)[0]
         )
+
+    def _read_costs(self, view):
+        for attempt in range(3):
+            costs = self._costs(view)
+            if costs is not None or view.paid or not view.settlement_page:
+                return view, costs
+            if attempt < 2:
+                self.sleep(.4)
+                view = self._read()
+        return view, None
 
     def _set_count(self, row, wanted, *, use_max=False):
         view = self._read()
@@ -644,9 +670,16 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         # Read the price for one first; the MAX frame must retain that unit price.
         if not self._set_count(ROW_STONE, 1):
             return self._plan_error("未确认一次圣石狩猎")
-        view = self._read()
-        costs = self._costs(view)
+        view, costs = self._read_costs(self._read())
         unit = costs.get("torch") if costs else None
+        if (costs is None and view.settlement_page and view.button_enabled is True and not view.paid
+                and view.row_state(ROW_STONE) == "active" and view.row_count(ROW_STONE) == 1
+                and all(view.row_count(row) == 0 for row in RICE_ROWS)):
+            y = view.row(ROW_STONE)[1]
+            prices = {amount for text, _, _ in view.labels_in((.905, y - .015, .94, y + .03))
+                      if (amount := parse_amount(text)) is not None and 0 < amount <= torch_before}
+            if len(prices) == 1:
+                unit = prices.pop()
         if not unit or unit > torch_before:
             return self._plan_error("未能从成本栏确认免费火把单价")
         once = self.config.get("每日结算火把分配", "用完可用火把") == "只刷一次"
@@ -901,6 +934,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if not read:
                 return False
             view, before = read
+            balance_view = view
+            view, costs = self._read_costs(view)
             if (
                 before != balances
                 or rice_cost > before[0]
@@ -911,7 +946,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     for row, parts in self._rice_labels.items()
                     for part in parts
                 )
-                or self._costs(view) != expected
+                or costs != expected
+                or (view is not balance_view and view.balances() != before)
                 or (cave and cave_identity(view.row_sublabel(ROW_STONE)) != cave)
                 or view.paid
                 or str(run_history.day_start_ts()) != self._scope
