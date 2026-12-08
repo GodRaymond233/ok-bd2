@@ -268,6 +268,10 @@ def _run_application(arguments, config_loader, configure) -> None:
             from src.compat.scheduled_tasks import resolve_schedule, wait_through_login
 
             selector = resolve_schedule(selector, config)
+        if not headless:
+            from src.compat.text_rendering import install_text_rendering_policy
+
+            install_text_rendering_policy()
         engine = ok.OK(config)
         if arguments.task is None:
             if not headless:
