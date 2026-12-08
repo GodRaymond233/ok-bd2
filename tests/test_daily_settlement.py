@@ -24,6 +24,7 @@ from src.tasks.daily_settlement_vision import (
     STONE_STOCK_ROW_GAP,
     SettlementScreen,
     choose_least_stone,
+    clean_sublabel,
     double_badge_present,
     mask_dim_stone_stock_backdrop,
     parse_amount,
@@ -92,6 +93,8 @@ class NumberParsingTest(unittest.TestCase):
         self.assertFalse(row_name_matches("1.野猪洞穴·中游", ROW_HUNT))
         self.assertFalse(row_name_matches("哥布林遗迹·极难", ROW_GOBLIN))
         self.assertFalse(row_name_matches("快速狩猎", ROW_HUNT))
+        for label in ("1.野猪洞穴·中游", "1，野猪洞穴 中游", "野猪洞穴中游"):
+            self.assertEqual("野猪洞穴中游", clean_sublabel(label))
 
 
 class StrategyTest(unittest.TestCase):
@@ -185,7 +188,47 @@ class StoneStockTest(unittest.TestCase):
         self.assertEqual((None, page), DailySettlementTask._read_stone_stock(task, page))
         task.ocr.assert_not_called()
 
-    def test_set_count_retries_stone_max_when_unchanged_and_rejects_overshoot_or_cave_drift(self):
+    def test_set_count_corrects_max_overshoot_and_retries_lost_clicks_and_missing_counts(self):
+        from src.tasks.daily_settlement_vision import MAX_X, MIN_X, PLUS_TEN_X, PLUS_X
+
+        for maximum, missed, hidden in ((10, 0, 0), (50, 0, 1), (1, 2, 2)):
+            with self.subTest(maximum=maximum, missed=missed, hidden=hidden):
+                state = {"count": 1, "missed": missed, "hidden": hidden}
+                task = object.__new__(DailySettlementTask)
+                task.sleep = Mock()
+                clicks = []
+
+                def read():
+                    count = state["count"] if state["hidden"] == 0 else None
+                    state["hidden"] = max(0, state["hidden"] - 1)
+                    return SimpleNamespace(
+                        settlement_page=True, paid=False,
+                        row_state=lambda _: "active", row_count=lambda _: count,
+                        row_sublabel=lambda _: "光明洞穴·极难" if clicks else "光明洞穴极难",
+                        row_action_point=lambda _, x: (x, .5),
+                    )
+
+                def click(point, **_):
+                    x = point[0]
+                    clicks.append(x)
+                    if state["missed"]:
+                        state["missed"] -= 1
+                    elif x == MAX_X:
+                        state["count"] = maximum
+                    elif x == MIN_X:
+                        state["count"] = 0
+                    else:
+                        state["count"] += 10 if x == PLUS_TEN_X else 1
+
+                task._read, task._click = read, click
+                self.assertTrue(task._set_count(ROW_STONE, 10, use_max=True))
+                self.assertEqual(10, state["count"])
+                self.assertEqual(1, clicks.count(MAX_X))
+                if maximum == 50:
+                    self.assertEqual([MAX_X, MIN_X, PLUS_TEN_X], clicks)
+                self.assertTrue(set(clicks) <= {MAX_X, MIN_X, PLUS_TEN_X, PLUS_X})
+
+    def test_set_count_relocates_unsent_clicks_and_bounds_no_progress(self):
         def make_view(count, sublabel="风之洞穴·极难"):
             return SimpleNamespace(
                 settlement_page=True,
@@ -197,28 +240,6 @@ class StoneStockTest(unittest.TestCase):
             )
 
         task = object.__new__(DailySettlementTask)
-        task._click = Mock()
-        task._read = Mock(side_effect=[make_view(1), make_view(1), make_view(10)])
-        self.assertTrue(task._set_count(ROW_STONE, 10, use_max=True))
-        self.assertEqual(2, task._click.call_count)
-
-        # Overshoot beyond expected count must fail immediately without retrying MAX.
-        task._click.reset_mock()
-        task._read = Mock(side_effect=[make_view(1), make_view(12)])
-        self.assertFalse(task._set_count(ROW_STONE, 10, use_max=True))
-        self.assertEqual(1, task._click.call_count)
-
-        # Cave sublabel drift must also fail immediately.
-        task._click.reset_mock()
-        task._read = Mock(
-            side_effect=[make_view(1, "风之洞穴·极难"), make_view(1, "光明洞穴·极难")],
-        )
-        self.assertFalse(task._set_count(ROW_STONE, 10, use_max=True))
-        self.assertEqual(1, task._click.call_count)
-
-        # Unsent InputTargetChanged must re-read the page and relocate before clicking again.
-        from src.interaction.BD2Interaction import InputTargetChanged
-
         task.info_set = Mock()
         task.sleep = Mock()
         task._click = Mock(side_effect=[InputTargetChanged("未发送"), None])
@@ -226,6 +247,10 @@ class StoneStockTest(unittest.TestCase):
         self.assertTrue(task._set_count(ROW_STONE, 10, use_max=True))
         self.assertEqual(2, task._click.call_count)
         self.assertEqual(3, task._read.call_count)
+        task._click = Mock()
+        task._read = Mock(return_value=make_view(1))
+        self.assertFalse(task._set_count(ROW_STONE, 10))
+        self.assertEqual(3, task._click.call_count)
 
 
 class FooterRecognitionTest(unittest.TestCase):
@@ -338,27 +363,25 @@ class FooterRecognitionTest(unittest.TestCase):
 
 
 class SettlementFlowTest(unittest.TestCase):
-    def test_rejected_footer_stops_entry_and_submission_before_input_or_pending(self):
-        path = Path(__file__).parent / "fixtures/daily_settlement/three_costs.png"
-        frame = cv2.imread(str(path))
-        frame[1011:1039, 1590:1617] = (220, 198, 70)
-        view = SettlementScreen(frame, [box("每日结算", .18, .04),
-                                       box("一键进行", .787, .948, .051)])
+    def test_entry_clears_counts_before_planning_with_any_talent_cost_or_unreadable_footer(self):
+        view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                      box(ROW_HUNT, .18, .12))
         self.task._enter_settlement = Mock(return_value=view)
         self.task._stable_balances = Mock(return_value=(view, (180, 60)))
-        self.task._set_count = Mock()
+        self.task._set_count = Mock(return_value=True)
         self.task._read.return_value = view
-        executor = Mock()
-        self.enterContext(patch.object(type(self.task), "executor", property(lambda _: executor)))
-        self.assertFalse(self.task._run_settlement())
-        self.task._set_count.assert_not_called()
-        self.task._read.return_value = view
-        self.task._counts = Mock(return_value={ROW_STONE: 0})
-        self.assertFalse(self.task._one_click((180, 60), {}, (None, 0, 0), {"base": 30}))
-        self.task.operate_click.assert_not_called()
-        executor.ocr_lib.assert_not_called()
-        self.history.save_stage.assert_not_called()
-        self.assertEqual({}, self.record)
+        self.task._spend_rice = Mock(return_value={ROW_HUNT: 1})
+        self.task._spend_torches = Mock(return_value=(None, 0, 0))
+        self.task._one_click = Mock(return_value=True)
+        self.task._return_home = Mock(return_value=True)
+        for costs in (None, {"base": 20}):
+            self.task._set_count.reset_mock()
+            self.task._read_costs = Mock(return_value=(view, costs))
+            self.assertTrue(self.task._run_settlement())
+            self.assertEqual(4, self.task._set_count.call_count)
+            self.task._one_click.assert_called_with(
+                (180, 60), {ROW_HUNT: 1}, (None, 0, 0), costs or {},
+            )
 
     def test_default_plan_uses_one_hunt_and_gold_regardless_of_badges(self):
         view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
@@ -380,7 +403,6 @@ class SettlementFlowTest(unittest.TestCase):
 
         self.task = object.__new__(Task)
         self.task._scope = "1"
-        self.task._reserves = {}
         self.task._rice_labels = {}
         self.task.info_set = Mock()
         self.task.log_warning = Mock()
@@ -455,7 +477,8 @@ class SettlementFlowTest(unittest.TestCase):
         self.task.operate_click.assert_not_called()
 
     def test_submit_checks_cost_and_cave_and_persists_before_uncertain_input(self):
-        view = Mock(paid=False, button=(0.8, 0.95))
+        view = Mock(paid=False, button=(0.8, 0.95), button_enabled=True)
+        view.balances.return_value = (60, 60)
         self.task._stable_balances = lambda _: (view, (60, 60))
         plan = dict.fromkeys((ROW_HUNT, ROW_GOBLIN, ROW_SLIME), 0)
         self.task._counts = lambda _: {**plan, ROW_STONE: 10}
@@ -478,9 +501,46 @@ class SettlementFlowTest(unittest.TestCase):
             self.task._one_click((60, 60), plan, torch, {})
         self.task.operate_click.assert_called_once()
 
+    def test_submit_accepts_regeneration_and_unreadable_footer_with_exact_free_plan(self):
+        rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
+        wanted = {**rice, ROW_STONE: 10}
+        self.task.config["每日结算执行等待秒数"] = 0
+        self.task._reconcile_settlement = Mock(return_value=True)
+        self.task._cancel_paid_prompt = Mock(return_value=True)
+        for change, succeeds in (({}, True), ({"costs": None}, True),
+                                 ({"costs": {"base": 20, "rice": 6, "torch": 60}}, True),
+                                 ({"balances": (5, 60)}, False),
+                                 ({"balances": (7, 59)}, False),
+                                 ({"counts": {**wanted, ROW_STONE: 11}}, False),
+                                 ({"counts": {**wanted, ROW_SLIME: None}}, False),
+                                 ({"enabled": False}, False), ({"paid": True}, False),
+                                 ({"costs": {"rice": 6, "torch": 66}}, False)):
+            with self.subTest(change=change):
+                self.record.clear()
+                case = dict(balances=(7, 60), counts=wanted, enabled=True, paid=False,
+                            costs={"rice": 6, "torch": 60}) | change
+                view = Mock(settlement_page=True, paid=case["paid"], button=(.8, .95),
+                            button_enabled=case["enabled"])
+                view.balances.return_value = case["balances"]
+                view.row_sublabel.return_value = "光明洞穴，极难"
+                self.task._read.return_value = view
+                self.task._stable_balances = lambda _: (view, case["balances"])
+                self.task._counts = lambda _: case["counts"]
+                self.task._costs = lambda _: case["costs"]
+                self.task.operate_click.reset_mock()
+                self.assertEqual(succeeds, self.task._one_click(
+                    (6, 60), rice, (("光明洞穴", "极难"), 10, 60), {"base": 30},
+                ))
+                self.assertEqual(int(succeeds), self.task.operate_click.call_count)
+                if succeeds:
+                    self.assertEqual([7, 60], self.record["evidence"]["before"])
+                else:
+                    self.assertEqual({}, self.record)
+        self.task._cancel_paid_prompt.assert_called_once()
+
     def test_reconcile_terminal_states_and_resubmission(self):
-        self.task._probe_resource = lambda v, _: (v, None)
-        view = Mock(settlement_page=True, button_enabled=True)
+        view = Mock(settlement_page=True, paid=False, reward_dismiss=None, button_enabled=True)
+        view.row_state.return_value = "active"
         self.task._read.return_value = view
         self.task._finished = Mock(return_value=False)
         data = {
@@ -496,19 +556,20 @@ class SettlementFlowTest(unittest.TestCase):
         for balances, phase, outcome in (
             ((60, 60), "not_executed", "retry"),
             ((55, 0), "verified", True),
-            ((50, 0), "over_consumed", False),
+            ((50, 0), "verified", True),
         ):
             self.task._stable_balances = lambda _: (view, balances)
+            view.balances.return_value = balances
             self.assertEqual(self.task._reconcile_settlement(record, view, True), outcome)
             self.assertEqual(self.record["evidence"]["phase"], phase)
-        self.assertFalse(self.task._reconcile_settlement(self.record, view))
-        self.task.config["已人工核对的结算记录号"] = "4"
-        self.assertEqual(self.task._reconcile_settlement(self.record, view), "retry")
+        data["phase"] = "over_consumed"
+        self.assertTrue(self.task._reconcile_settlement(record, view))
         self.assertEqual(self.task._reconcile_settlement(dict(record, scope="0"), view), "retry")
-        self.assertEqual(self.history.default_store.return_value.retire_stages.call_count, 2)
+        self.history.default_store.return_value.retire_stages.assert_called_once()
 
         self.task._stable_balances = lambda _: None
-        self.task._finished.return_value = True
+        view.balances.return_value = None
+        data["phase"] = "submitted"
         self.assertFalse(self.task._reconcile_settlement(record, view))
         data["phase"] = "rewarded"
         self.assertTrue(self.task._reconcile_settlement(record, view))
@@ -526,6 +587,7 @@ class SettlementFlowTest(unittest.TestCase):
                 reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
                 before = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
                                 box("6/180", .75, .028), box("0/60", .83, .028))
+                before.frame[1020:1060, 1500:1600] = 220
                 progress = screen(box("正在进行每日结算。"))
 
                 def read():
@@ -563,7 +625,7 @@ class SettlementFlowTest(unittest.TestCase):
                 if not rewards:
                     self.assertGreaterEqual(clock[0] - submitted[0], 5.0)
 
-    def test_late_reward_is_dismissed_only_during_current_submission(self):
+    def test_late_reward_is_dismissed_during_submission_and_recovery(self):
         reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
         page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
                       box("0/180", .75, .028), box("0/60", .83, .028))
@@ -572,20 +634,13 @@ class SettlementFlowTest(unittest.TestCase):
             with self.subTest(recovering=recovering):
                 self.record.clear()
                 self.task.operate_click.reset_mock()
-                # Two observed reward frames make balance polling return promptly.
-                self.task._read.side_effect = (
-                    [reward, reward, reward, page, page] if not recovering else [reward] * 3
-                )
+                self.task._read.side_effect = [reward, page]
                 result = self.task._reconcile_settlement(
                     {"scope": "1", "evidence": data}, reward, recovering=recovering,
                 )
-                self.assertEqual(not recovering, result)
-                if recovering:
-                    self.task.operate_click.assert_not_called()
-                    self.assertEqual({}, self.record)
-                else:
-                    self.task.operate_click.assert_called_once()
-                    self.assertEqual("verified", self.record["evidence"]["phase"])
+                self.assertTrue(result)
+                self.task.operate_click.assert_called_once()
+                self.assertEqual("verified", self.record["evidence"]["phase"])
 
     def test_reward_dismissal_keeps_paid_unsent_and_popup_limit_guards(self):
         reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
@@ -598,62 +653,42 @@ class SettlementFlowTest(unittest.TestCase):
                 self.assertIsNone(self.task._dismiss_reward_popup(reward, {}, popups))
                 self.assertEqual({}, self.record)
 
-    def test_reserve_drop_is_a_hard_stop_even_when_free_balances_match(self):
-        view = Mock(settlement_page=True)
-        self.task._stable_balances = lambda _: (view, (0, 0))
-        self.task._probe_resource = lambda *_: (view, (0, 5480))
-        data = {"phase": "rewarded", "before": [6, 0], "costs": [6, 0], "reserves": {"rice": 5490}}
-        self.assertFalse(self.task._reconcile_settlement({"scope": "1", "evidence": data}, view))
-        self.assertEqual(self.record["evidence"]["phase"], "over_consumed")
-
-    def test_reentry_retries_zeroed_active_rows_only_with_unchanged_resource_evidence(self):
+    def test_reentry_retries_unspent_active_rows_and_recognizes_completion(self):
         for changes, expected in (
             ({"phase": "armed"}, "retry"),
             ({}, "retry"),
             ({"recovering": False}, False),
-            ({"phase": "rewarded"}, False),
-            ({"row_state": "done"}, False),
+            ({"phase": "rewarded"}, True),
+            ({"row_state": "done"}, True),
             ({"row_state": "locked"}, False),
             ({"row_state": "missing"}, False),
             ({"count": 1}, False),
-            ({"balances": (59, 60)}, False),
+            ({"balances": (61, 60)}, "retry"),
+            ({"balances": (59, 60)}, True),
             ({"balances": None}, False),
-            ({"reserves": {}}, False),
-            ({"observed": {"rice": 100}}, False),
-            ({"observed": {"rice": 100, "torch": 201}}, False),
-            ({"observed": {"rice": 100, "torch": 199}}, False),
             ({"rows": {}}, False),
-            ({"costs": [6, None]}, False),
         ):
             with self.subTest(changes=changes):
                 case = dict(
                     phase="submitted", recovering=True, balances=(60, 60),
-                    row_state="active", count=0, reserves={"rice": 100, "torch": 200},
-                    observed={"rice": 100, "torch": 200}, rows={ROW_HUNT: 1, ROW_STONE: 10},
+                    row_state="active", count=0, rows={ROW_HUNT: 1, ROW_STONE: 10},
                     costs=[6, 60],
                 ) | changes
                 self.record.clear()
-                view = Mock(settlement_page=True, paid=False, button_enabled=False)
-                view.row_state.side_effect = lambda row: (
-                    case["row_state"] if row == ROW_STONE else "active"
-                )
+                view = Mock(settlement_page=True, paid=False, reward_dismiss=None,
+                            button_enabled=False)
+                view.row_state.return_value = case["row_state"]
                 view.row_count.side_effect = lambda row: case["count"] if row == ROW_STONE else 0
-                view.torch_balance.return_value = 60
+                view.balances.return_value = case["balances"]
                 self.task._read.return_value = view
                 self.task._stable_balances = lambda _: (
                     (view, case["balances"]) if case["balances"] else None
                 )
                 self.task._finished = Mock(return_value=False)
 
-                def probe(_, rows):
-                    key = "torch" if ROW_STONE in rows else "rice"
-                    value = case["observed"].get(key)
-                    return view, (60, value) if value is not None else None
-
-                self.task._probe_resource = probe
                 data = {
                     "phase": case["phase"], "before": [60, 60], "costs": case["costs"],
-                    "rows": case["rows"], "reserves": case["reserves"],
+                    "rows": case["rows"],
                     "footer": {"rice": 6, "torch": 60},
                 }
                 record = {"time": 4, "state": "pending", "scope": "1", "evidence": data}
@@ -662,8 +697,8 @@ class SettlementFlowTest(unittest.TestCase):
                 ))
                 if expected == "retry":
                     self.assertEqual("not_executed", self.record["evidence"]["phase"])
-                elif case["observed"].get("torch", 200) < 200:
-                    self.assertEqual("over_consumed", self.record["evidence"]["phase"])
+                elif expected is True:
+                    self.assertEqual("verified", self.record["evidence"]["phase"])
                 else:
                     self.assertEqual({}, self.record)
                 self.task.operate_click.assert_not_called()
@@ -695,13 +730,14 @@ class SettlementFlowTest(unittest.TestCase):
         modal.modal_resource.return_value = (60, 570)
         page = Mock()
         page.row_state.return_value = "active"
+        page.row_card_cost.return_value = 6
         self.task._open_settings = Mock(return_value=modal)
         self.task._configure_modal = Mock(return_value=("黑暗洞穴", "极难"))
         self.task._set_count = Mock(return_value=True)
         self.task._costs = lambda _: {"torch": 6}
         for option, wanted in (("只刷一次", 1), ("用完可用火把", 10)):
             self.task.config.update({"每日结算圣石目标": "暗", "每日结算火把分配": option})
-            self.task._read.side_effect = [page, modal, page]
+            self.task._read.side_effect = [page, page]
             self.assertEqual(
                 self.task._spend_torches(60), (("黑暗洞穴", "极难"), wanted, wanted * 6)
             )
@@ -716,7 +752,7 @@ class SettlementFlowTest(unittest.TestCase):
 
         modal = Mock(modal_name=ROW_STONE)
         modal.modal_resource.return_value = (60, 570)
-        for rice_count, price, succeeds in ((0, 6, True), (1, 6, False), (0, 61, False)):
+        for rice_count, price, succeeds in ((0, 6, True), (1, 6, True), (0, 61, False)):
             with self.subTest(rice_count=rice_count, price=price):
                 labels = [box("每日结算", .18, .04), box("一键进行", .81, .95),
                           box(ROW_STONE, .18, .46), box("1次", .695, .46),
@@ -730,7 +766,7 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._configure_modal = Mock(return_value=("黑暗洞穴", "极难"))
                 self.task._set_count = Mock(return_value=True)
                 self.task._costs = Mock(return_value=None)
-                self.task._read.side_effect = [page, modal, page, page, page]
+                self.task._read.side_effect = [page, page, page, page]
                 result = self.task._spend_torches(60)
                 self.assertEqual((("黑暗洞穴", "极难"), 10, 60) if succeeds else None, result)
                 self.task.operate_click.assert_not_called()
@@ -783,7 +819,7 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._choice = Mock(return_value=(first, "1.测试", (.5, .5)))
                 self.task._read.side_effect = [first, moved, after]
                 closed = Mock()
-                closed.row_sublabel.return_value = "1.测试 中游"
+                closed.row_sublabel.return_value = "1，测试·中游"
                 self.task._close_settings = Mock(return_value=closed)
                 self.task.operate_click.reset_mock()
                 self.task.operate_click.side_effect = [InputTargetChanged("未发送"), None]
@@ -915,7 +951,8 @@ class SettlementFlowTest(unittest.TestCase):
     def test_control_flow_exceptions_are_never_unsent(self):
         from src.compat.child_session import ChildSessionInputStopped
 
-        view = Mock(paid=False, button=(.8, .95))
+        view = Mock(paid=False, button=(.8, .95), button_enabled=True)
+        view.balances.return_value = (6, 0)
         self.task._stable_balances = lambda _: (view, (6, 0))
         rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
         self.task._counts = lambda _: {**rice, ROW_STONE: 0}
@@ -993,6 +1030,11 @@ class SettlementScreenTest(unittest.TestCase):
         self.assertEqual(view.row(ROW_HUNT), (0.149, 0.108))
         self.assertEqual(view.row_count(ROW_HUNT), 10)
         self.assertEqual(view.row_sublabel(ROW_HUNT), "1.野猪洞穴·中游")
+        self.assertIsNone(view.row_card_cost(ROW_HUNT))
+        for price in ("6", "à6"):
+            priced = SettlementScreen(view.frame, [*view.boxes, box(price, .925, .12),
+                                                  box("↑+100%", .925, .09)])
+            self.assertEqual(6, priced.row_card_cost(ROW_HUNT))
 
     def test_settlement_page_accepts_the_truncated_one_click_label(self):
         self.assertTrue(

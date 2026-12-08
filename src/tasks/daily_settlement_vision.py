@@ -89,6 +89,11 @@ def parse_amount(text) -> int | None:
     return int(match.group(1).replace(",", ""))
 
 
+def clean_sublabel(text: str) -> str:
+    """Compare stage names independently of OCR punctuation and list numbering."""
+    return re.sub(r"^\d+", "", "".join(char for char in text if char.isalnum()))
+
+
 def parse_balance_pair(text) -> tuple[int, int] | None:
     """Read a ``当前/上限`` resource pair such as ``0/180``."""
     match = _PAIR_RE.fullmatch(normalize_ocr_text(text))
@@ -385,6 +390,18 @@ class SettlementScreen:
         bounds = (0.09, row[1] + 0.020, 0.30, row[1] + 0.060)
         return " ".join(text for text, _, _ in self.labels_in(bounds))
 
+    def row_card_cost(self, name: str) -> int | None:
+        row = self.row(name)
+        if not row:
+            return None
+        y = row[1]
+        # OCR can attach a glyph from the resource icon (e.g. "à6") to the price.
+        amounts = {int(match[1].replace(",", ""))
+                   for text, _, _ in self.labels_in((.895, y - .020, .948, y + .035))
+                   if (match := re.fullmatch(r"[^\d+%\-]{0,2}([0-9][0-9,]*)", text))
+                   and int(match[1].replace(",", "")) > 0}
+        return amounts.pop() if len(amounts) == 1 else None
+
     def resource_balances(self):
         if top_banner_present(self.frame) or self.modal_page:
             return None
@@ -479,7 +496,8 @@ class SettlementScreen:
         return np.median(region(self.frame, x + 0.02, y - 0.008, x + 0.035, y + 0.008)) > 140
 
     def choices(self):
-        pattern = r"\d+[.、．].+" if self.modal_name == ROW_HUNT else "|".join(STONE_CAVES.values())
+        pattern = (r"\d+[.、．,，·]?.+" if self.modal_name == ROW_HUNT
+                   else "|".join(STONE_CAVES.values()))
         return [
             (text, (x, y))
             for text, x, y in self.labels_in((0.32, 0.35, 0.425, 0.71))

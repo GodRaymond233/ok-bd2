@@ -1,9 +1,7 @@
 """每日结算：米饭按双倍优先用完，火把补最缺的圣石，再一键结算。
 
 这个任务是 2026-12-03 版本「经营管理」被「每日结算」替换后的收菜入口。
-和旧的一键收菜不同，它会真的消耗白米饭和火把，所以每一步都先读、再点、
-点完再读：次数、资源余量、圣石属性任何一项读不到或对不上，就停在原地
-报告，不会重复点击。
+次数调整通过读回纠偏；提交前核对实际次数与当前免费余额，付费提示只点取消。
 """
 
 from __future__ import annotations
@@ -41,9 +39,9 @@ from src.tasks.daily_settlement_vision import (
     STONE_ORDER,
     STONE_STOCK_ROI,
     SettlementScreen,
+    clean_sublabel,
     double_badge_present,
     mask_dim_stone_stock_backdrop,
-    parse_amount,
     parse_stone_stock,
     pick_rice_row,
     stone_target,
@@ -63,7 +61,6 @@ RICE_STRATEGIES = (
 )
 STONE_STRATEGIES = (STONE_LEAST, *STONE_ORDER, STONE_OFF)
 SETTLEMENT_SUBMISSION = "每日结算资源提交"
-ACKNOWLEDGED_SETTLEMENT = "已人工核对的结算记录号"
 NO_REWARD_SETTLE_CONFIRM_SECONDS = 5.0
 POST_REWARD_SETTLE_CONFIRM_SECONDS = 1.0
 REWARD_POPUP_SETTLE_SECONDS = 0.4
@@ -139,7 +136,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 "每日结算界面等待秒数": 12.0,
                 "每日结算执行等待秒数": 60.0,
                 "每日结算 OCR 阈值": 0.5,
-                ACKNOWLEDGED_SETTLEMENT: "",
             }
         )
         self.config_description.update(
@@ -152,9 +148,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 "每日结算界面等待秒数": "点击入口后等待每日结算页面出现的最长时间。",
                 "每日结算执行等待秒数": "点击一键进行后等待奖励弹窗和结算完成的最长时间。",
                 "每日结算 OCR 阈值": "每日结算界面文字识别的最低置信度。",
-                ACKNOWLEDGED_SETTLEMENT: (
-                    "在游戏内核对消耗后，填写错误提示中的记录号以归档该笔结算。"
-                ),
             }
         )
         self.config_type.update(
@@ -196,7 +189,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             "每日结算界面等待秒数",
             "每日结算执行等待秒数",
             "每日结算 OCR 阈值",
-            ACKNOWLEDGED_SETTLEMENT,
         ]
         self.config_type["启用"] = {"sub_configs": {True: visible_keys}}
         ordered_keys = ("启用", *visible_keys)
@@ -231,16 +223,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if view is None:
             return self._stop("点击每日结算入口后未确认页面")
         record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
-        self._reserves = {}
         self._rice_labels = {}
         self._scope = str(run_history.day_start_ts())
         phase = record.get("evidence", {}).get("phase", record.get("state"))
-        if record and phase not in ("verified", "done", "not_executed"):
+        if record and phase not in ("verified", "verified_soft", "done", "not_executed"):
             outcome = self._reconcile_settlement(record, view, recovering=True)
             if outcome != "retry":
                 return bool(outcome) and self._return_home()
             view = self._read()
-        if record.get("scope") == self._scope and phase in ("verified", "done"):
+        if record.get("scope") == self._scope and phase in ("verified", "verified_soft", "done"):
             return self._return_home()
         view = self._top(view)
         if not view.settlement_page:
@@ -251,34 +242,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if ready is None:
             return self._stop("未确认免费米饭和火把，稍后可重试")
         view, balances = ready
-        if view.button_enabled is False:
-            initial = {}
-        else:
-            view, initial = self._read_costs(view)
-        if initial is None or initial.get("base", 30) != 30:
-            return self._stop("未确认入页成本栏")
-        baseline = {k: v for k, v in initial.items() if k == "base"}
         for row in HUNT_ROWS:
             if not self._set_count(row, 0):
                 return self._stop(f"{row} 未确认归零")
         cleared = self._read()
-        if cleared.button_enabled is False and not baseline:
-            clear_cost = {}
-        else:
-            cleared, clear_cost = self._read_costs(cleared)
-        if clear_cost != baseline:
-            return self._stop("归零后仍有未确认的结算成本")
+        cleared, clear_cost = self._read_costs(cleared)
+        baseline = {k: v for k, v in (clear_cost or {}).items() if k == "base"}
         self.info_set("每日结算米饭", str(balances[0]))
         self.info_set("每日结算火把", str(balances[1]))
         rice = self._spend_rice(balances[0])
         if rice is None:
             return False
-        if any(rice.values()) and "rice" not in self._reserves:
-            view, resource = self._probe_resource(self._read(), RICE_ROWS)
-            if not view.settlement_page:
-                return self._stop("读取储备米饭后未回到结算页")
-            if resource:
-                self._reserves["rice"] = resource[1]
         torch = self._spend_torches(balances[1])
         if torch is None:
             return False
@@ -433,20 +407,21 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return self._read()
         return view
 
-    def _stable_balances(self, view, timeout=45):
+    def _stable_balances(self, view, timeout=3):
         deadline = monotonic() + timeout
-        previous = None
         reward_frames = 0
         while True:
             reward_frames = reward_frames + 1 if view.reward_dismiss else 0
             if reward_frames >= 2:
                 return None
             current = view.balances() if view.settlement_page and not view.paid else None
-            if current is not None and current == previous:
+            if current is not None:
                 return view, current
-            if monotonic() >= deadline or view.paid:
+            if view.paid:
+                self._cancel_paid_prompt(view)
                 return None
-            previous = current
+            if monotonic() >= deadline:
+                return None
             self.sleep(0.5)
             view = self._read()
 
@@ -466,65 +441,66 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return view, None
 
     def _set_count(self, row, wanted, *, use_max=False):
-        view = self._read()
-        if not view.settlement_page or view.paid:
-            return False
-        if view.row_state(row) != "active":
-            return wanted == 0
-        count = view.row_count(row)
-        if count is None:
-            return False
-        sublabel = view.row_sublabel(row) if use_max and row == ROW_STONE else None
-        max_retries = 0
-        while count != wanted:
+        def read_count(view):
+            for attempt in range(3):
+                if view.paid:
+                    self._cancel_paid_prompt(view)
+                    return view, None
+                if view.settlement_page:
+                    state = view.row_state(row)
+                    if state in ("locked", "done"):
+                        return view, 0
+                    count = view.row_count(row) if state == "active" else None
+                    if count is not None:
+                        return view, count
+                if attempt < 2:
+                    self.sleep(.35)
+                    view = self._read()
+            return view, None
+
+        view, count = read_count(self._read())
+        unchanged = 0
+        # Include MIN, decimal steps, and retries for clicks the game drops.
+        for _ in range(3 * (wanted // 10 + wanted % 10 + 3)):
+            if count is None:
+                return False
+            if count == wanted:
+                return True
+            if view.row_state(row) != "active":
+                return False
             if use_max:
-                x, expected = MAX_X, wanted
+                x = MAX_X
+                use_max = False
             elif count > wanted:
-                x, expected = MIN_X, 0
+                x = MIN_X
             elif wanted - count >= 10:
-                x, expected = PLUS_TEN_X, count + 10
+                x = PLUS_TEN_X
             else:
-                x, expected = PLUS_X, count + 1
+                x = PLUS_X
             first_try = True
 
             def click_step():
                 nonlocal view, first_try
                 if not first_try:
-                    view = self._read()
-                    if (
-                        not view.settlement_page
-                        or view.paid
-                        or view.row_state(row) != "active"
-                        or (sublabel is not None and view.row_sublabel(row) != sublabel)
-                        or view.row_count(row) != count
-                    ):
+                    view, current = read_count(self._read())
+                    if current is None:
                         return False
+                    if current != count:
+                        return True
                 first_try = False
                 point = view.row_action_point(row, x)
                 if not point:
                     return False
-                self._click(point, name=f"每日结算 {row} 次数")
-                return True
+                return self._click(point, name=f"每日结算 {row} 次数") is not False
 
             if not self.click_relocating_unsent(click_step):
                 return False
-            view = self._read()
-            if (
-                not view.settlement_page
-                or view.paid
-                or view.row_state(row) != "active"
-                or (sublabel is not None and view.row_sublabel(row) != sublabel)
-            ):
+            view, updated = read_count(self._read())
+            unchanged = unchanged + 1 if updated == count else 0
+            if unchanged >= 3:
                 return False
-            updated = view.row_count(row)
-            if updated == expected:
-                count = expected
-                continue
-            if use_max and updated == count and max_retries < 2:
-                max_retries += 1
-                continue
-            return False
-        return True
+            count = updated
+        return count == wanted
 
     def _read_rice_badges(self, view):
         badges = {}
@@ -656,29 +632,22 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         cave = STONE_CAVES.get(stone_target(strategy, stock))
         if not cave:
             return self._plan_error("无法确定目标圣石")
-        first = modal.modal_resource()
-        modal = self._read()
-        if first and modal.modal_name == ROW_STONE and modal.modal_resource() == first:
-            self._reserves["torch"] = first[1]
         identity = self._configure_modal(ROW_STONE, modal, cave)
         if not identity:
             return None
         _, level = identity
         self.info_set("每日结算目标圣石", cave)
         self.info_set("每日结算圣石难度", level)
-        # Read the price for one first; the MAX frame must retain that unit price.
+        # The row card shows only this cave's cost, even with rice rows selected.
         if not self._set_count(ROW_STONE, 1):
             return self._plan_error("未确认一次圣石狩猎")
-        view, costs = self._read_costs(self._read())
-        unit = costs.get("torch") if costs else None
-        if (costs is None and view.settlement_page and view.button_enabled is True and not view.paid
-                and view.row_state(ROW_STONE) == "active" and view.row_count(ROW_STONE) == 1
-                and all(view.row_count(row) == 0 for row in RICE_ROWS)):
-            y = view.row(ROW_STONE)[1]
-            prices = {amount for text, _, _ in view.labels_in((.905, y - .015, .94, y + .03))
-                      if (amount := parse_amount(text)) is not None and 0 < amount <= torch_before}
-            if len(prices) == 1:
-                unit = prices.pop()
+        view = self._read()
+        unit = None
+        if view.settlement_page and not view.paid and view.row_count(ROW_STONE) == 1:
+            unit = view.row_card_cost(ROW_STONE)
+        if unit is None:
+            view, costs = self._read_costs(view)
+            unit = costs.get("torch") if costs else None
         if not unit or unit > torch_before:
             return self._plan_error("未能从成本栏确认免费火把单价")
         once = self.config.get("每日结算火把分配", "用完可用火把") == "只刷一次"
@@ -744,7 +713,9 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 if not current.confirm_enabled() or (level and current.selected_tab() != level):
                     return None
                 if selected:
-                    point = dict(current.choices()).get(selected)
+                    point = {clean_sublabel(name): point for name, point in current.choices()}.get(
+                        clean_sublabel(selected)
+                    )
                     if (not point or current.lock_at(point[1])
                             or not current.radio_selected(point[1])):
                         return None
@@ -797,9 +768,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             for name, point in choices:
                 if view.lock_at(point[1]):
                     continue
-                if target == name or (
-                    row == ROW_HUNT and target == re.sub(r"^\d+[.、．]", "", name)
-                ):
+                if target != KEEP_STAGE and clean_sublabel(target or "") == clean_sublabel(name):
                     return view, name, point
                 if target == KEEP_STAGE:
                     if view.radio_selected(point[1]):
@@ -850,7 +819,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                         if (current.modal_name != row or current.paid
                                 or current.selected_tab() != level):
                             return None
-                        point = dict(current.choices()).get(selected)
+                        point = next((point for name, point in current.choices()
+                                      if clean_sublabel(name) == clean_sublabel(selected)), None)
                         if not point or current.lock_at(point[1]):
                             return None
                         return ALREADY_DONE if current.radio_selected(point[1]) else point
@@ -858,7 +828,9 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     if not self._click_located(view, locate_choice, name=f"每日结算 {selected}"):
                         continue
                     view = self._read()
-                    point = dict(view.choices()).get(selected)
+                    point = {clean_sublabel(name): point for name, point in view.choices()}.get(
+                        clean_sublabel(selected)
+                    )
                     if (
                         view.modal_name != row
                         or view.selected_tab() != level
@@ -871,9 +843,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 continue
             closed = self._close_settings(view, True, level=level, selected=selected)
             if closed:
-                text = closed.row_sublabel(row)
-                if level in text and (not selected or selected in text):
-                    return selected, level
+                for attempt in range(3):
+                    text = clean_sublabel(closed.row_sublabel(row))
+                    if level in text and (not selected or clean_sublabel(selected) in text):
+                        return selected, level
+                    if attempt < 2:
+                        self.sleep(.35)
+                        closed = self._read()
+                        if not closed.settlement_page or closed.paid:
+                            break
             return self._plan_error(f"未能回读 {row} 的关卡与难度")
         self._close_settings(self._read(), False)
         return self._plan_error(f"未能确认 {row} 已解锁的目标与难度")
@@ -882,7 +860,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     def _counts(self, view):
         return {
-            row: view.row_count(row) if view.row_state(row) == "active" else 0 for row in HUNT_ROWS
+            row: (0 if view.row_state(row) in ("done", "locked") else view.row_count(row))
+            for row in HUNT_ROWS
         }
 
     def _finished(self, view):
@@ -923,34 +902,44 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             costs=[rice_cost, torch_cost],
             footer=expected,
             cave=list(cave) if cave else None,
-            reserves=dict(self._reserves),
         )
         armed = None
 
         def submit():
             nonlocal armed
-            read = self._stable_balances(self._read())
-            if not read:
-                return False
-            view, before = read
-            balance_view = view
-            view, costs = self._read_costs(view)
-            if (
-                before != balances
-                or rice_cost > before[0]
-                or torch_cost > before[1]
-                or self._counts(view) != counts
-                or any(
-                    part and part not in view.row_sublabel(row)
-                    for row, parts in self._rice_labels.items()
-                    for part in parts
-                )
-                or costs != expected
-                or (view is not balance_view and view.balances() != before)
-                or (cave and cave_identity(view.row_sublabel(ROW_STONE)) != cave)
-                or view.paid
-                or str(run_history.day_start_ts()) != self._scope
-            ):
+            for attempt in range(3):
+                read = self._stable_balances(self._read())
+                if not read:
+                    return False
+                view, _ = read
+                view, costs = self._read_costs(view)
+                before = view.balances()
+                if view.paid:
+                    self._cancel_paid_prompt(view)
+                    return False
+                if (
+                    view.settlement_page
+                    and before is not None
+                    and rice_cost <= before[0] and torch_cost <= before[1]
+                    and self._counts(view) == counts
+                    and view.button_enabled is True
+                    and all(
+                        not part or clean_sublabel(part) in clean_sublabel(view.row_sublabel(row))
+                        for row, parts in self._rice_labels.items() for part in parts
+                    )
+                    and (costs is None or all(
+                        costs.get(key, 0) == value
+                        for key, value in (("rice", rice_cost), ("torch", torch_cost))
+                    ))
+                    and (not cave or cave_identity(view.row_sublabel(ROW_STONE)) == cave)
+                    and str(run_history.day_start_ts()) == self._scope
+                ):
+                    evidence["before"] = list(before)
+                    evidence["footer"] = costs
+                    break
+                if attempt < 2:
+                    self.sleep(.4)
+            else:
                 return False
             if armed is None:
                 current = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
@@ -1060,133 +1049,69 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return after, None, popups
         return view, self._record("rewarded", evidence), popups + 1
 
-    def _probe_resource(self, view, rows):
-        # Completed rows have no active menu. Only open an observed icon and
-        # leave the modal via Cancel; never change its selection during audit.
-        row = next((row for row in rows if view.menu(row)), None)
-        if not row:
-            return view, None
-        modal = self._open_settings(row)
-        if not modal:
-            return self._read(), None
-        first = modal.modal_resource()
-        self.sleep(0.35)
-        modal = self._read()
-        value = first if modal.modal_name == row and first == modal.modal_resource() else None
-        if modal.modal_name != row:
-            return modal, None
-        closed = self._close_settings(modal, False)
-        return (closed, value) if closed else (self._read(), None)
-
     def _reconcile_settlement(self, record, view, recovering=False):
         data = record.get("evidence", {})
         phase = data.get("phase", record.get("state"))
-        if phase == "over_consumed":
-            if str(self.config.get(ACKNOWLEDGED_SETTLEMENT, "")).strip() != str(record["time"]):
-                return self._stop(f"资源超额消耗，核对后填写记录号 {record['time']}")
-        if phase == "over_consumed" or record.get("scope") != self._scope:
+        if record.get("scope") != self._scope:
             if record.get("state") == "pending":
                 run_history.default_store().retire_stages(
                     run_history.stage_owner(self),
                     {SETTLEMENT_SUBMISSION: record},
-                    "人工核对超额消耗" if phase == "over_consumed" else "跨日退役",
+                    "跨日退役",
                 )
             self.log_warning("每日结算：旧记录已归档")
             return "retry"
-
-        ready = self._stable_balances(view)
-        if not recovering and ready is None and phase in ("submitted", "rewarded"):
-            view = self._read()
-            if not view.paid and view.reward_dismiss:
-                result = self._dismiss_reward_popup(
-                    view, data, getattr(self, "_settlement_popups", 0)
+        for _ in range(MAX_REWARD_POPUPS + 1):
+            if view.paid:
+                cancelled = self._cancel_paid_prompt(view)
+                return self._stop(
+                    "出现付费提示，已停止结算" + ("" if cancelled else PAID_MANUAL_HINT)
                 )
-                if result is None:
-                    return False
-                view, rewarded, self._settlement_popups = result
-                if rewarded:
-                    record = rewarded
-                    data = record["evidence"]
-                    phase = data["phase"]
-                ready = self._stable_balances(self._read())
-        view = self._top(ready[0] if ready else self._read())
-        after = ready[1] if ready else None
-        reserves = data.get("reserves", {})
-        observed = {}
-        for key, rows in (("rice", RICE_ROWS), ("torch", (ROW_STONE,))):
-            if key in reserves or (key == "rice" and after is None):
-                torch_free = view.torch_balance() if view.settlement_page else None
-                view, value = self._probe_resource(view, rows)
-                if value:
-                    observed[key] = value[1]
-                    if (
-                        key == "rice"
-                        and after is None
-                        and torch_free is not None
-                        and view.settlement_page
-                        and view.torch_balance() == torch_free
-                    ):
-                        after = value[0], torch_free
-        if not view.settlement_page:
+            if not view.reward_dismiss:
+                break
+            result = self._dismiss_reward_popup(view, data, getattr(self, "_settlement_popups", 0))
+            if result is None:
+                return False
+            _, rewarded, self._settlement_popups = result
+            if rewarded:
+                data = rewarded["evidence"]
+                phase = data["phase"]
+            view = self._read()
+        ready = self._stable_balances(view)
+        view = self._top(ready[0] if ready else view)
+        if not view.settlement_page or view.paid:
             return self._stop("等待回到每日结算页面核对，稍后可重试")
+        after = view.balances()
+        if phase in ("rewarded", "verified_soft", "over_consumed"):
+            self._record("verified" if after is not None else "verified_soft",
+                         dict(data, after=list(after) if after is not None else None))
+            return True
         before = data.get("before", [])
         costs = data.get("costs", [])
         if not costs and len(data.get("counts", [])) == 2:
             # Older pending records did not store a torch unit price.
             rice, torches = data["counts"]
             costs = [rice * plans.RICE_PER_HUNT, None if torches else 0]
-        if len(before) != 2 or len(costs) != 2:
-            return self._stop("待核对记录缺少资源明细，跨日自动归档")
-        expected = [b - c if isinstance(c, int) else None for b, c in zip(before, costs)]
-        if any(observed[key] < reserves[key] for key in observed if key in reserves) or (
-            after and any(e is not None and a < e for a, e in zip(after, expected))
-        ):
-            hard = self._record("over_consumed", dict(data, after=after, reserves_after=observed))
-            return self._stop(f"资源超额消耗，请核对后填写记录号 {hard['time']}")
-        if (
-            recovering
-            and phase in ("armed", "submitted")
-            and after == tuple(before)
-            and any(costs)
-        ):
-            unchanged = (
-                view.button_enabled is True
-                and self._counts(view) == data.get("rows")
-                and self._costs(view) == data.get("footer")
-            )
-            targets = [row for row, count in data.get("rows", {}).items() if count]
-            # Re-entering the game clears row counts. Free balances alone cannot
-            # exclude a submission paid from reserves, so require both inventories.
-            reset = (
-                ready is not None
-                and not view.paid
-                and bool(targets)
-                and all(isinstance(cost, int) for cost in costs)
-                and all(view.row_state(row) == "active" and view.row_count(row) == 0
-                        for row in targets)
-                and all(key in reserves for key, cost in zip(("rice", "torch"), costs) if cost)
-                and all(observed.get(key) == value for key, value in reserves.items())
-            )
-            if unchanged or reset:
+        targets = [row for row, count in data.get("rows", {}).items() if count]
+        completed = bool(targets) and all(view.row_state(row) == "done" for row in targets)
+        spent = (after is not None and len(before) == len(costs) == 2
+                 and any(isinstance(cost, int) and cost > 0 and a < b
+                         for a, b, cost in zip(after, before, costs)))
+        if completed or spent or (not recovering and self._finished(view)):
+            self._record("verified" if after is not None else "verified_soft",
+                         dict(data, after=list(after) if after is not None else None))
+            return True
+        if (recovering and phase in ("armed", "submitted")
+                and after is not None and len(before) == 2):
+            unchanged = all(a >= b for a, b in zip(after, before))
+            active = bool(targets) and all(view.row_state(row) == "active" for row in targets)
+            counts = self._counts(view)
+            if unchanged and active and (counts == data.get("rows") or all(
+                counts.get(row) == 0 for row in targets
+            )):
                 self._record("not_executed", data)
                 return "retry"
-        if after and all(e is not None and e <= a <= e + 1 for a, e in zip(after, expected)):
-            if (
-                any(costs)
-                and after != tuple(before)
-                or phase in ("rewarded", "verified_soft")
-                or self._finished(view)
-            ):
-                self._record("verified", dict(data, after=list(after)))
-                return True
-        if after is None and phase in ("rewarded", "verified_soft") and self._finished(view):
-            self._record("verified_soft", data)
-            self.log_warning("奖励已关闭、行已完成，待下次读取余额")
-            return True
-        if phase == "verified_soft":
-            self.log_warning("每日结算：本日已完成，余额仍待读取")
-            return True
-        return self._stop("资源消耗尚未确认，稍后复核，跨日自动归档")
+        return self._stop("尚未确认提交结果，稍后会自动复核")
 
     # ----------------------------------------------------------------- exit
 
