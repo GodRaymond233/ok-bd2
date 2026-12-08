@@ -36,7 +36,6 @@ from src.tasks.daily_settlement_vision import (
 )
 from src.tasks.DailySettlementTask import DailySettlementTask, cave_identity
 from src.tasks.settlement_costs import footer_costs
-from src.tasks.settlement_rewards import capture_reward_pages
 from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.utils.top_banner import top_banner_present
 
@@ -557,9 +556,7 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._counts = lambda _: {**rice, ROW_STONE: 0}
                 self.task._costs = lambda _: {"rice": 6}
                 with patch("src.tasks.DailySettlementTask.monotonic",
-                           side_effect=lambda: clock[0]), \
-                     patch("src.tasks.DailySettlementTask.capture_reward_pages",
-                           side_effect=lambda _task, view, _read: view):
+                           side_effect=lambda: clock[0]):
                     self.assertTrue(self.task._one_click((6, 0), rice, (None, 0, 0), {}))
                 self.assertEqual(rewards, len(dismissed))
                 self.assertEqual("verified", self.record["evidence"]["phase"])
@@ -579,11 +576,9 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._read.side_effect = (
                     [reward, reward, reward, page, page] if not recovering else [reward] * 3
                 )
-                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
-                           side_effect=lambda _task, view, _read: view):
-                    result = self.task._reconcile_settlement(
-                        {"scope": "1", "evidence": data}, reward, recovering=recovering,
-                    )
+                result = self.task._reconcile_settlement(
+                    {"scope": "1", "evidence": data}, reward, recovering=recovering,
+                )
                 self.assertEqual(not recovering, result)
                 if recovering:
                     self.task.operate_click.assert_not_called()
@@ -600,9 +595,7 @@ class SettlementFlowTest(unittest.TestCase):
                 self.record.clear()
                 self.task._read.return_value = view
                 self.task.operate_click.return_value = sent
-                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
-                           side_effect=lambda _task, view, _read: view):
-                    self.assertIsNone(self.task._dismiss_reward_popup(reward, {}, popups))
+                self.assertIsNone(self.task._dismiss_reward_popup(reward, {}, popups))
                 self.assertEqual({}, self.record)
 
     def test_reserve_drop_is_a_hard_stop_even_when_free_balances_match(self):
@@ -742,17 +735,6 @@ class SettlementFlowTest(unittest.TestCase):
                 self.assertEqual((("黑暗洞穴", "极难"), 10, 60) if succeeds else None, result)
                 self.task.operate_click.assert_not_called()
 
-    def test_reward_capture_stops_on_identical_items(self):
-        view = screen(
-            box("REWARD", 0.5, 0.31),
-            box("获得45种", 0.50, 0.35),
-            box("点击画面即可返回。", 0.5, 0.91),
-        )
-        self.task.drag_client = Mock()
-        self.assertIs(capture_reward_pages(self.task, view, lambda: view), view)
-        self.task.save_frame.assert_called_once()
-        self.task.drag_client.assert_called_once()
-
     def retry_real_inputs(self):
         self.task.click_relocating_unsent = lambda fn: retry_unsent_step(self.task, fn)
 
@@ -880,9 +862,7 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._stop.reset_mock()
                 self.task._read.side_effect = [reward] + [after] * (MAX_UNSENT_RETRIES + 5)
                 self.task.operate_click.side_effect = InputTargetChanged("未发送")
-                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
-                           return_value=reward):
-                    result = self.task._dismiss_reward_popup(reward, {}, 0)
+                result = self.task._dismiss_reward_popup(reward, {}, 0)
                 self.assertEqual({}, self.record)
                 if after.paid or after.reward_dismiss:
                     self.assertIsNone(result)
@@ -918,22 +898,6 @@ class SettlementFlowTest(unittest.TestCase):
                           else DailySettlementTask._top(self.task, first))
                 self.assertIs(result, None if modal else invalid)
                 self.task.scroll_client.assert_called_once()
-
-    def test_reward_page_drag_unsent_stops_paging(self):
-        reward = screen(box("REWARD", .5, .31), box("获得45种", .5, .35),
-                        box("点击画面即可返回。", .5, .91))
-        for error in (InputTargetChanged("未发送"), RuntimeError("未知状态"),
-                      TaskDisabledException(), FinishedException()):
-            with self.subTest(error=type(error).__name__):
-                self.task.drag_client = Mock(side_effect=error)
-                self.task.save_frame.reset_mock()
-                if isinstance(error, InputTargetChanged):
-                    self.assertIs(capture_reward_pages(self.task, reward, Mock()), reward)
-                else:
-                    with self.assertRaises(type(error)):
-                        capture_reward_pages(self.task, reward, Mock())
-                self.task.save_frame.assert_called_once()
-                self.task.drag_client.assert_called_once()
 
     def test_run_converts_escaped_unsent_input_into_stop(self):
         self.task._save_flow_diagnostic = Mock()

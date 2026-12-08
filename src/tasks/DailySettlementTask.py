@@ -49,7 +49,6 @@ from src.tasks.daily_settlement_vision import (
     stone_target,
 )
 from src.tasks.settlement_costs import footer_costs
-from src.tasks.settlement_rewards import capture_reward_pages
 from src.tasks.task_vision_mixin import TaskVisionMixin
 
 SETTLEMENT_NAME = "每日结算"
@@ -67,7 +66,7 @@ SETTLEMENT_SUBMISSION = "每日结算资源提交"
 ACKNOWLEDGED_SETTLEMENT = "已人工核对的结算记录号"
 NO_REWARD_SETTLE_CONFIRM_SECONDS = 5.0
 POST_REWARD_SETTLE_CONFIRM_SECONDS = 1.0
-REWARD_CAPTURE_SETTLE_SECONDS = 0.4
+REWARD_POPUP_SETTLE_SECONDS = 0.4
 MAX_REWARD_POPUPS = 8
 PAID_CANCEL_ROI = (0.15, 0.2, 0.85, 0.90)
 PAID_MANUAL_HINT = "；未能点击取消，请手动关闭付费提示"
@@ -1037,11 +1036,9 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if popups >= MAX_REWARD_POPUPS:
             self._stop("奖励页面持续出现，稍后复核")
             return None
-        # The reward entrance flashes white before its item strip settles.
-        self.sleep(REWARD_CAPTURE_SETTLE_SECONDS)
+        # The reward entrance flashes white before accepting dismissal clicks.
+        self.sleep(REWARD_POPUP_SETTLE_SECONDS)
         view = self._read()
-        if not view.paid and view.reward_dismiss:
-            view = capture_reward_pages(self, view, self._read)
         if view.paid:
             cancelled = self._cancel_paid_prompt(view)
             self._stop("奖励期间出现付费提示" + ("" if cancelled else PAID_MANUAL_HINT))
