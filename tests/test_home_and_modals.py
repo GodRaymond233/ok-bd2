@@ -335,6 +335,32 @@ def _frame_with_share_pill():
 
 
 class ReturnControlImageTest(unittest.TestCase):
+    def test_settlement_and_trade_controls_do_not_hide_the_top_left_return(self):
+        root = Path(__file__).parent / "fixtures" / "scene_home_button"
+        for name in ("daily_settlement_1080p.png", "trade_sell_1080p.png"):
+            source = cv2.imread(str(root / name))
+            for height in (720, 1080, 1200, 1440, 1600, 2160):
+                with self.subTest(name=name, height=height):
+                    frame = cv2.resize(source, (round(height * 16 / 9), height),
+                                       interpolation=cv2.INTER_LINEAR)
+                    self.assertIsNone(scene_home_button_point(frame))
+                    task = home_task()
+                    self.assertTrue(task._click_top_left_back(frame, 1))
+                    self.assertAlmostEqual(.0896, task.clicks[0][0], delta=.006)
+                    self.assertAlmostEqual(.0444, task.clicks[0][1], delta=.006)
+
+    def test_bright_background_keeps_the_open_h_return_control(self):
+        path = Path(__file__).parent / "fixtures/scene_home_button/restaurant_bright_1080p.png"
+        frame = cv2.imread(str(path))
+        plate = frame[85:103, 1789:1807].copy()
+        frame[55:113, 1764:1832] = 250
+        frame[85:103, 1789:1807] = plate
+        for scale in (1., 4 / 3, 2.):
+            with self.subTest(scale=scale):
+                point = scene_home_button_point(cv2.resize(frame, None, fx=scale, fy=scale))
+                self.assertIsNotNone(point)
+                self.assertAlmostEqual(.9365, point[0], delta=.006)
+
     def test_house_and_scene_controls_reject_similar_hud_elements(self):
         task = home_task()
         result = task._match_house_button(_frame_with_icon())

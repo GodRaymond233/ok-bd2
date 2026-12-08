@@ -307,7 +307,7 @@ def _scene_white_mask(crop) -> np.ndarray:
     ).astype(np.uint8)
 
 
-def _scene_h_like(plate_gray) -> bool | None:
+def _scene_h_like(plate_gray, *, open_valley=False) -> bool | None:
     """方块里那团深色笔画是不是字母 H（左右竖笔 + 中间横笔）。
 
     返回 ``None`` 表示方块太小、像素级别不足以下结论（此时只靠几何约束）。
@@ -347,7 +347,7 @@ def _scene_h_like(plate_gray) -> bool | None:
         if abs(glyph_cy - height / 2.0) > 0.25 * height:
             continue
         glyph = dark[y : y + glyph_h, x : x + glyph_w]
-        if _h_stroke_pattern(glyph):
+        if _h_stroke_pattern(glyph) and (not open_valley or _h_valley_open(glyph)):
             return True
     return False
 
@@ -385,6 +385,20 @@ def _h_stroke_pattern(glyph) -> bool:
     # 横笔：竖谷那几列里必须有若干行是深色（H 的横杠把两根竖笔连起来）。
     bridge = glyph[:, gap_left : gap_right + 1].sum(axis=1).max()
     return bool(bridge >= max(1, SCENE_HOME_BUTTON_H_CROSSBAR_MIN * glyph_h))
+
+
+def _h_valley_open(glyph) -> bool:
+    """H 的两竖笔之间上下开口，数字和百分号的闭环不能作为返回锚点。"""
+    columns = glyph.mean(axis=0)
+    strong = columns >= SCENE_HOME_BUTTON_H_RUN_FACTOR * columns.max()
+    peaks = np.flatnonzero(strong)
+    gap = np.flatnonzero(~strong[peaks[0]:peaks[-1] + 1]) + peaks[0]
+    if not len(gap):
+        return False
+    left = int(gap[(len(gap) - 1) // 2])
+    right = int(gap[len(gap) // 2]) + 1
+    edge = max(1, int(glyph.shape[0] * .20))
+    return not (np.any(glyph[:edge, left:right]) or np.any(glyph[-edge:, left:right]))
 
 
 def _scene_above_white_density(crop, white, x: int, y: int, width: int, height: int) -> float:
@@ -471,6 +485,7 @@ def _scene_glyph_candidates(crop, gray, frame_h: int) -> list[ScenePlateBox]:
     min_aspect, max_aspect = SCENE_HOME_BUTTON_GLYPH_ASPECT
     pad_x_scale, pad_y_scale = SCENE_HOME_BUTTON_GLYPH_PAD
     count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(dark, 8)
+    white = _scene_white_mask(crop)
     found = []
     for index in range(1, count):
         x = int(stats[index][cv2.CC_STAT_LEFT])
@@ -499,7 +514,11 @@ def _scene_glyph_candidates(crop, gray, frame_h: int) -> list[ScenePlateBox]:
             continue
         plate_w = right - left
         plate_h = bottom - top
-        if _scene_h_like(gray[top:bottom, left:right]) is not True:
+        if _scene_h_like(gray[top:bottom, left:right], open_valley=True) is not True:
+            continue
+        if _scene_above_white_density(crop, white, left, top, plate_w, plate_h) < (
+            SCENE_HOME_BUTTON_ABOVE_WHITE_MIN
+        ):
             continue
         found.append((left, top, plate_w, plate_h, True))
     return found
