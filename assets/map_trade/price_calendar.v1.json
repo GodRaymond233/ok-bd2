@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-07T00:00:00+08:00",
+  "updated_at": "2026-12-09T00:00:00+08:00",
   "timezone": "Asia/Shanghai",
-  "source_note": "Maintainer's November 24 sale table with the December 7 correction for day 18. Sale day N begins at 23:00 UTC+8 on day N-1.",
+  "source_note": "Maintainer's November 24 sale table with the December 7 correction for day 18 and the December 9 in-game alias for day 8 Seaweed. Sale day N begins at 23:00 UTC+8 on day N-1.",
   "source_url": "https://browndust2-db.souseha.com/en/market-data",
   "days": {
     "1": [],
@@ -156,6 +156,7 @@
         "item": "海苔",
         "shop": "S13",
         "aliases": [
+          "调味海苔",
           "Seaweed"
         ],
         "reserve": 0

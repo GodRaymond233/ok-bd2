@@ -378,6 +378,9 @@ class SellFlowMixin:
                 self._record_not_sold(
                     entry, self._last_sale_reason or "剩余商品未出售：出售执行失败",
                 )
+                if self._sale_list_ready_to_continue():
+                    self.task.log_warning(f"卖：{entry.item}未完成，已确认出售列表，继续后续商品。")
+                    continue
                 for remaining in entries[index + 1:]:
                     self._record_not_sold(remaining, "未出售：前序商品出售失败，未执行")
                 self.task.log_warning(
@@ -388,6 +391,25 @@ class SellFlowMixin:
         if failed:
             self.task.log_warning("最高价出售失败：" + "、".join(entry.item for entry in failed))
         return not failed
+
+    def _sale_list_ready_to_continue(self) -> bool:
+        from src.tasks import run_history
+
+        store = run_history.default_store()
+        if store.pending_stages(run_history.stage_owner(self.task), "出售:"):
+            return False
+        frame = self.vision.capture()
+        title = self._normal(self.vision.ocr_text(
+            frame, "出售继续页面", relative_roi=SHOP_MODE_TITLE_REGION,
+        ))
+        dialog = self._normal(self.vision.ocr_text(
+            frame, "出售继续弹窗", relative_roi=SALE_DIALOG_REGION,
+        ))
+        grid = self._normal(self.vision.ocr_text(
+            frame, "出售继续商品区", relative_roi=SALE_ITEMS_GRID_REGION,
+        ))
+        return ("出售" in title and SALE_GRID_INGREDIENT_KEYWORD in grid
+                and not any(word in dialog for word in ("拥有", "可购买", "取消", "确认", "确定")))
 
     def _sale_date_current(self) -> bool:
         active_date = getattr(self, "_sale_calendar_date", None)

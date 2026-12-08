@@ -269,6 +269,7 @@ def shop_purchase_reference(shop: str) -> ShopPurchaseReference:
         raise KeyError(f"未知商品卡带：{shop}") from exc
 
 ITEM_ALIASES: dict[str, tuple[str, ...]] = {
+    "海苔": ("调味海苔",),
     "姜黄": ("姜黃", "薑黄", "薑黃"),
     "秃鹫羽毛": ("秃鷲羽毛", "禿鹫羽毛", "禿鷲羽毛"),
     "蜂蜜黄油杏仁": ("蜂蜜奶油杏仁", "Honey Butter Almond"),
@@ -286,6 +287,7 @@ ITEM_ALIASES: dict[str, tuple[str, ...]] = {
 # 商品识别与保留量配置共用此表，以同一商品身份执行出售保护。
 TRADE_ITEM_VARIANT_CHAR_TABLE: dict[int, str] = str.maketrans(
     {
+        "調": "调",
         "禿": "秃",
         "鷲": "鹫",
         "薑": "姜",

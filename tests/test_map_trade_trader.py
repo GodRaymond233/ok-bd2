@@ -49,6 +49,7 @@ from src.tasks.map_trade.trader_cooking import (
     CookingListSnapshot,
     CookingRecipeOutcome,
 )
+from src.tasks.map_trade.trader_pricing import parse_sale_reserves, sale_item_identity
 from src.tasks.map_trade.trader_sell import SaleItemCandidate
 from src.tasks.map_trade.vision import Vision
 from src.utils.home_confirmation import (
@@ -81,6 +82,30 @@ def sale_harness():
 
 
 class SaleRecognitionTest(unittest.TestCase):
+    def test_seasoned_laver_alias_has_one_identity_and_keeps_other_food_distinct(self):
+        trader = create_trader()
+        entry = CalendarEntry("海苔", "S13", aliases=("调味海苔", "Seaweed"))
+        kimbab = CalendarEntry("地狱火紫菜包饭", "S13")
+        catalog = trader._sale_title_catalog(entry)
+        for text, laver, rice in (("调味海苔", True, False), ("調味海苔", True, False),
+                                  ("地狱火海苔饭卷", False, True),
+                                  ("地犹火海苔饭卷", None, False)):
+            with self.subTest(text=text):
+                self.assertIs(laver, trader._sale_name_matches(
+                    trader._normal(text), (trader._normal(entry.item),), catalog))
+                self.assertIs(rice, trader._sale_name_matches(
+                    trader._normal(text), (trader._normal(kimbab.item),), catalog))
+        self.assertEqual("海苔", sale_item_identity("调味海苔", catalog))
+        self.assertEqual({"海苔": -1}, parse_sale_reserves("海苔=-1,调味海苔=-1", catalog))
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            parse_sale_reserves("海苔=0,调味海苔=-1", catalog)
+
+        fixture = load_bgr(FIXTURES / "trade_shop/sale_seasoned_laver_fhd.png")
+        trader.vision = Vision(SimpleNamespace(config={}, vision_threshold_key="跑图跑商识图阈值"))
+        trader.vision.ocr_boxes = Mock(return_value=[text_box("调味海苔", 600, 770, 76, 24)])
+        candidates = trader._locate_sale_items(entry, fixture)
+        self.assertEqual([(638, 782)], [candidate.center for candidate in candidates])
+
     def test_sale_marker_template_gates_and_positions_at_native_and_scaled_sizes(self):
         fixture = load_bgr(FIXTURES / "trade_shop/sale_120_markers_fhd.png")
         self.assertIsNotNone(fixture)
@@ -336,6 +361,37 @@ class SaleRecognitionTest(unittest.TestCase):
 
 
 class SaleLedgerTest(StageHistoryTestCase):
+    def test_failed_item_continues_only_from_a_clean_sale_list_without_pending_sales(self):
+        entries = [CalendarEntry("兽肉", "S3"), CalendarEntry("海苔", "S13"),
+                   CalendarEntry("辣椒素", "R3")]
+        for pending, title, dialog, grid, expected in (
+            (False, "出售", "", "食物 料理食材", 3),
+            (True, "出售", "", "食物 料理食材", 1),
+            (False, "出售", "拥有 取消 出售", "食物 料理食材", 1),
+            (False, "", "", "", 1),
+        ):
+            with self.subTest(pending=pending, title=title, dialog=dialog):
+                self.reset_stage_history()
+                trader = create_trader()
+                trader.task.log_info = Mock()
+                trader.task.log_warning = Mock()
+                trader.select_shop_tab = Mock(return_value=True)
+                trader._ensure_cartridge_goods_loaded = Mock(return_value=True)
+                trader._last_sale_unavailable = False
+                trader._last_sale_reason = "商品名未确认"
+                trader._sell_selected_entry = Mock(side_effect=[False, True, True])
+                trader.vision.capture = Mock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+                trader.vision.ocr_text = lambda _f, name, **_: {
+                    "出售继续页面": title, "出售继续弹窗": dialog, "出售继续商品区": grid,
+                }[name]
+                if pending:
+                    run_history.save_stage(trader.task, "出售:S3:兽肉", "pending")
+                self.assertFalse(trader._sell_resolved_entries(entries))
+                self.assertEqual(expected, trader._sell_selected_entry.call_count)
+                self.assertEqual(expected, trader.select_shop_tab.call_count)
+                self.assertEqual("商品名未确认", trader._sale_not_sold[entries[0]])
+                self.assertFalse(trader.task.clicks)
+
     def test_market_refresh_blocks_new_entry_and_final_confirmation(self):
         trader = create_trader()
         trader.task = SimpleNamespace(
