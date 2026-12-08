@@ -224,7 +224,140 @@ class StoneStockTest(unittest.TestCase):
         self.assertEqual(3, task._read.call_count)
 
 
+class FooterRecognitionTest(unittest.TestCase):
+    def fixture(self, name="three_costs.png", height=1080):
+        frame = cv2.imread(str(Path(__file__).parent / "fixtures/daily_settlement" / name))
+        if height != FRAME_H:
+            frame = cv2.resize(
+                frame, (round(FRAME_W * height / FRAME_H), height),
+                interpolation=cv2.INTER_AREA if height < FRAME_H else cv2.INTER_LINEAR,
+            )
+        return frame
+
+    def view(self, frame, *, button=None, extra=()):
+        labels = [box("每日结算", .18, .04), box(ROW_STONE, .18, .457),
+                  button or box("一键进行", .787, .948, .051), *extra]
+        for label in labels:
+            label.x *= frame.shape[1] / FRAME_W
+            label.width *= frame.shape[1] / FRAME_W
+            label.y *= frame.shape[0] / FRAME_H
+            label.height *= frame.shape[0] / FRAME_H
+        return SettlementScreen(frame, labels)
+
+    def test_shifted_material_and_three_currencies_at_five_sizes(self):
+        for name, costs in (("three_costs.png", {"base": 30, "rice": 180, "torch": 6}),
+                            ("shifted_base.png", {"base": 30})):
+            for height in (720, 900, 1080, 1440, 2160):
+                with self.subTest(name=name, height=height):
+                    reader = Mock(side_effect=[[(str(value), .99)] for value in costs.values()])
+                    button = (box("一键进行", .7974, .949074, .05417)
+                              if name == "shifted_base.png" else None)
+                    self.assertEqual(costs, footer_costs(
+                        self.view(self.fixture(name, height), button=button), reader,
+                    ))
+
+    def test_both_top_icons_follow_capsule_width_changes(self):
+        for shift in (-28, 38):
+            with self.subTest(shift=shift):
+                frame = self.fixture()
+                for lo, hi in ((1220, 1265), (1365, 1415)):
+                    icon = frame[25:73, lo:hi].copy()
+                    frame[25:73, lo:hi] = 0
+                    frame[25:73, lo + shift:hi + shift] = icon
+                reader = Mock(side_effect=[[("30", .99)], [("180", .99)], [("6", .99)]])
+                self.assertEqual({"base": 30, "rice": 180, "torch": 6},
+                                 footer_costs(self.view(frame), reader))
+
+    def test_missing_damaged_or_duplicate_top_references_reject_before_amount_ocr(self):
+        for key, x in (("base", 1243), ("rice", 1390)):
+            for size in (2, 4, 8, 12, 44):
+                with self.subTest(key=key, size=size):
+                    frame = self.fixture()
+                    frame[50 - size // 2:50 + size // 2,
+                          x - size // 2:x + size // 2] = 0
+                    reader = Mock()
+                    self.assertIsNone(footer_costs(self.view(frame), reader))
+                    reader.assert_not_called()
+        for source, target in ((1220, 1150), (1365, 1435)):
+            with self.subTest(duplicate=source):
+                frame = self.fixture()
+                frame[28:73, target:target + 45] = frame[28:73, source:source + 45]
+                reader = Mock()
+                self.assertIsNone(footer_costs(self.view(frame), reader))
+                reader.assert_not_called()
+
+    def test_footer_requires_ordered_known_icons_and_complete_ends(self):
+        original = self.fixture()
+        centers = (1603, 1666, 1743)
+        tiles = [original[1011:1039, x - 13:x + 14].copy() for x in centers]
+        for case in ("swap", "reverse", "duplicate", "unknown", "right_ink", "row_torch",
+                     "banner", "covered_top", "disabled", "wide_title", "merged_title", "paid"):
+            with self.subTest(case=case):
+                frame = original.copy()
+                button, extra = None, ()
+                if case in ("swap", "reverse", "duplicate"):
+                    order = {"swap": (1, 0, 2), "reverse": (2, 1, 0),
+                             "duplicate": (0, 0, 2)}[case]
+                    for x, index in zip(centers, order):
+                        frame[1011:1039, x - 13:x + 14] = tiles[index]
+                elif case == "unknown":
+                    frame[1011:1039, 1590:1617] = frame[1040, 1603]
+                    cv2.fillConvexPoly(frame, np.array([(1593, 1023), (1603, 1014),
+                                                       (1613, 1023), (1603, 1035)]), (220, 198, 70))
+                elif case == "right_ink":
+                    frame[1018:1031, 1796:1805] = (40, 150, 230)
+                elif case == "row_torch":
+                    frame[491:516, 1745:1769] = 0
+                elif case == "banner":
+                    frame[28:68, 420:1490] = (20, 50, 230)
+                elif case == "covered_top":
+                    frame[:78] = 0
+                elif case == "disabled":
+                    frame[1035:1047, 1480:1550] = 85
+                elif case == "wide_title":
+                    button = box("一键进行", .823, .948, .125)
+                elif case == "merged_title":
+                    button = box("一键进行", .823, .948, .05)
+                elif case == "paid":
+                    extra = (box("钻石购买", .5, .5),)
+                reader = Mock()
+                self.assertIsNone(footer_costs(
+                    self.view(frame, button=button, extra=extra), reader,
+                ))
+                reader.assert_not_called()
+
+    def test_empty_footer_still_requires_references_and_complete_button(self):
+        frame = self.fixture()
+        frame[1005:1045, 1580:1780] = frame[1025, 1785]
+        reader = Mock()
+        self.assertEqual({}, footer_costs(self.view(frame), reader))
+        frame[25:70, 1365:1415] = 0
+        self.assertIsNone(footer_costs(self.view(frame), reader))
+        reader.assert_not_called()
+
+
 class SettlementFlowTest(unittest.TestCase):
+    def test_rejected_footer_stops_entry_and_submission_before_input_or_pending(self):
+        path = Path(__file__).parent / "fixtures/daily_settlement/three_costs.png"
+        frame = cv2.imread(str(path))
+        frame[25:70, 1365:1415] = 0
+        view = SettlementScreen(frame, [box("每日结算", .18, .04),
+                                       box("一键进行", .787, .948, .051)])
+        self.task._enter_settlement = Mock(return_value=view)
+        self.task._stable_balances = Mock(return_value=(view, (180, 60)))
+        self.task._set_count = Mock()
+        executor = Mock()
+        self.enterContext(patch.object(type(self.task), "executor", property(lambda _: executor)))
+        self.assertFalse(self.task._run_settlement())
+        self.task._set_count.assert_not_called()
+        self.task._read.return_value = view
+        self.task._counts = Mock(return_value={ROW_STONE: 0})
+        self.assertFalse(self.task._one_click((180, 60), {}, (None, 0, 0), {"base": 30}))
+        self.task.operate_click.assert_not_called()
+        executor.ocr_lib.assert_not_called()
+        self.history.save_stage.assert_not_called()
+        self.assertEqual({}, self.record)
+
     def test_default_plan_uses_one_hunt_and_gold_regardless_of_badges(self):
         view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
                       box(ROW_HUNT, .18, .15), box(ROW_GOBLIN, .18, .29))
@@ -570,7 +703,9 @@ class SettlementFlowTest(unittest.TestCase):
         view.frame[:] = 215
         self.assertIs(view.button_box, button)
         self.assertEqual(view.button, (0.81, 0.95))
-        self.assertEqual(footer_costs(view, Mock()), {})
+        reader = Mock()
+        self.assertIsNone(footer_costs(view, reader))
+        reader.assert_not_called()
 
     def test_torch_option_uses_observed_unit_even_when_rice_is_empty(self):
         modal = Mock(modal_name=ROW_STONE)

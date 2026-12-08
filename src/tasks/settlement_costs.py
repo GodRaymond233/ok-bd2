@@ -1,9 +1,87 @@
 """Read each footer amount between its currency icon and the next icon."""
 
+from functools import lru_cache
+from pathlib import Path
+
 import cv2
 import numpy as np
 
 from src.tasks.daily_settlement_vision import ROW_STONE, parse_amount
+from src.utils.top_banner import top_banner_present
+
+WORK_WIDTH, WORK_HEIGHT = 1440, 812
+CURRENCIES = ("base", "rice", "torch")
+TEMPLATE_DIR = (Path(__file__).resolve().parents[2] / "recognition-assets"
+                / "template-assets" / "daily_settlement")
+# Right-aligned resource capsules move when any of their balances changes width.
+TOP_ICON_BANDS = ((850 / 1440, 1005 / 1440), (1005 / 1440, 1110 / 1440))
+TOP_ICON_Y = (22 / 812, 53 / 812)
+FOOTER_END = 1346 / 1440
+
+
+@lru_cache(maxsize=1)
+def _templates():
+    images = {}
+    for location, keys, shape in (("top", CURRENCIES[:2], (23, 23)),
+                                  ("footer", CURRENCIES, (19, 17))):
+        for key in keys:
+            try:
+                image = cv2.imdecode(
+                    np.fromfile(TEMPLATE_DIR / f"{location}-{key}.png", dtype=np.uint8),
+                    cv2.IMREAD_COLOR,
+                )
+            except (OSError, cv2.error):
+                return None
+            if image is None or image.shape != (*shape, 3):
+                return None
+            images[location, key] = image
+    return images
+
+
+def _top_icons(frame, templates):
+    anchors = {}
+    top, bottom = (round(v * WORK_HEIGHT) for v in TOP_ICON_Y)
+    for key, band in zip(CURRENCIES, TOP_ICON_BANDS):
+        left, right = (round(v * WORK_WIDTH) for v in band)
+        reference = templates["top", key]
+        scores = cv2.matchTemplate(frame[top:bottom, left:right], reference,
+                                   cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        scores[:, max(0, x - 10):x + 11] = -1
+        tile = frame[top + y:top + y + 23, left + x:left + x + 23]
+        error = np.abs(tile.astype(float) - reference)
+        # Correlation alone can accept a partially covered icon or a second copy.
+        if (score < .97 or scores.max() > .88 or error.mean() > 15
+                or error.mean(axis=2).max() > 95):
+            return None
+        anchors[key] = (left + x + 11, top + y + 11)
+    return anchors
+
+
+def _footer_complete(frame, box, view, left, y, bg):
+    if box.width / view.width > .07:
+        return False
+    label_left = round(box.x / view.width * WORK_WIDTH)
+    if not 0 <= label_left < left < round(FOOTER_END * WORK_WIDTH):
+        return False
+    label = frame[y - 12:y + 14, label_left:left]
+    ink = label[np.abs(label.astype(float) - bg).max(axis=2) > 32]
+    # A title OCR box may absorb a cost icon. Its ink must stay monochrome.
+    if ink.size and (ink.max() > 232 or np.ptp(ink.astype(int), axis=1).max() > 45):
+        return False
+    end = round(FOOTER_END * WORK_WIDTH)
+    for row in frame[y - 12:y + 14]:
+        bright = np.flatnonzero(row[end:round(.962 * WORK_WIDTH)].min(axis=1) > 140)
+        if not len(bright):
+            return False
+        right = end + bright[-1]
+        if not 1352 / 1440 <= right / WORK_WIDTH <= 1365 / 1440:
+            return False
+        # Ignore the outer two pixels of the button's rounded border.
+        rim = row[end:right - 2].astype(float)
+        if len(rim) and (np.abs(rim - bg).max(axis=1) > 36).any():
+            return False
+    return True
 
 
 def _icon_score(frame, candidate, cx, cy):
@@ -18,17 +96,25 @@ def _icon_score(frame, candidate, cx, cy):
 
 
 def footer_costs(view, recognize):
-    if not view.settlement_page or view.button_enabled is not True:
+    if (not view.settlement_page or view.button_enabled is not True or view.paid
+            or top_banner_present(view.frame)):
         return None
     box = view.button_box
     # Work at the recording's scale so glyph widths and matching windows are comparable.
-    frame = cv2.resize(view.frame[:, :, :3], (1440, 812), interpolation=cv2.INTER_AREA)
-    left = round((box.x + box.width) * 1440 / view.width) + 2
-    y = round(view.button[1] * 812)
-    strip = frame[y - 12 : y + 14, left:1346]
+    frame = cv2.resize(view.frame[:, :, :3], (WORK_WIDTH, WORK_HEIGHT),
+                       interpolation=cv2.INTER_AREA)
+    templates = _templates()
+    anchors = _top_icons(frame, templates) if templates else None
+    if anchors is None:
+        return None
+    left = round((box.x + box.width) * WORK_WIDTH / view.width) + 2
+    y = round(view.button[1] * WORK_HEIGHT)
+    strip = frame[y - 12 : y + 14, left:round(FOOTER_END * WORK_WIDTH)]
     if strip.size == 0:
         return None
     bg = np.median(strip, axis=(0, 1))
+    if not _footer_complete(frame, box, view, left, y, bg):
+        return None
     ink = np.abs(strip.astype(float) - bg).max(axis=2) > 32
     cols = np.flatnonzero(ink.any(axis=0))
     if not len(cols):
@@ -68,9 +154,17 @@ def footer_costs(view, recognize):
                 if 0 < turquoise < 4:
                     return None
                 key = "base" if turquoise >= 4 else "rice"
-                cy = round(0.0456 * 812)
-                cx = round((0.6472 if key == "base" else 0.7236) * 1440)
+                cx, cy = anchors[key]
                 score = _icon_score(frame, candidate, cx, cy)
+            tile = frame[y - 12:y + 14, mid - 12:mid + 13]
+            matches = [float(cv2.matchTemplate(tile, templates["footer", currency],
+                                              cv2.TM_CCOEFF_NORMED).max())
+                       for currency in CURRENCIES]
+            index = CURRENCIES.index(key)
+            if (matches[index] < .90
+                    or matches[index] - max(s for i, s in enumerate(matches) if i != index) < .08
+                    or (groups and index <= CURRENCIES.index(groups[-1][0]))):
+                return None
             if score < 0.58:
                 return None
             groups.append((key, []))
