@@ -1,3 +1,4 @@
+import ast
 import json
 import unittest
 from pathlib import Path
@@ -6,7 +7,9 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.interaction.BD2Interaction import MAX_UNSENT_RETRIES, InputTargetChanged, retry_unsent_step
 from src.tasks import quick_hunt_plan as plans
 from src.tasks.daily_settlement_vision import (
     ROW_GOBLIN,
@@ -734,6 +737,223 @@ class SettlementFlowTest(unittest.TestCase):
         self.assertIs(capture_reward_pages(self.task, view, lambda: view), view)
         self.task.save_frame.assert_called_once()
         self.task.drag_client.assert_called_once()
+
+    def retry_real_inputs(self):
+        self.task.click_relocating_unsent = lambda fn: retry_unsent_step(self.task, fn)
+
+    def modal(self, *, point=(.5, .5), **changes):
+        view = Mock(modal_name=ROW_HUNT, paid=False, settlement_page=False)
+        view.modal_buttons.return_value = ((.4, .8), point)
+        view.confirm_enabled.return_value = True
+        view.selected_tab.return_value = "中游"
+        view.choices.return_value = [("1.测试", point)]
+        view.lock_at.return_value = False
+        view.radio_selected.return_value = True
+        return view.configure_mock(**changes) or view
+
+    def test_settings_clicks_relocate_after_unsent_input(self):
+        self.retry_real_inputs()
+        first, moved = self.modal(), self.modal(point=(.6, .6))
+        for closing in (False, True):
+            with self.subTest(closing=closing):
+                if not closing:
+                    for view, point in ((first, (.5, .5)), (moved, (.6, .6))):
+                        view.settlement_page = True
+                        view.menu.return_value = point
+                self.task.operate_click.reset_mock()
+                self.task.operate_click.side_effect = [InputTargetChanged("未发送"), None]
+                self.task._read.side_effect = [moved] if closing else [first, moved]
+                self.task._wait_page = Mock(return_value=moved)
+                result = (self.task._close_settings(first, True, level="中游", selected="1.测试")
+                          if closing else self.task._open_settings(ROW_HUNT))
+                self.assertIs(result, moved)
+                self.assertEqual([(.5, .5), (.6, .6)],
+                                 [call.args for call in self.task.operate_click.call_args_list])
+                self.assertEqual(
+                    closing, self.task.operate_click.call_args.kwargs["require_fresh_target"],
+                )
+
+        for tab in (True, False):
+            with self.subTest(tab=tab):
+                self.task.config[f"每日结算{ROW_HUNT}难度"] = "中游"
+                first, moved, after = self.modal(), self.modal(point=(.6, .6)), self.modal()
+                first.selected_tab.return_value = "困难" if tab else "中游"
+                first.modal_tab.return_value = (None, (.5, .5))
+                moved.selected_tab.return_value = "困难" if tab else "中游"
+                moved.modal_tab.return_value = (None, (.6, .6))
+                first.radio_selected.return_value = False
+                moved.radio_selected.return_value = False
+                self.task._choice = Mock(return_value=(first, "1.测试", (.5, .5)))
+                self.task._read.side_effect = [first, moved, after]
+                closed = Mock()
+                closed.row_sublabel.return_value = "1.测试 中游"
+                self.task._close_settings = Mock(return_value=closed)
+                self.task.operate_click.reset_mock()
+                self.task.operate_click.side_effect = [InputTargetChanged("未发送"), None]
+                self.assertEqual((None if tab else "1.测试", "中游"),
+                                 self.task._configure_modal(
+                                     ROW_HUNT, first, None if tab else "1.测试"))
+                self.assertEqual([(.5, .5), (.6, .6)],
+                                 [call.args for call in self.task.operate_click.call_args_list])
+
+    def test_settings_confirm_retry_rejects_drift(self):
+        self.retry_real_inputs()
+        for drift in ("row", "paid", "buttons", "enabled", "tab", "missing",
+                      "locked", "selected", "closed"):
+            with self.subTest(drift=drift):
+                first, moved = self.modal(), self.modal()
+                if drift == "row":
+                    moved.modal_name = ROW_STONE
+                elif drift == "paid":
+                    moved.paid = True
+                elif drift == "buttons":
+                    moved.modal_buttons.return_value = None
+                elif drift == "enabled":
+                    moved.confirm_enabled.return_value = False
+                elif drift == "tab":
+                    moved.selected_tab.return_value = "困难"
+                elif drift == "missing":
+                    moved.choices.return_value = []
+                elif drift == "locked":
+                    moved.lock_at.return_value = True
+                elif drift == "selected":
+                    moved.radio_selected.return_value = False
+                else:
+                    moved.modal_name = None
+                    moved.settlement_page = True
+                self.task._read.side_effect = None
+                self.task._read.return_value = moved
+                self.task.operate_click.reset_mock()
+                self.task.operate_click.side_effect = InputTargetChanged("未发送")
+                self.assertIsNone(self.task._close_settings(
+                    first, True, level="中游", selected="1.测试"))
+                self.task.operate_click.assert_called_once()
+
+    def test_settings_cancel_accepts_already_closed_modal(self):
+        self.retry_real_inputs()
+        page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95))
+        self.task._read.return_value = page
+        self.task._wait_page = Mock(return_value=page)
+        self.task.operate_click.side_effect = InputTargetChanged("未发送")
+        self.assertIs(self.task._close_settings(self.modal(), False), page)
+        self.task.operate_click.assert_called_once()
+
+    def test_paid_prompt_cancel_relocates_and_only_clicks_cancel(self):
+        self.retry_real_inputs()
+        first = screen(box("购买"), box("取消", .4, .7), box("确认", .6, .7))
+        moved = screen(box("购买"), box("取消", .3, .6), box("确认", .6, .7))
+        self.task._read.side_effect = [moved, screen()]
+        self.task.operate_click.side_effect = [InputTargetChanged("未发送"), None]
+        self.assertTrue(self.task._cancel_paid_prompt(first))
+        clicks = self.task.operate_click.call_args_list
+        self.assertEqual([(.4, .7), (.3, .6)], [c.args for c in clicks])
+        self.assertTrue(all(c.kwargs["require_fresh_target"] for c in clicks))
+        self.task._read.side_effect = None
+        self.task._read.return_value = first
+        self.task.operate_click.reset_mock()
+        self.task.operate_click.side_effect = None
+        self.assertIsNone(self.task._dismiss_reward_popup(first, {}, 0))
+        self.task._stop.assert_called_once()
+        self.assertEqual({}, self.record)
+
+    def test_reward_dismiss_unsent_branches(self):
+        self.retry_real_inputs()
+        reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+        paid = screen(box("购买"), box("取消", .4, .7))
+        for after in (reward, paid, screen()):
+            with self.subTest(paid=after.paid, reward=bool(after.reward_dismiss)):
+                self.task._stop.reset_mock()
+                self.task._read.side_effect = [reward] + [after] * (MAX_UNSENT_RETRIES + 5)
+                self.task.operate_click.side_effect = InputTargetChanged("未发送")
+                with patch("src.tasks.DailySettlementTask.capture_reward_pages",
+                           return_value=reward):
+                    result = self.task._dismiss_reward_popup(reward, {}, 0)
+                self.assertEqual({}, self.record)
+                if after.paid or after.reward_dismiss:
+                    self.assertIsNone(result)
+                    self.task._stop.assert_called_once()
+                else:
+                    self.assertEqual((after, None, 0), result)
+                    self.task._stop.assert_not_called()
+
+    def test_unsent_budget_exhaustion_stops_without_exception(self):
+        self.retry_real_inputs()
+        view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95))
+        self.task._read.return_value = view
+        self.task.operate_click.side_effect = InputTargetChanged("未发送")
+        self.assertFalse(self.task._click_located(view, lambda _: (.4, .5), name="测试"))
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, self.task.operate_click.call_count)
+        for marker in (False, 1, "true"):
+            error = RuntimeError("未知投递状态")
+            error.input_not_dispatched = marker
+            self.task.operate_click.side_effect = error
+            with self.assertRaises(RuntimeError):
+                self.task._click_located(view, lambda _: (.4, .5), name="测试")
+
+    def test_choice_and_top_scroll_unsent_recheck_screen(self):
+        self.retry_real_inputs()
+        page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95))
+        for modal in (False, True):
+            with self.subTest(modal=modal):
+                first = self.modal() if modal else page
+                invalid = self.modal(paid=True) if modal else screen()
+                self.task._read.side_effect = [first, invalid, invalid]
+                self.task.scroll_client = Mock(side_effect=InputTargetChanged("未发送"))
+                result = (self.task._choice(ROW_HUNT, first, "1.测试", "中游") if modal
+                          else DailySettlementTask._top(self.task, first))
+                self.assertIs(result, None if modal else invalid)
+                self.task.scroll_client.assert_called_once()
+
+    def test_reward_page_drag_unsent_stops_paging(self):
+        reward = screen(box("REWARD", .5, .31), box("获得45种", .5, .35),
+                        box("点击画面即可返回。", .5, .91))
+        for error in (InputTargetChanged("未发送"), RuntimeError("未知状态"),
+                      TaskDisabledException(), FinishedException()):
+            with self.subTest(error=type(error).__name__):
+                self.task.drag_client = Mock(side_effect=error)
+                self.task.save_frame.reset_mock()
+                if isinstance(error, InputTargetChanged):
+                    self.assertIs(capture_reward_pages(self.task, reward, Mock()), reward)
+                else:
+                    with self.assertRaises(type(error)):
+                        capture_reward_pages(self.task, reward, Mock())
+                self.task.save_frame.assert_called_once()
+                self.task.drag_client.assert_called_once()
+
+    def test_run_converts_escaped_unsent_input_into_stop(self):
+        self.task._save_flow_diagnostic = Mock()
+        for error in (InputTargetChanged("未发送"), RuntimeError("未知状态"),
+                      TaskDisabledException(), FinishedException()):
+            with self.subTest(error=type(error).__name__):
+                self.task._run_settlement = Mock(side_effect=error)
+                if isinstance(error, InputTargetChanged):
+                    self.assertFalse(self.task.run())
+                    self.task._save_flow_diagnostic.assert_called_once_with("settlement_input_unsent")
+                else:
+                    with self.assertRaises(type(error)):
+                        self.task.run()
+
+    def test_settlement_pointer_calls_are_guarded(self):
+        path = Path(__file__).parents[1] / "src/tasks/DailySettlementTask.py"
+        allowed = {"_click", "_click_located.step", "_scroll_checked.step", "_set_count.click_step",
+                   "_enter_settlement.enter", "_one_click.submit", "_return_home.leave"}
+        failures = []
+
+        def inspect(node, scope=()):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope += (node.name,)
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+                    and node.func.attr in {
+                        "_click", "operate_click", "scroll_client", "drag_client",
+                    }
+                    and ".".join(scope) not in allowed):
+                failures.append((scope, node.lineno))
+            for child in ast.iter_child_nodes(node):
+                inspect(child, scope)
+
+        inspect(ast.parse(path.read_text(encoding="utf-8")))
+        self.assertEqual([], failures)
 
 
 class SettlementScreenTest(unittest.TestCase):

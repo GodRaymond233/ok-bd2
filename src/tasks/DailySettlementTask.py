@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from time import monotonic
 
+from ok.task.exceptions import FinishedException, TaskDisabledException
+
 from src.icons import TaskIcon
 from src.tasks import quick_hunt_plan as plans
 from src.tasks import run_history
@@ -66,6 +68,9 @@ NO_REWARD_SETTLE_CONFIRM_SECONDS = 5.0
 POST_REWARD_SETTLE_CONFIRM_SECONDS = 1.0
 REWARD_CAPTURE_SETTLE_SECONDS = 0.4
 MAX_REWARD_POPUPS = 8
+PAID_CANCEL_ROI = (0.15, 0.2, 0.85, 0.90)
+PAID_MANUAL_HINT = "；未能点击取消，请手动关闭付费提示"
+ALREADY_DONE = object()
 
 
 def cave_identity(label):
@@ -207,7 +212,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             self.info_set("状态", "每日结算已禁用。")
             return False
         self.info_set("状态", "每日结算启动。")
-        success = self._run_settlement()
+        try:
+            success = self._run_settlement()
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as error:
+            if getattr(error, "input_not_dispatched", False) is not True:
+                raise
+            self._save_flow_diagnostic("settlement_input_unsent")
+            return self._stop(f"操作多次重试仍未发送，已在原地停止：{error}")
         if success:
             self.info_set("状态", "每日结算完成。")
             self.log_completion("每日结算：已完成并返回主页。")
@@ -319,8 +332,55 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             self.sleep(0.4)
         return None
 
-    def _click(self, point, after_sleep: float = 0.6, name=None) -> None:
-        return self.operate_click(point[0], point[1], after_sleep=after_sleep, name=name)
+    def _click(self, point, after_sleep: float = 0.6, name=None, *, fresh=False):
+        return self.operate_click(
+            *point, after_sleep=after_sleep, name=name, require_fresh_target=fresh,
+        )
+
+    def _guarded(self, step, name):
+        try:
+            return self.click_relocating_unsent(step) is not False
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as error:
+            if getattr(error, "input_not_dispatched", False) is not True:
+                raise
+            self.info_set("输入恢复", f"{name}多次重试仍未发送，已停止该操作")
+            return False
+
+    def _click_located(self, view, locate, *, name, fresh=False, after_sleep=0.6):
+        first_try = True
+
+        def step():
+            nonlocal view, first_try
+            if not first_try:
+                view = self._read()
+            first_try = False
+            point = locate(view)
+            if point is ALREADY_DONE:
+                return True
+            if not point:
+                return False
+            return self._click(point, after_sleep, name, fresh=fresh)
+
+        return self._guarded(step, name)
+
+    def _scroll_checked(self, check, point, amount, *, name, after_sleep):
+        def step():
+            if not check(self._read()):
+                return False
+            return self.scroll_client(point, amount, count=1, after_sleep=after_sleep)
+
+        return self._guarded(step, name)
+
+    def _cancel_paid_prompt(self, view):
+        def locate(current):
+            if current.paid:
+                return current.find("取消", PAID_CANCEL_ROI)[1]
+            return None
+
+        sent = self._click_located(view, locate, name="取消付费结算", fresh=True)
+        return sent and not self._read().paid
 
     def _enter_settlement(self):
         if not self.prepare_home("每日结算入口前主页确认"):
@@ -351,7 +411,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     def _top(self, view):
         if view.settlement_page and not (view.row(ROW_HUNT) and view.row(ROW_HUNT)[1] < 0.19):
-            self.scroll_client((0.60, 0.52), 12, count=1, after_sleep=0.5)
+            self._scroll_checked(
+                lambda current: current.settlement_page and not current.paid,
+                (0.60, 0.52), 12, name="每日结算列表回顶", after_sleep=0.5,
+            )
             return self._read()
         return view
 
@@ -454,7 +517,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 break
             badges = states
             if None in states.values():
-                self.scroll_client((0.60, 0.52), 8, count=1, after_sleep=0.5)
+                if not self._scroll_checked(
+                    lambda current: current.settlement_page and not current.paid,
+                    (0.60, 0.52), 8, name="每日结算双倍角标", after_sleep=0.5,
+                ):
+                    return self._plan_error("无法连续确认双倍角标")
             self.sleep(0.35)
             view = self._read()
         else:
@@ -617,18 +684,44 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
     def _open_settings(self, row):
         view = self._read()
-        point = view.menu(row) if view.settlement_page and not view.paid else None
-        if not point:
+        if not self._click_located(
+            view,
+            lambda current: (current.menu(row)
+                             if current.settlement_page and not current.paid else None),
+            name=f"每日结算 {row}设置",
+        ):
             return None
-        self._click(point, name=f"每日结算 {row}设置")
         modal = self._wait_page(lambda v: v.modal_name == row and v.modal_buttons(), 5)
         return modal
 
-    def _close_settings(self, view, confirm):
+    def _close_settings(self, view, confirm, *, level=None, selected=None):
         buttons = view.modal_buttons()
         if view.paid or not buttons or (confirm and not view.confirm_enabled()):
             return None
-        self._click(buttons[int(confirm)], name="每日结算 确认" if confirm else "每日结算 取消")
+        row = view.modal_name
+
+        def locate(current):
+            if current.paid:
+                return None
+            if not confirm and current.settlement_page and not current.modal_name:
+                return ALREADY_DONE
+            buttons = current.modal_buttons()
+            if current.modal_name != row or not buttons:
+                return None
+            if confirm:
+                if not current.confirm_enabled() or (level and current.selected_tab() != level):
+                    return None
+                if selected:
+                    point = dict(current.choices()).get(selected)
+                    if (not point or current.lock_at(point[1])
+                            or not current.radio_selected(point[1])):
+                        return None
+            return buttons[int(confirm)]
+
+        if not self._click_located(
+            view, locate, name="每日结算 确认" if confirm else "每日结算 取消", fresh=confirm,
+        ):
+            return None
         return self._wait_page(lambda v: v.settlement_page, 5)
 
     def _configure_rice_row(self, row):
@@ -651,7 +744,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         # the highest numbered unlocked stage when keeping the current choice.
         best = None
         last_page = None
-        self.scroll_client((0.46, 0.56), 12, count=1, after_sleep=0.35)
+        def checked_scroll(amount):
+            return self._scroll_checked(
+                lambda current: current.modal_name == row and not current.paid
+                and current.selected_tab() == level,
+                (0.46, 0.56), amount, name=f"每日结算 {row}关卡列表", after_sleep=0.35,
+            )
+
+        if not checked_scroll(12):
+            return None
         for _ in range(12):
             view = self._read()
             if view.modal_name != row or view.paid or view.selected_tab() != level:
@@ -674,7 +775,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     number = int(re.match(r"\d+", name)[0])
                     if best is None or number > best[0]:
                         best = number, name
-            self.scroll_client((0.46, 0.56), -3, count=1, after_sleep=0.35)
+            if not checked_scroll(-3):
+                return None
         if best:
             return self._choice(row, view, best[1], level)
         return None
@@ -693,10 +795,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if level not in STONE_DIFFICULTIES or view.modal_name != row or view.paid:
                 break
             if view.selected_tab() != level:
-                _, point = view.modal_tab(level)
-                if not point:
+                def locate_tab(current):
+                    if current.modal_name != row or current.paid:
+                        return None
+                    if current.selected_tab() == level:
+                        return ALREADY_DONE
+                    return current.modal_tab(level)[1]
+
+                if not self._click_located(view, locate_tab, name=f"每日结算 {row} {level}"):
                     continue
-                self._click(point, name=f"每日结算 {row} {level}")
                 view = self._read()
                 if view.modal_name != row or view.selected_tab() != level:
                     continue
@@ -707,7 +814,17 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     continue
                 view, selected, point = choice
                 if not view.radio_selected(point[1]):
-                    self._click(point, name=f"每日结算 {selected}")
+                    def locate_choice(current):
+                        if (current.modal_name != row or current.paid
+                                or current.selected_tab() != level):
+                            return None
+                        point = dict(current.choices()).get(selected)
+                        if not point or current.lock_at(point[1]):
+                            return None
+                        return ALREADY_DONE if current.radio_selected(point[1]) else point
+
+                    if not self._click_located(view, locate_choice, name=f"每日结算 {selected}"):
+                        continue
                     view = self._read()
                     point = dict(view.choices()).get(selected)
                     if (
@@ -720,7 +837,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                         continue
             if not view.confirm_enabled():
                 continue
-            closed = self._close_settings(view, True)
+            closed = self._close_settings(view, True, level=level, selected=selected)
             if closed:
                 text = closed.row_sublabel(row)
                 if level in text and (not selected or selected in text):
@@ -817,7 +934,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         try:
             sent = self.click_relocating_unsent(submit)
         except Exception as error:
-            if not getattr(error, "input_not_dispatched", False):
+            if getattr(error, "input_not_dispatched", False) is not True:
                 raise
             sent = False
         if not sent:
@@ -838,10 +955,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         while monotonic() < deadline:
             view = self._read()
             if view.paid:
-                _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
-                if cancel:
-                    self._click(cancel, name="取消付费结算")
-                return self._stop("出现付费提示，已停止结算")
+                cancelled = self._cancel_paid_prompt(view)
+                return self._stop(
+                    "出现付费提示，已停止结算" + ("" if cancelled else PAID_MANUAL_HINT),
+                )
             if view.reward_dismiss:
                 settled_since, settled_frames = None, 0
                 result = self._dismiss_reward_popup(view, evidence, self._settlement_popups)
@@ -883,16 +1000,24 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if not view.paid and view.reward_dismiss:
             view = capture_reward_pages(self, view, self._read)
         if view.paid:
-            _, cancel = view.find("取消", (0.15, 0.2, 0.85, 0.90))
-            if cancel:
-                self._click(cancel, name="取消付费结算")
-            self._stop("奖励期间出现付费提示")
+            cancelled = self._cancel_paid_prompt(view)
+            self._stop("奖励期间出现付费提示" + ("" if cancelled else PAID_MANUAL_HINT))
             return None
         if not view.reward_dismiss:
             return view, None, popups
-        if self._click(view.reward_dismiss, name="每日结算 关闭奖励") is False:
-            self._stop("奖励关闭点击未发送")
-            return None
+        if not self._click_located(
+            view, lambda current: current.reward_dismiss if not current.paid else None,
+            name="每日结算 关闭奖励",
+        ):
+            after = self._read()
+            if after.paid:
+                cancelled = self._cancel_paid_prompt(after)
+                self._stop("奖励期间出现付费提示" + ("" if cancelled else PAID_MANUAL_HINT))
+                return None
+            if after.reward_dismiss:
+                self._stop("奖励关闭点击未发送")
+                return None
+            return after, None, popups
         return view, self._record("rewarded", evidence), popups + 1
 
     def _probe_resource(self, view, rows):

@@ -3,6 +3,7 @@
 from time import time_ns
 
 import cv2
+from ok.task.exceptions import FinishedException, TaskDisabledException
 
 
 def _item_pixels(frame):
@@ -25,12 +26,20 @@ def capture_reward_pages(task, view, read):
     previous = _item_pixels(view.frame)
     for page in range(2, min(8, 1 + max(0, kinds - 16 + 11) // 12) + 1):
         h, w = view.frame.shape[:2]
-        task.drag_client(
-            (round(0.88 * w), round(0.51 * h)),
-            (round(0.12 * w), round(0.51 * h)),
-            duration=0.65,
-            after_sleep=0.6,
-        )
+        try:
+            task.drag_client(
+                (round(0.88 * w), round(0.51 * h)),
+                (round(0.12 * w), round(0.51 * h)),
+                duration=0.65,
+                after_sleep=0.6,
+            )
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as error:
+            if getattr(error, "input_not_dispatched", False) is not True:
+                raise
+            task.info_set("每日结算奖励截图", "翻页未发送，保留已截奖励页")
+            break
         view = read()
         if view.paid or not view.reward_dismiss:
             break
