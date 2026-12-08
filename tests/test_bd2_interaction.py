@@ -87,6 +87,26 @@ def make_interaction():
 
 
 class InputTest(unittest.TestCase):
+    def test_signed_foreground_handle_passes_idle_and_settle_guards_until_focus_changes(self):
+        from ok.device.capture_methods.hwnd_window import HwndWindow
+
+        hwnd = -1407449566
+        interaction, _ = make_interaction()
+        wait = Mock()
+        with (patch.object(win_input.win32gui, "GetForegroundWindow", return_value=hwnd) as focus,
+              patch.object(win_input.win32gui, "IsWindowVisible", return_value=True)):
+            interaction.require_pointer_idle((1, 2), hwnd)
+            interaction.wait_for_pointer_settle(wait)
+            wait.assert_called_once()
+            window = object.__new__(HwndWindow)
+            window.hwnd, window.hwnds = hwnd, []
+            self.assertTrue(window.is_foreground())
+            focus.return_value = 123
+            self.assertFalse(window.is_foreground())
+            with self.assertRaises(PointerInputInterrupted) as caught:
+                interaction.require_pointer_idle((1, 2), hwnd)
+            self.assertTrue(caught.exception.input_not_dispatched)
+
     def test_invalid_window_context_blocks_pointer_dispatch(self):
         interaction, _ = make_interaction()
         interaction.hwnd_window = SimpleNamespace(top_hwnd=0, hwnd=0)

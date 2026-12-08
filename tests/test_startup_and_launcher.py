@@ -41,6 +41,43 @@ from src.game_path import (
 
 
 class StartApplicationTest(unittest.TestCase):
+    def test_starter_wgc_failure_falls_back_with_original_signed_hwnd(self):
+        import numpy as np
+        from ok.device.capture_methods import bitblt_utils
+        from ok.device.capture_methods.bitblt import BitBltCaptureMethod
+
+        from src.compat.starter_update import StarterWindowCapture
+
+        hwnd = -1407449566
+        window = SimpleNamespace(hwnd=hwnd, pid=321)
+        pixels = np.arange(20 * 16 * 4, dtype=np.uint8).reshape(16, 20, 4)
+        bitmap = Mock()
+        bitmap.GetBitmapBits.return_value = pixels.tobytes()
+        capture = StarterWindowCapture(threading.Event())
+        fallback = bitblt_utils.capture_by_bitblt
+        with (patch("win32gui.IsWindow", return_value=True) as alive,
+              patch("win32gui.IsIconic", return_value=False),
+              patch("win32process.GetWindowThreadProcessId", return_value=(10, 321)),
+              patch("win32gui.GetClientRect", return_value=(0, 0, 20, 16)),
+              patch("win32gui.GetWindowRect", return_value=(0, 0, 20, 16)),
+              patch("ok.device.capture_methods.windows_graphics.WindowsGraphicsCaptureMethod",
+                    side_effect=RuntimeError("WGC unavailable")),
+              patch.object(bitblt_utils, "capture_by_bitblt", wraps=fallback) as bitblt,
+              patch("win32gui.GetWindowDC", return_value=7001) as acquire,
+              patch("win32ui.CreateDCFromHandle", return_value=Mock()),
+              patch("win32ui.CreateBitmap", return_value=bitmap),
+              patch.object(bitblt_utils.ctypes.windll.user32, "PrintWindow"),
+              patch("win32gui.ReleaseDC") as release,
+              patch("win32gui.DeleteObject")):
+            np.testing.assert_array_equal(pixels, capture.get_frame(window))
+            self.assertIsInstance(capture.bitblt, BitBltCaptureMethod)
+            bitblt.assert_called_once_with(capture.bitblt, hwnd, 20, 16, 0, 0, True)
+            alive.assert_called_once_with(hwnd)
+            acquire.assert_called_once_with(hwnd)
+            capture.close()
+            capture.close()
+            release.assert_called_once_with(hwnd, 7001)
+
     def test_scheduled_failure_registers_toast_identity_and_survives_registry_denial(self):
         import winreg
 

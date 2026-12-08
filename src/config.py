@@ -26,6 +26,7 @@ from src.compat.starter_launch import (
 )
 from src.compat.update_card_ui import STARTUP_UPDATE_CHECK
 from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_wgc
+from src.compat.windows_hwnd import enable_signed_hwnd_compat
 from src.game_path import CLIENT_GAME_IDS, calculate_pc_exe_path, default_launch_client
 from src.interaction.BD2Interaction import BD2Interaction
 from src.process_feature import process_feature
@@ -50,6 +51,7 @@ def runtime_version(project_file: Path | None = None) -> str:
 enable_executor_cleanup()
 enable_child_session_delivery_guard()
 disable_framework_shortcuts()
+enable_signed_hwnd_compat()
 enable_windows_10_wgc()
 enable_starter_launch_uri()
 enable_starter_launch_guard()

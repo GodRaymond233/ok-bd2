@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -544,6 +545,77 @@ def timeout_capture():
 
 
 class WindowsGraphicsCompatibilityTest(unittest.TestCase):
+    def test_real_wgc_start_preserves_signed_handle_guid_signature_and_failure_cooldown(self):
+        from ctypes import wintypes
+
+        from ok.device.capture_methods.base import BaseWindowsCaptureMethod
+        from ok.device.capture_methods.hwnd_window import HwndWindow
+
+        from src.compat.windows_graphics import patch_hwnd_capture_target_signature
+        from src.compat.windows_hwnd import enable_signed_hwnd_compat
+
+        wgc = import_module("ok.device.capture_methods.windows_graphics")
+        capture_api = import_module("ok.rotypes.Windows.Graphics.Capture")
+        roapi = import_module("ok.rotypes.roapi")
+        foundation = import_module("ok.rotypes.Windows.Foundation")
+        d3d11 = import_module("ok.capture.windows.d3d11")
+        direct3d = import_module("ok.rotypes.Windows.Graphics.DirectX.Direct3D11")
+        connected = WindowsGraphicsCaptureMethod.connected
+        enable_signed_hwnd_compat()
+        patch_hwnd_capture_target_signature(HwndWindow)
+        patch_windows_graphics_capture_class(WindowsGraphicsCaptureMethod)
+        self.assertIs(connected, WindowsGraphicsCaptureMethod.connected)
+        self.assertIsNot(connected, BaseWindowsCaptureMethod.connected)
+
+        hwnd = -1407449566
+        target = object.__new__(HwndWindow)
+        target.hwnd = target.top_hwnd = hwnd
+        target.hwnds = [(hwnd,)]
+        target.width, target.height = 1280, 720
+        target.exists, target.app_exit_event = True, threading.Event()
+        target.title, target.exe_names, target.visible = "game", "game.exe", True
+        self.assertEqual((hwnd, hwnd, (hwnd,)), target.capture_target_signature)
+        with patch.object(WindowsGraphicsCaptureMethod, "start_or_stop", return_value=False):
+            capture = WindowsGraphicsCaptureMethod(target)
+        self.assertFalse(capture.connected())
+        self.assertTrue(BaseWindowsCaptureMethod.connected(capture))
+
+        item = Mock(Size=SimpleNamespace(Width=1280, Height=720))
+        interop, factory, pool = Mock(), Mock(), Mock()
+        factory.astype.return_value = interop
+        observed = []
+
+        def create_for_window(raw_hwnd, guid):
+            observed.append((raw_hwnd, guid, wintypes.HWND(raw_hwnd).value))
+            return item
+
+        interop.CreateForWindow.side_effect = create_for_window
+        with (patch.object(wgc.win32gui, "IsWindow", return_value=True) as alive,
+              patch.object(roapi, "GetActivationFactory", return_value=factory) as activate,
+              patch.object(d3d11, "ID3D11Device", return_value=Mock()),
+              patch.object(d3d11, "ID3D11DeviceContext", return_value=Mock()),
+              patch.object(direct3d, "IDirect3DDevice", return_value=Mock()),
+              patch.object(foundation, "TypedEventHandler", return_value=Mock()),
+              patch.object(capture_api, "Direct3D11CaptureFramePool", pool),
+              patch.object(capture, "create_device")):
+            self.assertTrue(capture.start_or_stop())
+            alive.assert_called_with(hwnd)
+            activate.assert_called_once_with("Windows.Graphics.Capture.GraphicsCaptureItem")
+            factory.astype.assert_called_once_with(capture_api.IGraphicsCaptureItemInterop)
+            self.assertEqual([(hwnd, capture_api.IGraphicsCaptureItem.GUID,
+                               0xFFFFFFFFAC1C0622)], observed)
+            self.assertEqual(hwnd, capture.capture_hwnd)
+            self.assertEqual((hwnd, hwnd, (hwnd,)), capture.capture_target_signature)
+            self.assertTrue(capture.connected())
+            capture.close()
+            interop.CreateForWindow.side_effect = RuntimeError("factory failed")
+            self.assertFalse(capture.start_or_stop())
+            self.assertEqual(hwnd, capture.last_start_failure_key)
+            interop.CreateForWindow.reset_mock()
+            self.assertFalse(capture.start_or_stop())
+            interop.CreateForWindow.assert_not_called()
+            self.assertFalse(capture.connected())
+
     def test_close_and_target_changes_do_not_invert_pending_frame_locks(self):
         FakeCapture = pending_read_capture()
 
