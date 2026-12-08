@@ -1247,7 +1247,7 @@ class ProgressStore:
         ):
             return False
         return action == "吸收" or (
-            record["state"] == "blocked" and bool(record.get("clicked_at"))
+            record["state"] in {"clicked", "blocked"} and bool(record.get("clicked_at"))
             and self.has_only_reservation(card_id, map_role, action)
         )
 

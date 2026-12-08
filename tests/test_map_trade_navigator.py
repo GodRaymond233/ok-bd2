@@ -813,7 +813,8 @@ class RetreatScreen:
             "dialog": ("confirm", "loading"),
         }[self.state]
         self.clicks.append((stage, point))
-        if stage != self.blocked and sum(label == stage for label, _ in self.clicks) >= 2:
+        required = 5 if stage == "pause" and self.blocked == "countdown" else 2
+        if stage != self.blocked and sum(label == stage for label, _ in self.clicks) >= required:
             self.state = next_state
         self.clock.sleep(after_sleep)
 
@@ -824,8 +825,9 @@ class NavigationRecoveryTest(unittest.TestCase):
             for entry in ("field", "story", "recent", "auto"):
                 for blocked, expected in (
                     (None, (2, 2, 2)),
+                    ("countdown", (5, 2, 2)),
                     ("field_moving", (2, 2, 2)),
-                    ("pause", (3, 0, 0)),
+                    ("pause", (8, 0, 0)),
                     ("escape", (2, 3, 0)),
                     ("confirm", (2, 2, 3)),
                     ("ambiguous", (2, 0, 0)),
@@ -853,7 +855,7 @@ class NavigationRecoveryTest(unittest.TestCase):
                             if blocked == "stop":
                                 with self.assertRaises(TaskDisabledException):
                                     recover()
-                            elif blocked in {None, "field_moving"}:
+                            elif blocked in {None, "field_moving", "countdown"}:
                                 result = recover()
                                 if entry == "story":
                                     self.assertTrue(result.success)
@@ -863,9 +865,13 @@ class NavigationRecoveryTest(unittest.TestCase):
                                 else:
                                     self.assertIs(screen.frame, result)
                                 self.assertEqual("field", screen.state)
-                                self.assertEqual(3 if blocked else 2, len(screen.field_times))
+                                self.assertEqual(3 if blocked == "field_moving" else 2,
+                                                 len(screen.field_times))
                                 self.assertLessEqual(screen.clock() - screen.field_times[0], 0.31)
-                                self.assertEqual(int(bool(blocked)), nav._cancel_walk.call_count)
+                                self.assertEqual(int(blocked == "field_moving"),
+                                                 nav._cancel_walk.call_count)
+                                if entry in {"field", "auto"}:
+                                    self.assertTrue(nav._last_field_battle_recovered)
                             elif entry == "story":
                                 result = recover()
                                 self.assertFalse(result.success)

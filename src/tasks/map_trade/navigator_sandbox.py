@@ -2115,6 +2115,7 @@ class SandboxNavigationMixin:
 
     def wait_for_collection_field(self, frame=None) -> np.ndarray:
         """Recover encounters before accepting a stationary collection field."""
+        self._last_field_battle_recovered = False
         frame = self.vision.capture() if frame is None else frame
         end_at = monotonic() + self._loading_timeout()
         battle_seen = False
@@ -2129,11 +2130,14 @@ class SandboxNavigationMixin:
                         end_at = monotonic() + FIELD_BATTLE_TIMEOUT
                         battle_seen = True
                     idle = 0
-                    return self._retreat_from_field_battle(frame, end_at=end_at, stop_walk=True)
+                    frame = self._retreat_from_field_battle(frame, end_at=end_at, stop_walk=True)
+                    self._last_field_battle_recovered = True
+                    return frame
                 elif self.classify(frame) == ScreenState.SANDBOX:
                     if self._walk_state(frame, field_confirmed=True) == "idle":
                         idle += 1
                         if not waiting or idle >= AUTO_MOVE_IDLE_READS:
+                            self._last_field_battle_recovered = battle_seen
                             return frame
                     else:
                         idle = 0
@@ -2232,7 +2236,12 @@ class SandboxNavigationMixin:
                     )
                 if stage is not None:
                     field_hits = 0
-                    if attempts[stage] >= FIELD_RETREAT_ATTEMPTS:
+                    max_attempts = (
+                        FIELD_RETREAT_PAUSE_ATTEMPTS
+                        if stage == "pause"
+                        else FIELD_RETREAT_ATTEMPTS
+                    )
+                    if attempts[stage] >= max_attempts:
                         raise RuntimeError(f"遭遇战退出失败：{stage}点击后未确认切页，停止采集")
                     attempts[stage] += 1
                     self._status("导航状态", {
@@ -3270,5 +3279,6 @@ FIELD_BATTLE_TIMEOUT = 180.0
 FIELD_BATTLE_PAUSE_POINT = (1792 / 1920, 52 / 1080)
 FIELD_RETREAT_TIMEOUT = 30.0
 FIELD_RETREAT_ATTEMPTS = 3
+FIELD_RETREAT_PAUSE_ATTEMPTS = 8
 
 TELEPORT_PAGE_ARROW_REFERENCE = {"left": (380, 520), "right": (1540, 520)}

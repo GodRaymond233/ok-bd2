@@ -1308,6 +1308,40 @@ class TradeNavigationTest(unittest.TestCase):
                         vision.click_client.assert_not_called()
                         navigator._wait_for_cartridge_home.assert_not_called()
 
+    def test_return_home_recovers_one_encounter_before_retrying_house(self):
+        frame = np.full((1080, 1920, 3), 120, np.uint8)
+        for entry in ("house_race", "battle", "victory", "second_encounter"):
+            with self.subTest(entry=entry):
+                task = SimpleNamespace(config={}, info_set=Mock(), sleep=Mock())
+                nav = Navigator(task, SimpleNamespace(capture=lambda: frame))
+                state = [ScreenState.SANDBOX if entry == "house_race" else ScreenState.UNKNOWN]
+                nav.classify = lambda frame=None: state[0]
+                nav._field_battle_visible = Mock(side_effect=[False, True]
+                                                if entry == "house_race"
+                                                else None,
+                                                return_value=entry != "victory")
+                nav._leave_walk_battle_result = Mock(return_value=entry == "victory")
+                nav.wait_for_collection_field = Mock(
+                    side_effect=lambda frame=None: state.__setitem__(0, ScreenState.SANDBOX),
+                )
+                nav._click_chapter_home_button = Mock(return_value=True)
+                nav._wait_for_cartridge_home = Mock(
+                    side_effect=[False, True] if entry == "house_race"
+                    else [entry != "second_encounter"],
+                )
+
+                result = nav.return_home()
+
+                self.assertEqual(entry != "second_encounter", result.success)
+                if entry == "victory":
+                    nav.wait_for_collection_field.assert_called_once_with()
+                else:
+                    nav.wait_for_collection_field.assert_called_once_with(frame)
+                self.assertEqual(2 if entry == "house_race" else 1,
+                                 nav._click_chapter_home_button.call_count)
+                self.assertEqual(2 if entry == "house_race" else 1,
+                                 nav._wait_for_cartridge_home.call_count)
+
     def test_update_notice_clears_only_after_paired_keywords_inside_the_recorded_crop(self):
         frame = load_bgr(FIXTURES / "home_return/update_notice.png")
         self.assertIsNotNone(frame)

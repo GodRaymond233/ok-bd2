@@ -38,6 +38,7 @@ from src.tasks.map_trade.collector_constants import (
     ABSORB_ACTION,
     BATTLE_ACTIONS,
     SEARCH_COUNTDOWN_RELATIVE_ROI,
+    SKILL_GROUP_RELATIVE_POINTS,
     SKILL_OCR_FALLBACK_UPSCALE,
     SUMMON_ACTION,
     SUPPRESS_ACTION,
@@ -1481,6 +1482,116 @@ class CollectionSkillTest(unittest.TestCase):
                         collector._wait_summon_settled(card.card_id, role, after_retreat=retreat)
                     )
                 self.assertEqual(max(0, 8 - age), now[0])
+                self.assertEqual(int(not retreat and age <= 8),
+                                 collector.navigator.current_collection_target.call_count)
+
+    def test_recovered_field_suppresses_without_map_checks_after_encounters(self):
+        card, role = CARD_BY_ID["Q_sp14"], CollectionMapRole.BATTLE_AREA_2
+        target = next(target for target in card.targets if target.role is role)
+        for battle in (True, False):
+            with self.subTest(battle=battle):
+                collector, clicks, _, progress = self._skill_collector(
+                    {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE}, {},
+                )
+                collector._collection_target = (card, target)
+                collector._recovery_suppression_enabled = True
+                collector.task.operate_click = Mock()
+                nav = collector.navigator
+                pending = [True]
+
+                def recover(frame):
+                    nav._last_field_battle_recovered = pending[0] and battle
+                    if pending[0]:
+                        pending[0] = False
+                        return frame.copy()
+                    return frame
+
+                nav.wait_for_collection_field = recover
+                nav.current_collection_target = Mock(return_value=target.key)
+                nav._black_frame = nav._field_battle_visible = lambda _: False
+                progress.reconcile_pending("压制", (10, 90))
+                collector._read_count = Mock(return_value=(10, 90))
+                collector._read_count_window = Collector._read_count_window.__get__(collector)
+                progress.arm_action(card.card_id, role, "召集", baseline=(4, 21))
+                progress.mark_action_clicked(card.card_id, role, "召集")
+                progress.mark_action_local_done(card.card_id, role, "召集", pending=True)
+                collector._wait_summon_settled = Mock(return_value=None)
+
+                _, recovered = collector._capture_skill_field()
+
+                self.assertTrue(recovered)
+                self.assertEqual(int(not battle), nav.current_collection_target.call_count)
+                self.assertEqual(int(not battle), collector._wait_summon_settled.call_count)
+                collector.task.operate_click.assert_called_once_with(
+                    *SKILL_GROUP_RELATIVE_POINTS[1], after_sleep=0.0,
+                )
+                self.assertEqual(1, len(clicks))
+
+    def test_retreat_suppression_reconciles_interrupted_click_with_one_retry(self):
+        card, role = CARD_BY_ID["Q_sp14"], CollectionMapRole.BATTLE_AREA_2
+        target = next(target for target in card.targets if target.role is role)
+        for outer_click in (False, True):
+            for case, expected_clicks, expected_state in (
+                ("retry_success", 2, "pending"), ("increment", 1, "settled"),
+                ("retry_exhausted", 2, "blocked"), ("unreadable", 1, "blocked"),
+                ("retry_interrupted", 2, "blocked"), ("used", 1, "pending"),
+            ):
+                with self.subTest(outer_click=outer_click, case=case):
+                    collector, clicks, _, progress = self._skill_collector(
+                        {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE}, {},
+                    )
+                    collector._collection_target = (card, target)
+                    collector._recovery_suppression_enabled = True
+                    collector.task.operate_click = Mock()
+                    nav = collector.navigator
+                    pending = [not outer_click]
+
+                    def recover(frame):
+                        nav._last_field_battle_recovered = pending[0]
+                        if pending[0]:
+                            pending[0] = False
+                            return frame.copy()
+                        return frame
+
+                    nav.wait_for_collection_field = recover
+                    nav.current_collection_target = Mock(return_value=target.key)
+                    nav._black_frame = nav._field_battle_visible = lambda _: False
+                    progress.reconcile_pending("压制", (10, 90))
+
+                    def count(*_args, **_kwargs):
+                        if clicks and case == "unreadable":
+                            return None
+                        return (11 if clicks and case == "increment" else 10, 90)
+
+                    def feedback(_action):
+                        if len(clicks) == 1 or case == "retry_interrupted":
+                            pending[0] = True
+                        if len(clicks) == 2 and case == "retry_success":
+                            return SkillFeedbackObservation("已制伏地图内所有怪物", "success", 1.0)
+                        return SkillFeedbackObservation("", None)
+
+                    detect = collector.action_icons.detect
+                    collector.action_icons.detect = lambda frame, icon: (
+                        replace(detect(frame, icon), state=ActionIconState.USED)
+                        if clicks and case == "used" else detect(frame, icon)
+                    )
+                    collector._read_count = count
+                    collector._read_count_window = Collector._read_count_window.__get__(collector)
+                    collector._read_action_feedback = feedback
+                    with patch.object(collector, "_suppress_after_retreat",
+                                      wraps=collector._suppress_after_retreat) as suppress:
+                        result = collector._use_action(SUPPRESS_ACTION, card_id=card.card_id,
+                                                       map_role=role)
+                        suppress.assert_called_once()
+                    record = progress.get_action_record(card.card_id, role, "压制")
+                    self.assertEqual(expected_state in {"settled", "pending"}, result.completed)
+                    if not result.completed:
+                        self.assertTrue(result.review_required)
+                    self.assertEqual(expected_clicks, len(clicks))
+                    self.assertEqual(expected_state, record["state"])
+                    self.assertEqual(expected_clicks == 2, bool(record.get("retry_used")))
+                    self.assertFalse(collector._in_retreat_suppression)
+                    nav.current_collection_target.assert_not_called()
 
     def test_suppression_rechecks_the_same_visit_before_one_durable_retry(self):
         card, role = CARD_BY_ID["Q_sp1"], CollectionMapRole.BATTLE_AREA_1

@@ -488,6 +488,7 @@ class TradeNavigationMixin:
         return True
 
     def return_home(self) -> NavigationResult:
+        battle_recovered = False
         state = self.classify()
         if state == ScreenState.HOME:
             return NavigationResult(True, state)
@@ -535,6 +536,11 @@ class TradeNavigationMixin:
             )
             if state == ScreenState.HOME:
                 return NavigationResult(True, state)
+        if state == ScreenState.UNKNOWN and self._recover_return_home_battle():
+            battle_recovered = True
+            state = self.classify()
+            if state == ScreenState.HOME:
+                return NavigationResult(True, state)
         if state != ScreenState.SANDBOX:
             return NavigationResult(
                 False,
@@ -548,11 +554,32 @@ class TradeNavigationMixin:
             timeout=RETURN_HOME_TIMEOUT,
         ):
             return NavigationResult(True, ScreenState.HOME, "已从箱庭返回主页")
+        if not battle_recovered and self._recover_return_home_battle():
+            state = self.classify()
+            if state == ScreenState.HOME:
+                return NavigationResult(True, state)
+            if state == ScreenState.SANDBOX and self._click_chapter_home_button() is not False:
+                if self._wait_for_cartridge_home(timeout=RETURN_HOME_TIMEOUT):
+                    return NavigationResult(True, ScreenState.HOME, "遭遇战恢复后已从箱庭返回主页")
         return NavigationResult(
             False,
             self.classify(),
-            "点击一次箱庭主页按钮后未在10秒内确认主页",
+            "点击箱庭主页按钮后未在10秒内确认主页",
         )
+
+    def _recover_return_home_battle(self) -> bool:
+        # A house click can race the encounter loading screen before TURN appears.
+        for sample in range(5):
+            frame = self.vision.capture()
+            if self._field_battle_visible(frame):
+                self.wait_for_collection_field(frame)
+                return True
+            if self._leave_walk_battle_result(frame):
+                self.wait_for_collection_field()
+                return True
+            if sample < 4:
+                self.task.sleep(0.5)
+        return False
 
     def leave_discount_shop(self) -> NavigationResult:
         if not self._close_sale_dialog_before_return():
