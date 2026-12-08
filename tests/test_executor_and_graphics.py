@@ -245,6 +245,49 @@ class InstalledGuardsTest(unittest.TestCase):
 
 
 class ExecutorCleanupTest(unittest.TestCase):
+    def check_exit_after_task(self, result, info, failed):
+        executor, task = self.make_executor()
+        task.exit_after_task = True
+        task.info = info
+        task._start_after_login = False
+        executor.device_manager = SimpleNamespace(stop_hwnd=Mock())
+
+        def run():
+            executor.exit_event.set()
+            return result
+
+        task.run = run
+        with (
+            patch.object(executor_cleanup, "prevent_sleeping"),
+            patch.object(executor_cleanup, "communicate") as events,
+            patch.object(executor_cleanup.time, "sleep") as sleep,
+            patch.object(executor_cleanup, "alert_info") as alert_info,
+            patch.object(executor_cleanup, "alert_error") as alert_error,
+            patch.object(executor_cleanup, "logger") as logger,
+            patch("src.tasks.run_history.record_finished_task"),
+        ):
+            executor.execute()
+        message = ("任务未成功完成，按设置退出游戏和应用。" if failed
+                   else "任务已成功完成，按设置退出游戏和应用。")
+        (alert_error if failed else alert_info).assert_called_once_with(message)
+        (alert_info if failed else alert_error).assert_not_called()
+        (logger.warning if failed else logger.info).assert_any_call(message)
+        self.assertEqual([call(5), call(5)], sleep.call_args_list)
+        executor.device_manager.stop_hwnd.assert_called_once()
+        events.quit.emit.assert_called_once()
+        executor.destroy.assert_called_once()
+
+    def test_exit_after_task_reports_failed_run_but_still_exits(self):
+        for result, info in ((False, {}), (True, {"状态": "已停止：未确认资源"}),
+                             (None, {"失败": "每日结算"}), (None, {"Error": "异常"})):
+            with self.subTest(result=result, info=info):
+                self.check_exit_after_task(result, info, True)
+
+    def test_exit_after_task_success_message(self):
+        for result, info in ((True, {"状态": "任务完成。"}), (None, {})):
+            with self.subTest(result=result, info=info):
+                self.check_exit_after_task(result, info, False)
+
     def test_pre_run_capture_failure_skips_only_trigger_tasks(self):
         for trigger in (False, True):
             with self.subTest(trigger=trigger):

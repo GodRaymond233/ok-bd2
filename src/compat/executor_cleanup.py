@@ -7,7 +7,7 @@ and failed runs without treating them as completed daily work.
 import time
 
 from ok.core.events import communicate
-from ok.core.notifications import alert_info
+from ok.core.notifications import alert_error, alert_info
 from ok.task.exceptions import (
     CaptureException,
     FinishedException,
@@ -24,6 +24,17 @@ from src.ui.task_icons import FAILURE_PROMPT_OPTION
 from src.utils.topmost_alert import show_task_failure_alert
 
 logger = Logger.get_logger(__name__)
+
+
+def _exit_after_task_message(task, result):
+    from src.tasks.BaseBD2Task import task_info_snapshot
+    from src.tasks.run_history import is_successful_run
+
+    info = task_info_snapshot(task)
+    failed = result is False or (bool(info) and not is_successful_run(info))
+    message = ("任务未成功完成，按设置退出游戏和应用。" if failed
+               else "任务已成功完成，按设置退出游戏和应用。")
+    return message, failed
 
 
 def _execute(self):
@@ -104,9 +115,13 @@ def _execute(self):
                         if returned:
                             communicate.task_done.emit(task)
                 if task.exit_after_task or task.config.get("Exit After Task"):
-                    message = "Successfully Executed Task, Exiting Game and App!"
-                    logger.info(message)
-                    alert_info(message)
+                    message, failed = _exit_after_task_message(task, result)
+                    if failed:
+                        logger.warning(message)
+                        alert_error(message)
+                    else:
+                        logger.info(message)
+                        alert_info(message)
                     time.sleep(5)
                     self.device_manager.stop_hwnd()
                     time.sleep(5)
