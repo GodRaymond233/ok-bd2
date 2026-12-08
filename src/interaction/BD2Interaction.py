@@ -20,6 +20,7 @@ CLICK_MODE_BACKGROUND = "测试版方案（后台点击）"
 CLICK_MODE_OPTIONS = (CLICK_MODE_STANDARD, CLICK_MODE_BACKGROUND)
 INPUT_WAIT_TIMEOUT = 30.0
 INPUT_WAIT_INTERVAL = 0.25
+POINTER_MOTION_PROBE_SECONDS = 0.02
 # 锁屏 / UAC 安全桌面下光标接口报 0 或 5（拒绝访问）。其它窗口类错误（例如
 # 1400 无效窗口句柄）跟输入桌面无关，必须原样抛出，不能被当成"等 30 秒"吞掉。
 INPUT_DESKTOP_WINERRORS = frozenset({0, ERROR_ACCESS_DENIED})
@@ -27,6 +28,7 @@ MOUSE_PRESS_MIN_SECONDS = 0.05
 MOUSE_RELEASE_SETTLE_SECONDS = 0.05
 MAX_UNSENT_RETRIES = 5
 _unsent_retry_offset = ContextVar("unsent_retry_offset", default=0)
+_unsent_retry_depth = ContextVar("unsent_retry_depth", default=0)
 
 
 class InputTargetChanged(RuntimeError):
@@ -45,10 +47,16 @@ class UnsentInputRetry:
 
     def call(self, action, *args, **kwargs):
         offset = _unsent_retry_offset.set(self.used)
+        depth = _unsent_retry_depth.set(_unsent_retry_depth.get() + 1)
         try:
             return action(*args, **kwargs)
         finally:
+            _unsent_retry_depth.reset(depth)
             _unsent_retry_offset.reset(offset)
+
+    @staticmethod
+    def active():
+        return _unsent_retry_depth.get() > 0
 
     def allow(self, error, *, eligible=True):
         if not getattr(error, "input_not_dispatched", False):
@@ -102,7 +110,11 @@ class BD2Interaction(PostMessageInteraction):
         if not target:
             return target, None, None
         try:
-            return target, win32gui.GetWindowRect(target), win32gui.GetClientRect(target)
+            if not win32gui.IsWindow(target) or win32gui.IsIconic(target):
+                return target, None, None
+            left, top, right, bottom = win32gui.GetClientRect(target)
+            width, height = right - left, bottom - top
+            return (target, width, height) if width > 0 and height > 0 else (target, None, None)
         except WindowsError as error:
             if error.winerror != 1400:
                 raise
@@ -115,6 +127,12 @@ class BD2Interaction(PostMessageInteraction):
         except Exception as error:
             logger.error(f"PostMessage failed: target={target}, message={message}", error)
             raise
+
+    def client_to_screen(self, x, y):
+        window = getattr(self, "hwnd_window", None)
+        if window is not None and window.hwnd:
+            return win32gui.ClientToScreen(window.hwnd, (int(x), int(y)))
+        return self.capture.get_abs_cords(x, y)
 
     def scroll(self, x, y, scroll_amount):
         with self._input_lock:
@@ -185,7 +203,7 @@ class BD2Interaction(PostMessageInteraction):
             if move:
                 if should_restore:
                     self.cursor_position = GetCursorPos()
-                abs_x, abs_y = self.capture.get_abs_cords(x, y)
+                abs_x, abs_y = self.client_to_screen(x, y)
                 foreground = win32gui.GetForegroundWindow()
                 self.place_cursor((abs_x, abs_y))
                 time.sleep(0.025)
@@ -301,6 +319,14 @@ class BD2Interaction(PostMessageInteraction):
                         self.cursor_position = GetCursorPos()
                         if input_status is not None:
                             input_status("用户输入已释放，继续检查本次操作")
+                    if is_outer_operate:
+                        position = GetCursorPos()
+                        time.sleep(POINTER_MOTION_PROBE_SECONDS)
+                        if position != GetCursorPos() or self._user_pointer_input_active():
+                            if input_status is not None:
+                                input_status("等待鼠标停止移动")
+                            self.wait_for_pointer_settle(input_wait, deadline=deadline)
+                        self.cursor_position = GetCursorPos()
                 dispatched = True
                 return fun()
             except Exception as e:
@@ -391,8 +417,9 @@ class BD2Interaction(PostMessageInteraction):
             raise error
         wait(min(INPUT_WAIT_INTERVAL, remaining))
 
-    def wait_for_pointer_settle(self, wait):
-        deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
+    def wait_for_pointer_settle(self, wait, *, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + INPUT_WAIT_TIMEOUT
         previous = None
         while True:
             if self._user_pointer_input_active():
