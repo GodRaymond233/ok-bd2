@@ -933,6 +933,31 @@ class SettlementFlowTest(unittest.TestCase):
                     with self.assertRaises(type(error)):
                         self.task.run()
 
+    def test_control_flow_exceptions_are_never_unsent(self):
+        from src.compat.child_session import ChildSessionInputStopped
+
+        view = Mock(paid=False, button=(.8, .95))
+        self.task._stable_balances = lambda _: (view, (6, 0))
+        rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
+        self.task._counts = lambda _: {**rice, ROW_STONE: 0}
+        self.task._costs = lambda _: {"rice": 6}
+        for exception in (TaskDisabledException, FinishedException, ChildSessionInputStopped):
+            for unsent in (False, True):
+                with self.subTest(exception=exception.__name__, unsent=unsent):
+                    self.record.clear()
+                    retire = self.history.default_store.return_value.retire_stages
+                    retire.reset_mock()
+                    error = exception("停止")
+                    error.input_not_dispatched = unsent
+                    self.task.operate_click.side_effect = error
+                    with self.assertRaises(exception) as raised:
+                        self.task._one_click((6, 0), rice, (None, 0, 0), {})
+                    self.assertIs(error, raised.exception)
+                    self.assertEqual("armed", self.record["evidence"]["phase"])
+                    self.assertEqual(int(unsent), retire.call_count)
+                    with self.assertRaises(exception):
+                        self.task._click_located(view, lambda _: (.4, .5), name="测试")
+
     def test_settlement_pointer_calls_are_guarded(self):
         path = Path(__file__).parents[1] / "src/tasks/DailySettlementTask.py"
         allowed = {"_click", "_click_located.step", "_scroll_checked.step", "_set_count.click_step",

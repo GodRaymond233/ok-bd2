@@ -933,6 +933,13 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
         try:
             sent = self.click_relocating_unsent(submit)
+        except (TaskDisabledException, FinishedException) as error:
+            if armed and getattr(error, "input_not_dispatched", False) is True:
+                run_history.default_store().retire_stages(
+                    run_history.stage_owner(self), {SETTLEMENT_SUBMISSION: armed},
+                    "任务停止，结算点击未发送",
+                )
+            raise
         except Exception as error:
             if getattr(error, "input_not_dispatched", False) is not True:
                 raise
