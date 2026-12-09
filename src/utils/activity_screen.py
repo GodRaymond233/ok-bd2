@@ -238,13 +238,17 @@ class ActivityScreen:
         return None
 
     @cached_property
-    def cleared_non_milestone(self):
-        if not self.stage_page or self.stage_page[1] % 5 == 0:
+    def cleared_stage(self):
+        if not self.stage_page:
             return False
         _, battle = self.find(r"战斗[^\d]{0,3}1", (.53, .87, .91, .96))
         return bool(battle and self.brightness(battle[0], battle[1] - .013) > 150
                     and not any(text in ("自动战斗", "off", "on") for text, (x, y) in self.labels
                                 if x > .83 and y > .86))
+
+    @cached_property
+    def cleared_non_milestone(self):
+        return bool(self.stage_page and self.stage_page[1] % 5 != 0 and self.cleared_stage)
 
     @cached_property
     def repeat_target(self):

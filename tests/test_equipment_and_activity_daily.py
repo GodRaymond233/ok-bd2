@@ -1320,6 +1320,215 @@ class ActivityFlowTest(unittest.TestCase):
         task = self.task()
         self.assertNotIn(1, task._stage_rows(view, 1))
 
+    def test_one_or_two_star_milestone_advances_past_5_10_and_reports_challenge_15_clearly(self):
+        locked_c15 = activity_screen((
+            ("挑战战斗？", .17, .045), ("活动服装", .66, .05), ("挑战战斗15", .51, .13),
+            ("5/5", .92, .05), ("快速战斗", .58, .92), ("战斗", .78, .92),
+        ), fill=95)
+        self.assertFalse(locked_c15.cleared_stage)
+        frontier_c1 = activity_screen((
+            ("挑战战斗？", .17, .045), ("活动服装", .66, .05), ("挑战战斗1", .51, .13),
+            ("5/5", .92, .05), ("在战斗中获胜", .47, .31),
+            ("战斗1", .67, .92), ("OFF", .89, .91), ("自动战斗", .89, .95),
+        ), fill=210)
+        self.assertFalse(frontier_c1.cleared_stage)
+        self.assertIsNotNone(frontier_c1.advance_entry)
+        two_star_n5 = activity_screen((
+            ("普通战斗？", .17, .045), ("活动服装", .66, .05), ("普通战斗5", .51, .13),
+            ("5/5", .92, .05), ("快速战斗", .58, .92), ("战斗1", .78, .92),
+        ), fill=210)
+        two_star_n5.frame[960:1010, 1080:1150] = 95
+        self.assertEqual((False, (.58, .92)), two_star_n5.quick_button())
+        self.assertTrue(two_star_n5.cleared_stage)
+        self.assertFalse(two_star_n5.cleared_non_milestone)
+
+        for mode, cleared in ((NORMAL, 5), (CHALLENGE, 10)):
+            with self.subTest(mode=mode, cleared=cleared):
+                task = self.task()
+                pages = self.setup_menu(task, cleared=cleared, challenge_cleared=cleared)
+                pages[mode, cleared].quick_button = Mock(return_value=(False, (.58, .92)))
+                pages[mode, cleared].cleared_stage = True
+                self.assertEqual(("frontier", pages[mode, cleared + 1]),
+                                 task._frontier(pages[mode, cleared + 1]))
+                self.assertEqual(("frontier", pages[mode, cleared + 1]),
+                                 task._frontier(pages[mode, cleared]))
+
+        for auto_advance in (True, False):
+            with self.subTest(auto_advance=auto_advance):
+                task = self.task()
+                task.config["未通关时自动推关"] = auto_advance
+                pages = self.setup_menu(task, eligible=None, cleared=15, challenge_cleared=15)
+                pages[QUICK_ONLY].quick_button = Mock(return_value=(False, (.58, .92)))
+                pages[QUICK_ONLY].cleared_stage = True
+                self.assertFalse(task.run())
+                task._fight.assert_not_called()
+                task._advance.assert_not_called()
+                step = ADVANCE_STEP if auto_advance else QUICK_BATTLE_STEP
+                record = run_history.read_stage(task, step)
+                self.assertEqual("deferred", record["state"])
+                self.assertIn("未满三星", record["evidence"]["reason"])
+
+    def test_tail_advance_chains_across_modes_and_into_challenge_15_quick_battle(self):
+        def make_dialog(mode, stage, cost, ap_left):
+            dialog = Mock(repeat_target=(mode, stage), height=1080)
+            dialog.repeat_free_switch.return_value = (True, (.65, .34))
+            dialog.repeat_submission.return_value = (cost, (.55, .76))
+            dialog.find.return_value = (None, (.60, .43))
+            dialog.ap = (ap_left, 5)
+            return dialog
+
+        def make_victory(mode, stage, ap_left):
+            return activity_screen((
+                ("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
+                (f"{mode}{stage}", .81, .18), (f"{ap_left}/5", .92, .055),
+                ("返回", .8203, .935), ("重新挑战", .914, .935),
+            ), fill=180)
+
+        for max_cost in (5, 2):
+            with (
+                self.subTest(scenario="normal_tail_to_challenge", max_cost=max_cost),
+                isolated_stage_history(),
+            ):
+                task = self.task()
+                tick = [0.0]
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                pages = self.setup_menu(task, eligible=None, cleared=13,
+                                        normal_stage=14, challenge_cleared=0)
+                ap_state = [(5, 5)]
+                task._ap = Mock(side_effect=lambda *_: ap_state[0])
+                normal_done = activity_battle(NORMAL, 15, 3)
+                normal_done.quick_button = lambda: (True, (.58, .92))
+                challenge_done = activity_battle(CHALLENGE, 3, 0)
+                dialogs = iter([
+                    make_dialog(NORMAL, 14, 1, 5),
+                    make_dialog(NORMAL, 14, max_cost, 5),
+                    make_dialog(CHALLENGE, 1, 1, 3),
+                    make_dialog(CHALLENGE, 1, 3, 3),
+                ])
+
+                def wait_dialog(predicate):
+                    screen = next(dialogs)
+                    return screen if predicate(screen) else None
+
+                task._wait_activity = wait_dialog
+                phase = ["menu"]
+
+                def on_click(*_, name="", **__):
+                    if name == "开始活动自动战斗":
+                        if phase[0] == "menu":
+                            ap_state[0] = (3, 5)
+                            phase[0] = "normal_victory"
+                        else:
+                            ap_state[0] = (0, 5)
+                            phase[0] = "challenge_victory"
+                    elif name == "返回活动普通战斗列表":
+                        phase[0] = "normal_list"
+                    elif name == "返回活动挑战战斗列表":
+                        phase[0] = "challenge_list"
+
+                task.operate_click.side_effect = on_click
+                normal_victory = make_victory(NORMAL, 15, 3)
+                challenge_victory = make_victory(CHALLENGE, 3, 0)
+                task._read_activity = Mock(side_effect=lambda: {
+                    "menu": event_menu(),
+                    "normal_victory": normal_victory,
+                    "normal_list": normal_done,
+                    "challenge_victory": challenge_victory,
+                    "challenge_list": challenge_done,
+                }[phase[0]])
+                task._advance = ActivityDailyTask._advance.__get__(task, ActivityDailyTask)
+                with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                    self.assertTrue(task.run())
+                record = run_history.read_stage(task, ADVANCE_STEP)
+                self.assertEqual(("done", CHALLENGE, 1, 3, 0), (
+                    record["state"], record["evidence"]["mode"], record["evidence"]["stage"],
+                    record["evidence"]["before"], record["evidence"]["after"],
+                ))
+                self.assertEqual(1, len(record["evidence"]["history"]))
+                self.assertEqual((NORMAL, 14, 5, 2, 3), (
+                    record["evidence"]["history"][0]["mode"],
+                    record["evidence"]["history"][0]["stage"],
+                    record["evidence"]["history"][0]["before"],
+                    record["evidence"]["history"][0]["amount"],
+                    record["evidence"]["history"][0]["after"],
+                ))
+                task._fight.assert_not_called()
+
+        with self.subTest(scenario="challenge_tail_to_quick_battle"), isolated_stage_history():
+            task = self.task()
+            tick = [0.0]
+            task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+            pages = self.setup_menu(task, eligible=None, cleared=15,
+                                    normal_stage=15, challenge_cleared=13)
+            ap_state = [(5, 5)]
+            task._ap = Mock(side_effect=lambda *_: ap_state[0])
+            dialogs = iter([
+                make_dialog(CHALLENGE, 14, 1, 5),
+                make_dialog(CHALLENGE, 14, 5, 5),
+            ])
+            task._wait_activity = lambda predicate: (
+                screen if predicate(screen := next(dialogs)) else None
+            )
+            phase = ["menu"]
+
+            def on_click(*_, name="", **__):
+                if name == "开始活动自动战斗":
+                    ap_state[0] = (3, 5)
+                    phase[0] = "victory"
+                elif name == "返回活动挑战战斗列表":
+                    pages[QUICK_ONLY].quick_button = Mock(return_value=(True, (.58, .92)))
+                    pages[QUICK_ONLY].cleared_stage = True
+                    phase[0] = "list"
+
+            task.operate_click.side_effect = on_click
+            victory = make_victory(CHALLENGE, 15, 3)
+            challenge_returned = activity_battle(CHALLENGE, 14, 3)
+            challenge_returned.cleared_stage = True
+            task._read_activity = Mock(side_effect=lambda: {
+                "menu": event_menu(),
+                "victory": victory,
+                "list": challenge_returned,
+            }[phase[0]])
+            task._advance = ActivityDailyTask._advance.__get__(task, ActivityDailyTask)
+            with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                self.assertTrue(task.run())
+            task._fight.assert_called_once_with(pages[QUICK_ONLY], (.58, .92), (3, 5), CYCLE)
+            adv_record = run_history.read_stage(task, ADVANCE_STEP)
+            self.assertEqual(("done", 5, 2, 3), (
+                adv_record["state"], adv_record["evidence"]["before"],
+                adv_record["evidence"]["amount"], adv_record["evidence"]["after"],
+            ))
+
+        with self.subTest(scenario="swallowed_max_click_is_rejected"), isolated_stage_history():
+            task = self.task()
+            task._ap = Mock(return_value=(5, 5))
+            page = SimpleNamespace(stage_page=(NORMAL, 13), advance_entry=(.9, .9))
+            dialogs = iter([make_dialog(NORMAL, 13, 1, 5), make_dialog(NORMAL, 13, 1, 5)])
+            task._wait_activity = lambda predicate: (
+                screen if predicate(screen := next(dialogs)) else None
+            )
+            self.assertFalse(task._advance(page, (5, 5), CYCLE))
+            self.assertEqual({}, run_history.read_stage(task, ADVANCE_STEP))
+
+        with (
+            self.subTest(scenario="pending_tail_recovery_defers_without_new_battle"),
+            isolated_stage_history(),
+        ):
+            task = self.task()
+            tick = [0.0]
+            task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+            page = activity_battle(NORMAL, 15, 3)
+            page.quick_button = lambda: (True, (.58, .92))
+            task._read_activity = Mock(return_value=page)
+            task._ap = Mock(return_value=(3, 5))
+            evidence = dict(mode=NORMAL, stage=14, before=5, capacity=5, amount=2, advance=True)
+            run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE, evidence=evidence)
+            with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                self.assertFalse(task._run_activity())
+            record = run_history.read_stage(task, ADVANCE_STEP)
+            self.assertEqual(("deferred", 3), (record["state"], record["evidence"]["after"]))
+            task.operate_click.assert_not_called()
+
     def test_zero_ap_skips_navigation_and_keeps_history_empty(self):
         task = self.task()
         task._read_activity = Mock(return_value=activity_battle(NORMAL, 6, 0))

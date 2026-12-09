@@ -582,6 +582,15 @@ class ActivityDailyTask(BaseBD2Task):
         numbers = [box.name.strip() for box in boxes if box.name.strip().isdecimal()]
         return (int(numbers[0]), result[1]) if len(numbers) == 1 else None
 
+    def _milestone_cleared(self, target):
+        checked = self._quick_stage(target)
+        if checked and checked[1][0]:
+            return True, checked[0]
+        view = checked[0] if checked else None
+        if view is not None and getattr(view, "cleared_stage", False):
+            return True, view
+        return False, view
+
     def _frontier(self, view):
         mode, selected = view.stage_page
         unknown = ("unknown", None)
@@ -594,8 +603,10 @@ class ActivityDailyTask(BaseBD2Task):
         if view.advance_entry:
             milestone = (selected - 1) // 5 * 5
             if milestone:
-                checked = self._quick_stage((mode, milestone)) if select(milestone) else None
-                if not checked or not checked[1][0]:
+                if not select(milestone):
+                    return unknown
+                cleared, _ = self._milestone_cleared((mode, milestone))
+                if not cleared:
                     return unknown
             if selected - 1 > milestone:
                 if not select(selected - 1) or not view.cleared_non_milestone:
@@ -607,10 +618,10 @@ class ActivityDailyTask(BaseBD2Task):
         for milestone in (15, 10, 5):
             if not select(milestone):
                 return unknown
-            checked = self._quick_stage((mode, milestone))
-            if checked and checked[1][0]:
+            cleared, checked_view = self._milestone_cleared((mode, milestone))
+            if cleared:
                 if milestone == 15:
-                    return "all_cleared", checked[0]
+                    return "all_cleared", checked_view
                 break
         else:
             milestone = 0
@@ -619,17 +630,24 @@ class ActivityDailyTask(BaseBD2Task):
                 break
             if view.advance_entry:
                 return "frontier", view
-            if not view.cleared_non_milestone:
+            if number % 5 == 0:
+                cleared, _ = self._milestone_cleared((mode, number))
+                if not cleared:
+                    break
+            elif not view.cleared_non_milestone:
                 break
         return unknown
 
     def _advance(self, view, ap, cycle):
+        self._advance_remainder = None
         mode, number = target = view.stage_page
         if mode not in MODES:
             return self._stop("活动推关模式未确认")
-        if ap[0] > 16 - number:
-            return self._defer(f"剩余{mode}关数少于AP，次数控制尚未验证", step=ADVANCE_STEP)
-        if not self._allow_submission(240 * ap[0] + 60):
+        expected = min(ap[0], 16 - number)
+        if expected <= 0:
+            return self._stop("活动推关目标关号异常")
+        budget = 240 * expected + 60
+        if not self._allow_submission(budget):
             return False
         if not view.advance_entry or not ap[0] or self._ap(view) != ap:
             return self._stop("推关前的关卡入口或免费 AP 未确认")
@@ -647,29 +665,37 @@ class ActivityDailyTask(BaseBD2Task):
         if not maximum:
             return self._stop("自动战斗次数设置未确认")
         self.operate_click(*maximum, name="自动战斗 MAX", after_sleep=.5)
+        allowed_costs = {expected, ap[0]}
+        submission = None
+
         def verified(view):
+            nonlocal submission
             charge = self._repeat_charge(view)
-            return (charge and charge[0] == ap[0] and view.repeat_target == target
-                    and self._ap(view) == ap)
+            if (charge and charge[0] in allowed_costs and view.repeat_target == target
+                    and self._ap(view) == ap):
+                submission = charge
+                return True
+            return False
 
         ready = self._wait_activity(verified)
-        if not ready or str(_activity_cycle()) != cycle:
+        if not ready or not submission or str(_activity_cycle()) != cycle:
             return self._stop("自动战斗费用与当前免费 AP 未能核对")
         evidence = dict(mode=mode, stage=number, before=ap[0], capacity=ap[1],
-                        amount=ap[0], advance=True, submitted_at=time(), cycle=float(cycle))
+                        amount=expected, dialog_cost=submission[0],
+                        advance=True, submitted_at=time(), cycle=float(cycle))
         self._start_spend(ADVANCE_STEP, cycle, evidence)
         pending = run_history.read_stage(self, ADVANCE_STEP)
 
         def same_record():
             return (str(_activity_cycle()) == cycle
-                    and self._submission_window(240 * ap[0] + 60) is None
+                    and self._submission_window(budget) is None
                     and run_history.read_stage(self, ADVANCE_STEP) == pending)
 
         try:
             if not same_record():
                 raise InputTargetChanged("推关提交前运行记录已经变化")
             UnsentInputRetry().call(
-                self.operate_click, *ready.repeat_submission()[1], name="开始活动自动战斗",
+                self.operate_click, *submission[1], name="开始活动自动战斗",
                 after_sleep=.8, require_fresh_target=True, retry_guard=same_record,
             )
         except InputTargetChanged as error:
@@ -683,6 +709,7 @@ class ActivityDailyTask(BaseBD2Task):
         return self._wait_advance(evidence, cycle, step=ADVANCE_STEP)
 
     def _wait_advance(self, evidence, cycle, *, step=QUICK_BATTLE_STEP):
+        self._advance_remainder = None
         mode = evidence.get("mode", "普通战斗")
         if mode not in MODES:
             return self._stop("上次活动推关记录模式异常")
@@ -709,7 +736,7 @@ class ActivityDailyTask(BaseBD2Task):
             if progress:
                 self.info_set("活动推关进度", f"{progress[0]} / {progress[1]}")
             if result:
-                first, last = evidence["stage"], evidence["stage"] + amount - 1
+                first, last = evidence["stage"], min(15, evidence["stage"] + amount - 1)
                 if result[0][0] != mode or not first <= result[0][1] <= last:
                     return self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
                 result_ap = result_ap_since = None
@@ -743,7 +770,8 @@ class ActivityDailyTask(BaseBD2Task):
             if not running and view.stage_page and view.stage_page[0] == mode:
                 ap = self._ap(view)
                 if ap != (0, capacity) and not (
-                        view.advance_entry or view.quick_button() is not None):
+                        view.advance_entry or view.quick_button() is not None
+                        or getattr(view, "cleared_stage", False)):
                     ap = None
             now = monotonic()
             if ap and ap[1] == capacity and before - amount <= ap[0] <= before:
@@ -755,13 +783,17 @@ class ActivityDailyTask(BaseBD2Task):
                         result.update(partial=True, reason=(
                             "自动战斗未消耗结束，需手动重试" if ap[0] == before
                             else "自动战斗部分消耗，剩余AP需手动确认后重试"))
-                    state = "done" if ap[0] == 0 else "deferred"
-                    run_history.save_stage(self, step, state, scope=cycle, evidence=result)
-                    if state == "done":
+                        run_history.save_stage(self, step, "deferred", scope=cycle,
+                                               evidence=result)
+                        self.info_set("活动跳过原因", result["reason"])
+                        self.info_set("状态", f"活动未完成，免费 AP {before} → {ap[0]}")
+                        return False
+                    run_history.save_stage(self, step, "done", scope=cycle, evidence=result)
+                    if ap[0] == 0:
                         return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
-                    self.info_set("活动跳过原因", result.get("reason", f"{mode}推关本轮结束"))
-                    self.info_set("状态", f"活动未完成，免费 AP {before} → {ap[0]}")
-                    return False
+                    self._advance_remainder = (view, ap)
+                    self.info_set("状态", f"{mode}已推通至第15关，剩余免费 AP {ap[0]}/{capacity}")
+                    return True
             else:
                 stable_since = None
                 # Unknown recovery pages do not restart a full multi-battle timeout.
@@ -822,7 +854,17 @@ class ActivityDailyTask(BaseBD2Task):
                     evidence.setdefault("submitted_at", record.get("time", time()))
                 view = self._read_activity()
                 if evidence.get("advance"):
-                    return self._wait_advance(evidence, str(record_cycle), step=step)
+                    ok = self._wait_advance(evidence, str(record_cycle), step=step)
+                    remainder = getattr(self, "_advance_remainder", None)
+                    self._advance_remainder = None
+                    if ok and remainder is not None:
+                        _, leftover_ap = remainder
+                        return self._defer(
+                            "上次推关已核实，剩余AP需手动重试",
+                            step=step,
+                            evidence={**evidence, "after": leftover_ap[0]},
+                        )
+                    return ok
                 mode = evidence.get("mode")
                 if mode not in MODES:
                     return self._stop("上次活动AP扣除记录异常，仍待核对")
@@ -895,6 +937,11 @@ class ActivityDailyTask(BaseBD2Task):
                 return self._fight(selected, point, ap, cycle)
         self.info_set("活动关卡", "挑战15速战未确认，检查普通推关")
         if not self.config.get("未通关时自动推关", True):
+            if confirmed and getattr(confirmed[0], "cleared_stage", False):
+                return self._defer(
+                    "挑战战斗15关已通关但未满三星（未解锁快速战斗），请手动补齐挑战目标",
+                    step=QUICK_BATTLE_STEP,
+                )
             return self._defer("挑战15不可速战，未开启自动推关")
         current = selected or self._read_activity()
         for mode in ("普通战斗", "挑战战斗"):
@@ -904,10 +951,28 @@ class ActivityDailyTask(BaseBD2Task):
                 return self._stop(f"{mode}列表或免费活动AP未通过复核")
             status, current = self._frontier(page)
             if status == "frontier":
-                return self._advance(current, ap, cycle)
+                if not self._advance(current, ap, cycle):
+                    return False
+                remainder = getattr(self, "_advance_remainder", None)
+                self._advance_remainder = None
+                if remainder is None:
+                    return True
+                current, ap = remainder
+                continue
             if status != "all_cleared":
                 return self._defer(f"{mode}通关边界未确认", step=ADVANCE_STEP)
-        confirmed = self._quick_stage(QUICK_ONLY)
-        if confirmed and confirmed[1][0] and self._ap(confirmed[0]) == ap:
-            return self._fight(confirmed[0], confirmed[1][1], ap, cycle)
+        if current is None or current.stage_page != QUICK_ONLY:
+            current = self._select_stage(current, *QUICK_ONLY) if current else None
+        confirmed = self._quick_stage(QUICK_ONLY) if current else None
+        if confirmed:
+            final_view, (enabled, point) = confirmed
+            if self._ap(final_view) != ap:
+                return self._stop("活动AP在选择关卡时发生变化或读数不明")
+            if enabled:
+                return self._fight(final_view, point, ap, cycle)
+            if getattr(final_view, "cleared_stage", False):
+                return self._defer(
+                    "挑战战斗15关已通关但未满三星（未解锁快速战斗），请手动补齐挑战目标",
+                    step=ADVANCE_STEP,
+                )
         return self._defer("挑战15速战状态未通过复核", step=ADVANCE_STEP)
