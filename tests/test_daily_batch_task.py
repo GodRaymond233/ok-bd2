@@ -99,7 +99,7 @@ class DailyBatchTaskTest(unittest.TestCase):
         shutdown.assert_not_called()
 
     def test_old_participation_and_resource_limits_migrate_once(self):
-        from src.compat.daily_migration import VERSION_KEY, migrate_daily_config
+        from src.compat.daily_migration import CURRENT_VERSION, VERSION_KEY, migrate_daily_config
         from src.tasks.quick_hunt_plan import PLAN_KEY, load_book
 
         cases = ((False, False, False), (False, False, True), (False, True, False),
@@ -117,7 +117,9 @@ class DailyBatchTaskTest(unittest.TestCase):
                 (folder / "QuickHuntTask.json").write_text(json.dumps(old), encoding="utf8")
                 migrate_daily_config(folder)
                 updated = json.loads(batch.read_text(encoding="utf8"))
-                self.assertEqual({"每日结算": hunt or gacha or previous, VERSION_KEY: 2}, updated)
+                self.assertEqual(
+                    {"每日结算": hunt or gacha or previous, VERSION_KEY: CURRENT_VERSION}, updated,
+                )
                 if hunt or gacha:
                     dest = folder / "DailySettlementTask.json"
                     settings = json.loads(dest.read_text(encoding="utf8"))
@@ -139,9 +141,42 @@ class DailyBatchTaskTest(unittest.TestCase):
             )
             migrate_daily_config(folder)
             self.assertEqual(
-                {"公会与小屋签到": False, VERSION_KEY: 2},
+                {"公会与小屋签到": False, VERSION_KEY: CURRENT_VERSION},
                 json.loads(batch.read_text(encoding="utf8")),
             )
+
+        pvp_cases = (
+            ("v3_old_defaults", {"竞技场战斗倍数": 40, "PVP 后台模式": False}, 1, True),
+            ("v2_old_default", {"竞技场战斗倍数": 40}, 1, True),
+            ("custom_multiplier", {"竞技场战斗倍数": 10, "PVP 后台模式": False}, 10, False),
+            ("explicit_foreground_1x", {"竞技场战斗倍数": 1, "PVP 后台模式": False}, 1, False),
+            ("explicit_bg_40x", {"竞技场战斗倍数": 40, "PVP 后台模式": True}, 40, True),
+        )
+        for name, initial, expected_mult, expected_bg in pvp_cases:
+            with self.subTest(pvp_migration=name), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "DailyBatchTask.json").write_text(
+                    json.dumps({"每日结算": True, VERSION_KEY: 2}), encoding="utf8",
+                )
+                pvp_file = folder / "PVPTask.json"
+                pvp_file.write_text(json.dumps(initial), encoding="utf8")
+                migrate_daily_config(folder)
+                migrated = json.loads(pvp_file.read_text(encoding="utf8"))
+                self.assertEqual(expected_mult, migrated["竞技场战斗倍数"])
+                self.assertEqual(expected_bg, migrated.get("PVP 后台模式"))
+                self.assertEqual(
+                    CURRENT_VERSION,
+                    json.loads((folder / "DailyBatchTask.json").read_text(encoding="utf8"))[
+                        VERSION_KEY
+                    ],
+                )
+                # Once upgraded to v3, switching back to 40x foreground stays preserved.
+                pvp_file.write_text(
+                    json.dumps({"竞技场战斗倍数": 40, "PVP 后台模式": False}), encoding="utf8",
+                )
+                migrate_daily_config(folder)
+                after = json.loads(pvp_file.read_text(encoding="utf8"))
+                self.assertEqual({"竞技场战斗倍数": 40, "PVP 后台模式": False}, after)
 
     def test_pending_background_battle_waits_before_rewards_and_blocks_power_actions(self):
         from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
@@ -262,6 +297,7 @@ class DailyBatchTaskTest(unittest.TestCase):
         self.assertFalse(row["last"]["ok"])
 
         def battle():
+            self.assertEqual("镜中之战", task.info["当前子任务"])
             self.assertEqual("挑战玩法直达", pvp.config["PVP 入口"])
             self.assertFalse(pvp.config["允许使用非免费鸡尾酒"])
             calls.append(("镜中之战", True))

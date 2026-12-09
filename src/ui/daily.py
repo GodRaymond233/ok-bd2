@@ -75,6 +75,14 @@ SKIP_REASONS = {
     "not_due": "失败后等待重试",
 }
 COMPLETION = {"week": "本周已完成", "quota": "今日额度已用完"}
+# Preferred visible keys when a task runs as a daily follow-up.
+FOLLOW_UP_VISIBLE_KEYS = {
+    "PVPTask": (
+        "竞技场战斗倍数",
+        "PVP 后台模式",
+        "后台 PVP 最长等待分钟",
+    ),
+}
 # Keys overridden by DailyBatchTask or standalone-only when a task runs as a daily follow-up.
 FOLLOW_UP_HIDDEN_KEYS = {
     "PVPTask": frozenset({
@@ -882,6 +890,19 @@ class DailyTab(CustomTab):
             return None, None
         return follow_up, self.executor.get_task_by_class(follow_up.task_class)
 
+    def _active_child_task(self, child_entry, active_name: str = ""):
+        if child_entry is None:
+            return None
+        follow = getattr(child_entry, "follow_up", None)
+        if follow is not None and active_name:
+            follow_task = self.executor.get_task_by_class(follow.task_class)
+            follow_names = {follow.config_key}
+            if follow_task is not None and getattr(follow_task, "name", None):
+                follow_names.add(str(follow_task.name))
+            if active_name in follow_names and follow_task is not None:
+                return follow_task
+        return self.executor.get_task_by_class(child_entry.task_class)
+
     def drop_form(self):
         if self.form is not None:
             self.task_layout.removeWidget(self.form)
@@ -941,7 +962,13 @@ class DailyTab(CustomTab):
         self.task_layout.insertWidget(0, form)
         self.form = form
         if editable and follow_up_editable:
-            hidden_keys = FOLLOW_UP_HIDDEN_KEYS.get(follow_up_entry.task_class.__name__, ())
+            follow_up_cls = follow_up_entry.task_class.__name__
+            visible_keys = FOLLOW_UP_VISIBLE_KEYS.get(follow_up_cls)
+            hidden_keys = set(FOLLOW_UP_HIDDEN_KEYS.get(follow_up_cls, ()))
+            if visible_keys is not None:
+                visible_set = set(visible_keys)
+                all_keys = set(follow_up_config.keys()) | set(follow_up.default_config.keys())
+                hidden_keys.update(all_keys - visible_set)
             follow_up_types = {
                 **(getattr(follow_up, "config_type", None) or {}),
                 "启用": {"hidden": True},
@@ -1029,13 +1056,19 @@ class DailyTab(CustomTab):
 
         current = self.executor.current_task
         active_name = str(task_info_snapshot(current).get("当前子任务") or "") if current else ""
+        if current is not None and current is not batch_task and not active_name:
+            active_name = str(getattr(current, "name", "") or "")
         for item in items:
             key = item["key"]
             if key not in self.rows:
                 self.add_row(item, children[key].task_class)
             row = self.rows[key]
-            task = self.executor.get_task_by_class(children[key].task_class)
             label, tone, reason = states[key]
+            task = (
+                self._active_child_task(children[key], active_name)
+                if label == "执行中"
+                else self.executor.get_task_by_class(children[key].task_class)
+            )
             subtitle = self._row_subtitle(item, label, reason, task)
             row.set_included(item["enabled"], not busy)
             row.set_state(
@@ -1171,7 +1204,14 @@ class DailyTab(CustomTab):
             label, tone, reason = states[key]
             self.title.setText(tr(item["name"]))
             self.description.setText(tr(str(getattr(task, "description", "") or "")))
-            status, status_tone = self.child_status(item, label, summary["skipped"].get(key), task)
+            status_task = (
+                self._active_child_task(self.child_entry(key), active_name)
+                if label == "执行中"
+                else task
+            )
+            status, status_tone = self.child_status(
+                item, label, summary["skipped"].get(key), status_task,
+            )
             self.status.setText(status)
             self.status.setStyleSheet(f"color: {theme.color(status_tone).name()};")
             self.status.setVisible(bool(status))

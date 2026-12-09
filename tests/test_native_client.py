@@ -702,9 +702,14 @@ class NativeWidgetsTest(unittest.TestCase):
         pvp = _child("镜中之战")
         pvp.enabled = False
         pvp_defaults = {
+            "识别成功后等待秒数": 1.0,
             "启用": True,
-            "竞技场战斗倍数": 40,
-            "PVP 后台模式": False,
+            "竞技场战斗倍数": 1,
+            "加载页面阈值": 0.72,
+            "PVP OCR 阈值": 0.2,
+            "PVP 箱庭阈值": 0.78,
+            "PVP 后台模式": True,
+            "后台 PVP 最长等待分钟": 30,
             "PVP 入口": "挑战玩法直达",
             "允许使用非免费鸡尾酒": False,
             "等待后台完成再结束": True,
@@ -713,7 +718,11 @@ class NativeWidgetsTest(unittest.TestCase):
         pvp_cfg = Config("pvp", pvp_defaults, folder=folder)
         pvp.config = pvp_cfg
         pvp.default_config = pvp_cfg.default
-        pvp.config_type = {"竞技场战斗倍数": {"min": 1, "max": 40, "step": 1}}
+        pvp.config_type = {
+            "竞技场战斗倍数": {"min": 1, "max": 40, "step": 1},
+            "PVP 后台模式": {"sub_configs": {True: ["后台 PVP 最长等待分钟"]}},
+            "后台 PVP 最长等待分钟": {"min": 1, "max": 120, "step": 1},
+        }
         pvp.config_description = {"竞技场战斗倍数": "目标鸡尾酒消耗倍率"}
 
         batch = SimpleNamespace(
@@ -748,7 +757,15 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.rows["每日结算"].click()
             self.assertIsInstance(tab.form, ConfigForm)
             self.assertIsInstance(tab.follow_up_form, ConfigForm)
-            self.assertEqual(["竞技场战斗倍数", "PVP 后台模式"], tab.follow_up_form.config_keys)
+            self.assertEqual(
+                ["竞技场战斗倍数", "PVP 后台模式", "后台 PVP 最长等待分钟"],
+                tab.follow_up_form.config_keys,
+            )
+            bg_editor = tab.follow_up_form.config_widget_by_key["PVP 后台模式"]
+            wait_editor = tab.follow_up_form.config_widget_by_key["后台 PVP 最长等待分钟"]
+            self.assertFalse(wait_editor.isHidden())
+            bg_editor.update_config(False)
+            self.assertTrue(wait_editor.isHidden())
             editor = tab.follow_up_form.config_widget_by_key["竞技场战斗倍数"]
             self.assertEqual(1, editor.spin_box.spin_box.minimum())
             self.assertEqual(40, editor.spin_box.spin_box.maximum())
@@ -760,7 +777,9 @@ class NativeWidgetsTest(unittest.TestCase):
             settle_cfg["每日结算米饭策略"] = "狩猎场 MAX"
             tab.reset_button.click()
             self.assertEqual("双倍图优先", settle_cfg["每日结算米饭策略"])
-            self.assertEqual(40, pvp_cfg["竞技场战斗倍数"])
+            self.assertEqual(1, pvp_cfg["竞技场战斗倍数"])
+            self.assertTrue(pvp_cfg["PVP 后台模式"])
+            self.assertFalse(wait_editor.isHidden())
             self.assertTrue(pvp_cfg["允许使用非免费鸡尾酒"])
             # Switching to 今日进度 tab swaps the detail page and hides reset.
             tab.tabs.set_current("progress")
@@ -779,6 +798,82 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.routine_row.click()
             self.assertIsNone(tab.follow_up_form)
             self.assertIsNone(tab.follow_up_section)
+
+    def test_daily_settlement_running_follow_up_highlights_pvp_substep_and_subtitle(self):
+        from ok.ui.qt.kit import Pill
+
+        from src.tasks.DailyBatchTask import DailyBatchChild
+        from src.tasks.run_history import RunHistoryStore
+        from src.tasks.today import today_summary
+        from src.ui.daily import DailyTab
+        from tests.test_today import _child, _record
+
+        class DailySettlementTask:
+            pass
+
+        class PVPTask:
+            pass
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        now = time.time()
+        store = RunHistoryStore(f"{folder}/history.json")
+        settle = _child("每日结算")
+        settle.enabled = False
+        settle.info = {"状态": "每日结算完成。"}
+        settle.config = {
+            "启用": True,
+            "每日结算米饭策略": "双倍图优先",
+            "每日结算圣石目标": "数量最少的属性",
+        }
+        pvp = _child("镜中之战")
+        pvp.enabled = False
+        pvp.info = {"当前阶段": "寻找 PVP 舞台"}
+        _record(store, settle, now - 60, status="每日结算完成。")
+
+        batch = SimpleNamespace(
+            name="一键完成日常",
+            enabled=False,
+            info={"当前子任务": "镜中之战"},
+            config=Config("batch", {"启用": True, "每日结算": True}, folder=folder),
+            child_tasks=(
+                DailyBatchChild(
+                    "每日结算",
+                    DailySettlementTask,
+                    follow_up=DailyBatchChild("镜中之战", PVPTask),
+                ),
+            ),
+            skip_reasons=lambda: {},
+        )
+        mapping = {DailySettlementTask: settle, PVPTask: pvp}
+        for current_task in (batch, pvp):
+            with self.subTest(current=current_task.name):
+                executor = SimpleNamespace(
+                    onetime_tasks=[batch, settle, pvp],
+                    current_task=current_task,
+                    get_task_by_class=mapping.get,
+                )
+                summary = today_summary(executor, store, now)
+                with (
+                    patch("src.ui.daily.og", SimpleNamespace(executor=executor)),
+                    patch("src.ui.daily.today_summary", return_value=summary),
+                    patch("src.ui.daily.install_task_actions"),
+                ):
+                    tab = DailyTab()
+                    self.addCleanup(tab.deleteLater)
+                    tab.executor = executor
+                    tab.refresh()
+                    row = tab.rows["每日结算"]
+                    self.assertEqual("执行中", row.pill.text())
+                    self.assertEqual(("done", "done", "done", "running"), row.dots._states)
+                    self.assertEqual("寻找 PVP 舞台", row.subtitle_label.text())
+                    row.click()
+                    self.assertEqual("progress", tab.tabs.current_key())
+                    self.assertEqual("寻找 PVP 舞台", tab.status.text())
+                    pills = [p.text() for p in tab.substeps.findChildren(Pill)]
+                    self.assertEqual(
+                        ["已完成 · 将跳过", "已完成 · 将跳过", "已完成 · 将跳过", "执行中"],
+                        pills,
+                    )
 
     def test_failure_ledger_and_badges_follow_each_run(self):
         from src.ui.daily import DailyTab

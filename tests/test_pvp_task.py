@@ -1692,3 +1692,29 @@ class PVPTaskTest(unittest.TestCase):
                     [call("PVP 返回主页")] * expected_clicks,
                     task._wait_loading_if_present.call_args_list,
                 )
+
+    def test_defaults_use_single_multiplier_background_mode_first(self):
+        task = PVPTask(Mock(), None)
+        self.assertEqual(1, task.default_config["竞技场战斗倍数"])
+        self.assertTrue(task.default_config["PVP 后台模式"])
+        self.assertEqual(
+            ["启用", "竞技场战斗倍数", "PVP 后台模式", "后台 PVP 最长等待分钟"],
+            list(task.default_config)[:4],
+        )
+        self.assertEqual(
+            {"sub_configs": {True: ["后台 PVP 最长等待分钟"]}},
+            task.config_type["PVP 后台模式"],
+        )
+        for raw, expected in (
+            (None, 1),
+            ("", 1),
+            ("bad", 1),
+            (0, 1),
+            (41, 1),
+            ("10倍", 10),
+            (40, 40),
+        ):
+            probe = pvp_task()
+            if raw is not None:
+                probe.config["竞技场战斗倍数"] = raw
+            self.assertEqual(expected, probe._target_multiplier())

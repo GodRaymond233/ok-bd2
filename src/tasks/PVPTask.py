@@ -189,8 +189,10 @@ class PVPTask(BaseBD2Task):
         self.default_config.update(
             {
                 "启用": True,
-                # 本机默认直接拉满 40 倍；配置仍可覆盖（1～40）。
-                "竞技场战斗倍数": 40,
+                # 默认 1 倍并开启后台模式，兼顾日常并行与满场次；配置仍可覆盖（1～40）。
+                "竞技场战斗倍数": 1,
+                "PVP 后台模式": True,
+                "后台 PVP 最长等待分钟": 30,
                 "加载页面阈值": 0.72,
                 "主页压暗阈值": HOME_DIMMED_P95_THRESHOLD_DEFAULT,
                 "PVP OCR 阈值": 0.2,
@@ -216,12 +218,20 @@ class PVPTask(BaseBD2Task):
                 "允许使用非免费鸡尾酒": False,
                 "挑战玩法余量预检": True,
                 "PVP 入口": CHALLENGE_ROUTE,
-                "PVP 后台模式": False,
                 "等待后台完成再结束": True,
-                "后台 PVP 最长等待分钟": 30,
             }
         )
+        ordered_keys = ("启用", "竞技场战斗倍数", "PVP 后台模式", "后台 PVP 最长等待分钟")
+        self.default_config = {
+            **{key: self.default_config[key] for key in ordered_keys if key in self.default_config},
+            **{
+                key: value
+                for key, value in self.default_config.items()
+                if key not in ordered_keys
+            },
+        }
         self.config_type["竞技场战斗倍数"] = {"min": 1, "max": 40, "step": 1}
+        self.config_type["PVP 后台模式"] = {"sub_configs": {True: ["后台 PVP 最长等待分钟"]}}
         self.config_type["PVP 入口"] = {
             "type": "drop_down", "options": [CHALLENGE_ROUTE, QUICK_ROUTE],
         }
@@ -2126,13 +2136,13 @@ class PVPTask(BaseBD2Task):
         return normalized.replace("倍", "").replace("o", "0")
 
     def _target_multiplier(self) -> int:
-        # 本机默认 40 倍；配置损坏或越界时也回到 40，避免悄悄打成 1 倍。
-        raw = str(self.config.get("竞技场战斗倍数", 40)).replace("倍", "")
+        # 默认 1 倍；配置缺失、损坏或越界时回退到 1，与默认后台多场次策略保持一致。
+        raw = str(self.config.get("竞技场战斗倍数", 1)).replace("倍", "")
         try:
             multiplier = int(raw)
         except ValueError:
-            multiplier = 40
-        return multiplier if 1 <= multiplier <= 40 else 40
+            multiplier = 1
+        return multiplier if 1 <= multiplier <= 40 else 1
 
     @staticmethod
     def _roi_frame(

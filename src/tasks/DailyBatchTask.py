@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ok import BaseTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
-from src.compat.daily_migration import VERSION_KEY
+from src.compat.daily_migration import CURRENT_VERSION, VERSION_KEY
 from src.diagnostics.runtime import observe_run, task_error
 from src.icons import TaskIcon as FluentIcon
 from src.tasks.ActivityDailyTask import ActivityDailyTask
@@ -129,7 +129,7 @@ class DailyBatchTask(BaseTask):
                 "启用": True,
                 "启动自动执行日常": False,
                 "完成日常后自动关机": False,
-                VERSION_KEY: 2,
+                VERSION_KEY: CURRENT_VERSION,
                 **{child.config_key: child.default_enabled for child in self.child_tasks},
             }
         )
@@ -338,7 +338,7 @@ class DailyBatchTask(BaseTask):
                 )
                 continue
 
-            self.info_set("当前子任务", group.config_key)
+            self.info_set("当前子任务", child.config_key)
             self.log_info(f"一键完成日常：开始 {child.config_key}。")
             original_config = task.config
             child_started = time.time()
