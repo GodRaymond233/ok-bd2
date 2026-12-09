@@ -914,6 +914,64 @@ class GlutalkTest(unittest.TestCase):
                          [c.kwargs["name"] for c in task.operate_click.call_args_list])
         task.recover_daily_home.assert_called_once()
 
+    def test_covenant_unlock_page_is_classified_and_exited_with_back(self):
+        text = "获得心契之约！ 主界面设置 可通过主界面心契之约按钮进行互动。"
+        self.assertEqual("unlock", classify_talk_page(text).page)
+
+        task = make_probe_task()
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        task._read = Mock(side_effect=[(frame, [], text), (frame, [], "主页")])
+        task._click_top_left_back = Mock(return_value=True)
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._close_talk_window(max_attempts=2))
+        task._click_top_left_back.assert_called_once()
+        task.operate_click.assert_not_called()
+
+    def test_safe_return_home_closes_the_list_left_by_a_failed_back_step(self):
+        task = make_probe_task()
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        list_page = (frame, [box("X", 725, 236)], "GLU TALK 未读消息1")
+        task._read = Mock(side_effect=[
+            (frame, [], "全新的奖励插图页"),
+            list_page,
+            list_page,
+            list_page,
+            (frame, [], "主页"),
+        ])
+        task._frame_confirms_home = Mock(return_value=False)
+        task.recover_daily_home = Mock(side_effect=[False, True])
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._safe_return_home())
+        self.assertEqual(2, task.recover_daily_home.call_count)
+        self.assertEqual(["格鲁TALK关闭"],
+                         [c.kwargs["name"] for c in task.operate_click.call_args_list])
+
+    def test_safe_return_home_keeps_stepping_back_on_unknown_pages(self):
+        task = make_probe_task()
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        task._read = Mock(side_effect=[
+            (frame, [], "全新的奖励插图页"),
+            (frame, [], "全新的奖励插图页"),
+            (frame, [], "全新的奖励插图页"),
+        ])
+        task._frame_confirms_home = Mock(return_value=False)
+        task._click_top_left_back = Mock(return_value=True)
+        task.recover_daily_home = Mock(side_effect=[False, True])
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._safe_return_home())
+        task._click_top_left_back.assert_called_once()
+        self.assertEqual(2, task.recover_daily_home.call_count)
+        task.operate_click.assert_not_called()
+
     def test_restart_from_home_retries_close_and_reopen(self):
         task = make_probe_task(仅探测模式=False, 重进后等待秒数=0.0, 页面等待秒数=12.0)
         task.operate_click = Mock()

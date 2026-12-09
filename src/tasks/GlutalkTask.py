@@ -364,12 +364,41 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         return False
 
     def _safe_return_home(self) -> bool:
+        """Keep stepping back while a return control is still matchable.
+
+        2026-12-09 实机：新解锁页「获得心契之约」后面还压着格鲁TALK 列表。
+        只关一次聊天窗、只试一次返回主页时，左上角返回会把画面带回列表，
+        然后就停在列表上。这里改成循环：每次关掉当前格鲁TALK 页面后重新确认
+        主页；如果仍不在主页，只要还能匹配到左上角返回条就继续退，直到主页。
+        """
         self.info_set("当前阶段", "返回主页")
         if getattr(self, "_close_retries_exhausted", False):
             return False
-        if not self._close_talk_window(max_attempts=2):
-            return False
-        return self.recover_daily_home()
+        deadline = monotonic() + max(
+            10.0, float(self.config.get("返回主页最长秒数", 60.0))
+        )
+        for _ in range(4):
+            if monotonic() >= deadline:
+                break
+            if not self._close_talk_window(deadline=deadline, max_attempts=2):
+                break
+            if self.recover_daily_home():
+                return True
+            frame, _, text = self._read()
+            if frame is None:
+                break
+            if self._frame_confirms_home(frame, "返回主页复核"):
+                return True
+            page = classify_talk_page(text).page
+            if page in ("list", "unlock", "popup", "dialogue"):
+                # 还在格鲁TALK 窗口里；下一轮先关窗，再确认主页。
+                continue
+            # 未知页（例如新加的解锁/奖励插图）：只要能匹配到返回条，就继续退。
+            if self._click_top_left_back(frame, 1):
+                self.sleep(min(0.8, max(0.0, deadline - monotonic())))
+                continue
+            break
+        return False
 
     def _fail(self, stage: str) -> bool:
         self.info_set("状态", f"格鲁TALK 失败：{stage}。")

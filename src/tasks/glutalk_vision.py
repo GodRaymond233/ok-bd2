@@ -305,8 +305,13 @@ def classify_talk_page(text: object) -> TalkView:
     normalized = _norm(text)
     if not normalized:
         return TalkView("unknown", "OCR 为空，未取得任何页面证据")
-    if "获得好感度特效" in normalized and "主界面设置" in normalized:
-        return TalkView("unlock", "识别到好感度特效解锁页", ("获得好感度特效", "主界面设置"))
+    if "主界面设置" in normalized:
+        for marker, label in (
+            ("获得好感度特效", "好感度特效"),
+            ("获得心契之约", "心契之约"),
+        ):
+            if marker in normalized:
+                return TalkView("unlock", f"识别到{label}解锁页", (marker, "主界面设置"))
 
     popup_hits = matched_keywords(normalized, POPUP_KEYWORDS)
     if popup_hits:
