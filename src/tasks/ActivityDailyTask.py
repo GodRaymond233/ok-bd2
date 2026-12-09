@@ -21,6 +21,7 @@ from src.utils.activity_screen import (
     QUICK_BUTTON_BOUNDS,
     QUICK_ONLY,
     STAGE_LIST,
+    STAGES,
     ActivityScreen,
 )
 from src.utils.calibration import FHD_1080
@@ -494,8 +495,8 @@ class ActivityDailyTask(BaseBD2Task):
 
     def _fight(self, view, point, ap, cycle):
         target = view.stage_page
-        if target != QUICK_ONLY:
-            return self._stop("快速战斗只允许挑战15关")
+        if not target or target[0] not in MODES or target[1] not in STAGES:
+            return self._stop("快速战斗只允许活动 15、10、5 关")
         if not self._allow_submission():
             return False
         dialog = self._battle_dialog(target, point)
@@ -853,6 +854,44 @@ class ActivityDailyTask(BaseBD2Task):
     def recover_daily_home(self) -> bool:
         return not activity_ap_needs_review(self.config) and super().recover_daily_home()
 
+    def _quick_battle_ladder(self, page, ap, cycle):
+        """Without auto-advance, use the best stage that still offers quick battle."""
+        current = page
+        challenge_15_cleared = False
+        for mode in MODES:
+            if mode != QUICK_ONLY[0]:
+                menu = self._back_to_menu(current)
+                current = self._open_mode(menu, mode) if menu else None
+                if current is None:
+                    return self._stop(f"无法进入{mode}列表")
+                if self._ap(current) != ap:
+                    return self._stop(f"{mode}列表的活动AP发生变化或读数不明")
+            for stage in STAGES:
+                target = (mode, stage)
+                selected = current if current.stage_page == target else self._select_stage(
+                    current, mode, stage)
+                if selected is None:
+                    current = self._read_activity()
+                    continue
+                current = selected
+                confirmed = self._quick_stage(target)
+                if confirmed is None:
+                    return self._defer(f"{mode}{stage}关速战状态未确认")
+                current, (enabled, point) = confirmed
+                if self._ap(current) != ap:
+                    return self._stop("活动AP在选择关卡时发生变化或读数不明")
+                if enabled:
+                    return self._fight(current, point, ap, cycle)
+                if target == QUICK_ONLY and getattr(current, "cleared_stage", False):
+                    challenge_15_cleared = True
+                self.info_set("活动找关", f"{mode}{stage}关不可速战，继续找下一档")
+        if challenge_15_cleared:
+            return self._defer(
+                "挑战战斗15关已通关但未满三星（未解锁快速战斗），且其余 15/10/5 关均不可速战，请手动补齐挑战目标",
+                step=QUICK_BATTLE_STEP,
+            )
+        return self._defer("挑战/普通 15、10、5 关均不可速战，未开启自动推关")
+
     def run(self):
         if not bool(self.config.get("启用", True)):
             return False
@@ -971,6 +1010,8 @@ class ActivityDailyTask(BaseBD2Task):
             return self._stop("未确认挑战战斗列表或免费活动AP")
         if ap[0] == 0:
             return self._complete("免费活动AP为0，今日不开战")
+        if not self.config.get("未通关时自动推关", True):
+            return self._quick_battle_ladder(challenge, ap, cycle)
         selected = challenge if challenge.stage_page == QUICK_ONLY else self._select_stage(
             challenge, *QUICK_ONLY)
         confirmed = self._quick_stage(QUICK_ONLY) if selected else None
@@ -981,13 +1022,6 @@ class ActivityDailyTask(BaseBD2Task):
             if enabled:
                 return self._fight(selected, point, ap, cycle)
         self.info_set("活动关卡", "挑战15速战未确认，检查普通推关")
-        if not self.config.get("未通关时自动推关", True):
-            if confirmed and getattr(confirmed[0], "cleared_stage", False):
-                return self._defer(
-                    "挑战战斗15关已通关但未满三星（未解锁快速战斗），请手动补齐挑战目标",
-                    step=QUICK_BATTLE_STEP,
-                )
-            return self._defer("挑战15不可速战，未开启自动推关")
         current = selected or self._read_activity()
         for mode in ("普通战斗", "挑战战斗"):
             menu = self._back_to_menu(current)

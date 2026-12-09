@@ -11,8 +11,10 @@ ACTIVITY_DAILY_NAME = "每日活动"
 ACTIVITY_DAILY_OWNER = "ActivityDailyTask"
 MODES = ("挑战战斗", "普通战斗")
 QUICK_ONLY = ("挑战战斗", 15)
+STAGES = (15, 10, 5)
 ACTIVITY_DESCRIPTION = (
-    "使用免费活动AP速战挑战15。开启自动推关后，依次推进普通和挑战各15关。"
+    "使用免费活动AP速战15关；未开启自动推关时，"
+    "按挑战、普通的15、10、5关依次寻找可速战关卡。"
 )
 QUICK_BATTLE_STEP = "活动快速战斗"
 ADVANCE_STEP = "活动普通推关"
