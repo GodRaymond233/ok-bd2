@@ -1084,6 +1084,29 @@ class NavigationRecoveryTest(unittest.TestCase):
                     self.assertLessEqual(clock(), 4)
                     nav.vision.click_client.assert_not_called()
 
+    def test_navigation_recovery_recognizes_dark_map_before_loading_gate(self):
+        dark = np.full((8, 8, 3), 5, np.uint8)
+        for mode in (MapPageMode.DIRECT_TELEPORT, MapPageMode.UNKNOWN):
+            with self.subTest(mode=mode):
+                clock = FakeClock()
+                nav = frame_navigator(dark, clock, click_client=Mock())
+                nav._detect_map_page_mode = Mock(return_value=SimpleNamespace(mode=mode))
+                nav.classify = Mock(side_effect=AssertionError("暗帧不应进入通用分类"))
+                nav._close_confirmed_map_page = Mock(
+                    return_value=NavigationResult(True, ScreenState.SANDBOX)
+                )
+                with patch(NAV_CLOCK, clock):
+                    result = nav._restore_navigation_field()
+                self.assertEqual(mode == MapPageMode.DIRECT_TELEPORT, result.success)
+                if result.success:
+                    nav._close_confirmed_map_page.assert_called_once()
+                    self.assertEqual(0, clock())
+                else:
+                    nav._close_confirmed_map_page.assert_not_called()
+                    self.assertGreater(nav._detect_map_page_mode.call_count, 1)
+                nav.classify.assert_not_called()
+                nav.vision.click_client.assert_not_called()
+
     def test_nightmare_winter_uses_skill_then_fast_travel_before_local_walk(self):
         card = CARD_BY_ID["Q_ep2"]
         target, current = card.targets[1:]
@@ -1135,7 +1158,7 @@ class NavigationRecoveryTest(unittest.TestCase):
         arrived = NavigationResult(True, ScreenState.SANDBOX)
         failed = NavigationResult(False, ScreenState.SANDBOX, "出口未确认")
         for current, walk_ok, expected_walks, expected_portals in (
-            (sanctuary.key, True, 1, 0), (sanctuary.key, False, 1, 1),
+            (sanctuary.key, True, 1, 0), (sanctuary.key, False, 1, 0),
             (memory.key, True, 0, 1), (None, True, 0, 1), (town.key, True, 0, 0),
         ):
             with self.subTest(current=current, walk_ok=walk_ok):
@@ -1148,6 +1171,8 @@ class NavigationRecoveryTest(unittest.TestCase):
                 nav._walk_to_collection_map = Mock(return_value=arrived if walk_ok else failed)
                 nav._open_teleport_map_anywhere = Mock(return_value=arrived)
                 nav._confirm_collection_arrival = Mock(return_value=arrived)
+                nav._travel_via_nav_menu = Mock(return_value="艾琳")
+                nav._collection_field_title = Mock(return_value=town.title)
                 result = nav._navigate_collection_target(card, town, current_target=sanctuary)
                 self.assertTrue(result.success)
                 nav.current_collection_target.assert_called_once_with(card)
@@ -1155,6 +1180,116 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertEqual(expected_portals, nav._open_teleport_map_anywhere.call_count)
                 if expected_walks:
                     nav._walk_to_collection_map.assert_called_once_with(card, sanctuary, town)
+                if current == sanctuary.key and not walk_ok:
+                    nav._travel_via_nav_menu.assert_called_once_with("艾琳")
+                    nav._collection_field_title.assert_called_once()
+                else:
+                    nav._travel_via_nav_menu.assert_not_called()
+
+    def test_chapter_eighteen_failed_npc_return_cleans_up_and_stops(self):
+        card = CARD_BY_ID["Q_sp18"]
+        town, sanctuary, memory = card.targets
+        arrived = NavigationResult(True, ScreenState.SANDBOX)
+        for travelled, title, cleanup_ok in (
+            (None, None, True), (None, None, False),
+            ("艾琳", memory.title, True), ("艾琳", None, False),
+        ):
+            with self.subTest(travelled=travelled, title=title, cleanup=cleanup_ok):
+                nav = frame_navigator(np.full((8, 8, 3), 100, np.uint8))
+                nav._detect_map_page_mode = Mock(
+                    return_value=SimpleNamespace(mode=MapPageMode.UNKNOWN)
+                )
+                nav._restore_navigation_field = Mock(side_effect=[
+                    arrived, NavigationResult(cleanup_ok, ScreenState.UNKNOWN, "清理结果"),
+                ])
+                nav.current_collection_target = Mock(return_value=sanctuary.key)
+                nav._walk_to_collection_map = Mock(
+                    return_value=NavigationResult(False, ScreenState.SANDBOX, "出口未确认")
+                )
+                nav._travel_via_nav_menu = Mock(return_value=travelled)
+                nav._collection_field_title = Mock(return_value=title)
+                nav._open_teleport_map_anywhere = Mock()
+                result = nav._navigate_collection_target(card, town)
+                self.assertFalse(result.success)
+                self.assertIn("出口未确认", result.message)
+                self.assertIn("艾琳", result.message)
+                if not cleanup_ok:
+                    self.assertIn("清理结果", result.message)
+                self.assertEqual(2, nav._restore_navigation_field.call_count)
+                nav._open_teleport_map_anywhere.assert_not_called()
+
+    def test_walk_exit_prefix_requires_unique_name_and_location(self):
+        town, sanctuary, _ = CARD_BY_ID["Q_sp18"].targets
+        for height in (1080, 720):
+            scale = height / 1080
+            frame = np.full((height, round(1920 * scale), 3), 100, np.uint8)
+
+            def box(text, x=215):
+                return SimpleNamespace(name=text, x=x * scale, y=716 * scale,
+                                       width=100 * scale, height=20 * scale)
+
+            for target, text, accepted in (
+                (town, "科库托斯暗", True), (sanctuary, "科库托斯圣", True),
+                (town, "科库托斯", False), (town, "科库托斯晒", False),
+                (town, "科库托斯暗票", False), (town, "暗黑神殿", False),
+                (town, "<科库托斯暗", False),
+            ):
+                with self.subTest(height=height, target=target.title, text=text):
+                    nav = frame_navigator(frame, simplify=lambda value: value,
+                                          ocr_boxes=Mock(return_value=[box(text)]))
+                    points, center = nav._read_exit_label(frame, target, allow_prefix=True)
+                    self.assertEqual(accepted, bool(points))
+                    self.assertEqual(accepted, center is not None)
+                    if accepted:
+                        cx = round((215 + 100 / len(text) * len(target.title) / 2) * scale)
+                        cy = round(726 * scale)
+                        self.assertEqual([(cx, cy + round(dy * scale)) for dy in (18, 0, 30)],
+                                         points)
+                        self.assertEqual(2, nav.vision.ocr_boxes.call_count)
+
+            nav = frame_navigator(frame, simplify=lambda value: value, ocr_boxes=Mock(
+                side_effect=[[box("科库托斯暗")], [box("科库托斯暗", x=600)]],
+            ))
+            self.assertEqual(([], None), nav._read_exit_label(frame, town, allow_prefix=True))
+            full = box(town.title)
+            nav.vision.ocr_boxes = Mock(side_effect=[[box("科库托斯暗")], [full]])
+            points, center = nav._read_exit_label(frame, town, allow_prefix=True)
+            self.assertIsNone(center)
+            self.assertEqual(round(full.x + full.width / 2), points[0][0])
+
+    def test_walk_exit_prefix_needs_two_stable_frames_on_registered_story_edge(self):
+        card = CARD_BY_ID["Q_sp18"]
+        town, sanctuary, _ = card.targets
+        frame = np.full((1080, 1920, 3), 100, np.uint8)
+        for scenario, accepted in (("stable", True), ("disappears", False),
+                                   ("shifts", False), ("event", False), ("full", True)):
+            with self.subTest(scenario=scenario):
+                clock = FakeClock()
+                calls = []
+
+                def ocr(*args, **kwargs):
+                    calls.append(clock())
+                    if scenario == "disappears" and clock() > 0:
+                        return []
+                    x = 215 + (100 if scenario == "shifts" and len(set(calls)) % 2 == 0 else 0)
+                    return [SimpleNamespace(name=town.title if scenario == "full" else "科库托斯暗",
+                                            x=x, y=716, width=100, height=20)]
+
+                nav = frame_navigator(frame, clock, simplify=lambda value: value,
+                                      ocr_boxes=ocr, click_client=Mock())
+                nav._exit_walk_started = Mock(return_value=True)
+                edge = (card.card_id, sanctuary.key, town.key)
+                # 活动出口只接受完整名称，即使注册表中另有同一条边也不启用前缀。
+                with patch.dict(EVENT_WALK_EDGES, {edge: ()} if scenario == "event" else {}), \
+                        patch(NAV_CLOCK, clock):
+                    result = nav._click_walk_exit(edge, town, sanctuary.title)
+                self.assertEqual(accepted, result)
+                self.assertEqual(int(accepted), nav.vision.click_client.call_count)
+                if scenario == "stable":
+                    self.assertGreater(clock(), 0)
+                    self.assertEqual((295, 744), nav.vision.click_client.call_args.args[0])
+                if scenario == "full":
+                    self.assertEqual(0, clock())
 
     def test_chapter_eighteen_recovers_the_circle_before_changing_maps(self):
         card = CARD_BY_ID["Q_sp18"]

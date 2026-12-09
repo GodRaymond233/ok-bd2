@@ -22,7 +22,9 @@ from src.tasks.map_trade.action_icons import (
 from src.tasks.map_trade.models import (
     CARD_BY_ID,
     COLLECTION_CIRCLE_APPROACHES,
+    COLLECTION_TRANSIT_MAP_TITLES,
     EVENT_WALK_EDGES,
+    REGISTERED_COLLECTION_CARDS,
     RESTART_NAV_ENTRIES,
     RESUMING_WALK_CARD_IDS,
     RESUMING_WALK_TIMEOUT,
@@ -128,6 +130,9 @@ from src.tasks.map_trade.navigator_constants import (
     WALK_CAUGHT_KEYWORDS,
     WALK_CLICK_SETTLE_SECONDS,
     WALK_EXIT_ATTEMPTS,
+    WALK_LABEL_PREFIX_MAX_CENTER_SHIFT_RATIO,
+    WALK_LABEL_PREFIX_MIN_LENGTH,
+    WALK_LABEL_PREFIX_STABLE_HITS,
     WALK_LABEL_READ_INTERVAL,
     WALK_LABEL_READ_TIMEOUT,
     WALK_MAP_OPEN_TIMEOUT,
@@ -1098,6 +1103,8 @@ class SandboxNavigationMixin:
                     walked = self._walk_to_collection_map(card, origin, target)
                     if walked.success:
                         return walked
+                    if returning_via_npc and current == approach:
+                        return self._return_home_via_town_npc(card, target, walked)
         opened = self._open_teleport_map_anywhere(card, target=target)
         skill_failure = None
         while opened.success:
@@ -1140,6 +1147,24 @@ class SandboxNavigationMixin:
         return NavigationResult(
             False, walked.state, f"{failure}；徒步恢复：{walked.message}",
         )
+
+
+    def _return_home_via_town_npc(self, card, target, walked) -> NavigationResult:
+        entry = TOWN_NAV_ENTRIES[card.card_id]
+        self._status("导航恢复", f"{card.card_id}；出口未确认，改用快速移动={entry}")
+        travelled = self._travel_via_nav_menu(entry)
+        actual = self._collection_field_title() if travelled == entry else None
+        if actual is not None and self._target_keys_in_text(card, normalize_text(actual)) == (
+            target.key,
+        ):
+            return NavigationResult(True, ScreenState.SANDBOX, f"经{entry}已核实到达{target.title}")
+        ready = self._restore_navigation_field()
+        failure = f"{walked.message}；经{entry}返城未确认目标地图：{actual or '-'}"
+        if travelled != entry and getattr(self, "_navigation_failure", ""):
+            failure += f"；{self._navigation_failure}"
+        if not ready.success:
+            failure += f"；{ready.message}"
+        return NavigationResult(False, ready.state, failure)
 
 
     def _teleport_collection_target(self, card, target, opened) -> NavigationResult:
@@ -1247,10 +1272,10 @@ class SandboxNavigationMixin:
             self._navigation_menu_open = False
         end_at = monotonic() + SANDBOX_NAVIGATION_CONFIRM_TIMEOUT
         while True:
+            detection = self._detect_map_page_mode(frame)
+            if detection.mode != MapPageMode.UNKNOWN:
+                break
             if not self._black_frame(frame):
-                detection = self._detect_map_page_mode(frame)
-                if detection.mode != MapPageMode.UNKNOWN:
-                    break
                 state = self.classify(frame)
                 if state == ScreenState.SANDBOX:
                     return self._wait_for_current_sandbox(timeout=max(0.0, end_at - monotonic()))
@@ -2977,11 +3002,28 @@ class SandboxNavigationMixin:
 
         frame = self.vision.capture()
         end_at = monotonic() + WALK_LABEL_READ_TIMEOUT
-        points = self._exit_label_points(frame, target)
-        while not points and monotonic() < end_at:
+        prefix_center = None
+        stable_hits = 0
+        while True:
+            if edge in WALK_LABEL_EDGES and edge not in EVENT_WALK_EDGES:
+                points, center = self._read_exit_label(frame, target, allow_prefix=True)
+            else:
+                points, center = self._exit_label_points(frame, target), None
+            if center is None:
+                prefix_center, stable_hits = None, 0
+            else:
+                normalized_center = tuple(value / frame.shape[1] for value in center)
+                stable = prefix_center is not None and max(
+                    abs(a - b) for a, b in zip(normalized_center, prefix_center, strict=True)
+                ) <= WALK_LABEL_PREFIX_MAX_CENTER_SHIFT_RATIO
+                stable_hits = stable_hits + 1 if stable else 1
+                prefix_center = normalized_center
+                if stable_hits < WALK_LABEL_PREFIX_STABLE_HITS:
+                    points = []
+            if points or monotonic() >= end_at:
+                break
             self.task.sleep(WALK_LABEL_READ_INTERVAL)
             frame = self.vision.capture()
-            points = self._exit_label_points(frame, target)
         known = WALK_LABEL_EDGES.get(edge)
         if not points and known is not None:
             # 角色站在出口处可能遮挡标签，此时使用路线配置中的标定位置。
@@ -3168,10 +3210,21 @@ class SandboxNavigationMixin:
 
     def _exit_label_points(self, frame, target: CollectionMapTarget) -> list[tuple[int, int]]:
         """由目标名称的 OCR 中心生成出口点击候选，包含标签及其下方出口图标。"""
+        return self._read_exit_label(frame, target, allow_prefix=False)[0]
 
+    def _read_exit_label(self, frame, target, *, allow_prefix):
         wanted = tuple(normalize_text(title) for title in target.titles)
         scale = frame.shape[0] / 1080
         points = []
+        prefixes = []
+        other_titles = {
+            normalize_text(title)
+            for card in REGISTERED_COLLECTION_CARDS
+            for item in card.targets
+            for title in item.titles
+        } | {normalize_text(title) for title in COLLECTION_TRANSIT_MAP_TITLES}
+        other_titles.difference_update(wanted)
+        full_title = normalize_text(target.title)
         for ocr_scale in (1.0, 2.0):
             try:
                 boxes = self.vision.ocr_boxes(
@@ -3182,23 +3235,58 @@ class SandboxNavigationMixin:
                 raise
             except Exception as exc:
                 self._status("区域地图出口 OCR错误", str(exc))
-                return []
+                return [], None
             for box in boxes:
-                text = normalize_text(self.vision.simplify(str(getattr(box, "name", ""))))
-                if not text or not any(title in text for title in wanted):
+                raw = str(getattr(box, "name", ""))
+                simplified = re.sub(r"\s+", "", self.vision.simplify(raw))
+                text = normalize_text(simplified)
+                if not text:
                     continue
                 center = self._ocr_box_center(box)
                 if center is None:
                     continue
-                for dy in AREA_MAP_EXIT_ICON_OFFSETS:
-                    points.append((center[0], center[1] + round(dy * scale)))
+                if any(title in text for title in wanted):
+                    for dy in AREA_MAP_EXIT_ICON_OFFSETS:
+                        points.append((center[0], center[1] + round(dy * scale)))
+                elif (
+                    allow_prefix and simplified == text
+                    and len(text) >= WALK_LABEL_PREFIX_MIN_LENGTH
+                    and len(text) * 2 >= len(full_title)
+                    and full_title.startswith(text)
+                    and not any(title.startswith(text) for title in other_titles)
+                    and box.width > 0 and box.height > 0
+                ):
+                    center = (round(box.x + box.width / len(text) * len(full_title) / 2),
+                              round(box.y + box.height / 2))
+                    if not (0 <= center[0] < frame.shape[1] and 0 <= center[1] < frame.shape[0]):
+                        continue
+                    prefixes.append((box, text, center))
+                    self._status(
+                        "区域地图出口前缀",
+                        f"{raw!r}; scale={ocr_scale}; "
+                        f"box={(box.x, box.y, box.width, box.height)}; center={center}",
+                    )
             if points:
                 break
+        prefix_center = None
+        if not points and prefixes:
+            # 两档 OCR 只可复核同一个物理标签，多个出口候选不能互相投票。
+            box, _, center = max(prefixes, key=lambda item: len(item[1]))
+            if all(
+                max(box.x, other.x) < min(box.x + box.width, other.x + other.width)
+                and max(box.y, other.y) < min(box.y + box.height, other.y + other.height)
+                and max(abs(a - b) for a, b in zip(center, candidate, strict=True))
+                <= frame.shape[1] * WALK_LABEL_PREFIX_MAX_CENTER_SHIFT_RATIO
+                for other, _, candidate in prefixes
+            ):
+                prefix_center = center
+                points = [(center[0], center[1] + round(dy * scale))
+                          for dy in AREA_MAP_EXIT_ICON_OFFSETS]
         self._status(
             "区域地图出口",
             f"{target.title}: " + (", ".join(str(p) for p in points) or "未找到标签"),
         )
-        return points
+        return points, prefix_center
 
     def ensure_small_minimap(self) -> bool:
         """Switch an enlarged field minimap (⊖) back to small (⊕).
