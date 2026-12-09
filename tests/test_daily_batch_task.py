@@ -148,6 +148,8 @@ class DailyBatchTaskTest(unittest.TestCase):
         pvp_cases = (
             ("v3_old_defaults", {"竞技场战斗倍数": 40, "PVP 后台模式": False}, 1, True),
             ("v2_old_default", {"竞技场战斗倍数": 40}, 1, True),
+            ("missing_batch", {"竞技场战斗倍数": 40}, 1, True),
+            ("empty_batch", {"竞技场战斗倍数": 40}, 1, True),
             ("custom_multiplier", {"竞技场战斗倍数": 10, "PVP 后台模式": False}, 10, False),
             ("explicit_foreground_1x", {"竞技场战斗倍数": 1, "PVP 后台模式": False}, 1, False),
             ("explicit_bg_40x", {"竞技场战斗倍数": 40, "PVP 后台模式": True}, 40, True),
@@ -156,8 +158,11 @@ class DailyBatchTaskTest(unittest.TestCase):
             with self.subTest(pvp_migration=name), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 (folder / "DailyBatchTask.json").write_text(
-                    json.dumps({"每日结算": True, VERSION_KEY: 2}), encoding="utf8",
+                    json.dumps({} if name == "empty_batch" else
+                               {"每日结算": True, VERSION_KEY: 2}), encoding="utf8",
                 )
+                if name == "missing_batch":
+                    (folder / "DailyBatchTask.json").unlink()
                 pvp_file = folder / "PVPTask.json"
                 pvp_file.write_text(json.dumps(initial), encoding="utf8")
                 migrate_daily_config(folder)

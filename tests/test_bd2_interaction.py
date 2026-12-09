@@ -214,7 +214,7 @@ class InputTest(unittest.TestCase):
             call("scroll", x=640, y=180, amount=-1),
         ])
 
-    def test_prepared_click_accepts_input_wait_and_translation_but_rejects_window_changes(self):
+    def test_prepared_click_accepts_translation_and_rejects_stale_input_or_window_changes(self):
         for mode in (CLICK_MODE_STANDARD, CLICK_MODE_BACKGROUND):
             changes = ("window", "client", "target", "foreground", "none")
             if mode == CLICK_MODE_STANDARD:
@@ -258,7 +258,7 @@ class InputTest(unittest.TestCase):
                         interaction.hwnd_window.top_hwnd = 124
                     elif changed == "foreground":
                         foreground.return_value = 789
-                    accepted = changed in {"foreground", "none", "window", "held"}
+                    accepted = changed in {"foreground", "none", "window"}
                     if accepted:
                         task.operate_click(0.5, 0.5, require_fresh_target=True)
                     else:
@@ -574,7 +574,7 @@ class InputTest(unittest.TestCase):
                         retry_guard=(lambda: guard) if guard is not None else None,
                     )
 
-                if guard is False or target is False:
+                if guard is False or target is False or (not wrapped and guard is None):
                     with self.assertRaises(InputTargetChanged):
                         step()
                     task.click.assert_not_called()
@@ -582,6 +582,27 @@ class InputTest(unittest.TestCase):
                     self.assertTrue(retry_unsent_step(task, step) if wrapped else step())
                     task.click.assert_called_once()
                     self.assertEqual(2 if wrapped else 1, len(reads))
+
+    def test_scroll_places_pointer_at_live_client_origin_before_wheel_delivery(self):
+        interaction, _ = make_interaction()
+        interaction.target_context = lambda: (123, 1920, 1080)
+        interaction.capture = SimpleNamespace(get_abs_cords=Mock(return_value=(10, 20)))
+        interaction.client_to_screen = Mock(return_value=(780, 940))
+        interaction.force_activate = Mock()
+        interaction.require_pointer_idle = Mock()
+        interaction.place_cursor = Mock()
+        interaction.scroll = Mock()
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task.capture_frame = lambda: np.zeros((1080, 1920, 3), np.uint8)
+        task._operate_pointer_action = lambda action, **_: action()
+        task.sleep = Mock()
+        with patch.object(win_input.win32gui, "GetForegroundWindow", return_value=123):
+            task.scroll_client((.25, .5), 1)
+        interaction.client_to_screen.assert_called_once_with(480, 540)
+        interaction.capture.get_abs_cords.assert_not_called()
+        interaction.place_cursor.assert_called_once_with((780, 940))
+        interaction.scroll.assert_called_once_with(480, 540, 1)
 
     def test_native_drag_rejects_occlusion_and_releases_after_user_moves_pointer(self):
         for covered in (True, False):

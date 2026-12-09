@@ -1593,6 +1593,62 @@ class CollectionSkillTest(unittest.TestCase):
                     self.assertFalse(collector._in_retreat_suppression)
                     nav.current_collection_target.assert_not_called()
 
+    def test_prepared_suppression_closes_nested_retreat_results_before_repreparing(self):
+        card, role = CARD_BY_ID["Q_sp14"], CollectionMapRole.BATTLE_AREA_2
+        for boundary in ("prepared", "summon_wait", "capture", "final_capture"):
+            for completed in (True, False):
+                with self.subTest(boundary=boundary, completed=completed):
+                    collector, clicks, _, progress = self._skill_collector(
+                        {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE}, {},
+                    )
+                    frame = collector.vision.capture()
+                    detection = collector.action_icons.detect(frame, SUPPRESS_ACTION.icon)
+                    prepared = (detection, (10, 90), collector._skill_field_generation)
+
+                    def retreat_result():
+                        collector._skill_field_generation += 1
+                        progress.arm_action(card.card_id, role, "压制", baseline=(10, 90))
+                        progress.mark_action_clicked(card.card_id, role, "压制")
+                        if completed:
+                            progress.mark_action_local_done(card.card_id, role, "压制")
+                        else:
+                            progress.mark_action_blocked(card.card_id, role, "压制", "退战待核验")
+
+                    if boundary == "prepared":
+                        retreat_result()
+
+                    def wait(*_):
+                        if boundary == "summon_wait":
+                            retreat_result()
+                            return SkillExecutionResult(False, press_again=True)
+                        return None
+
+                    captures = []
+
+                    def capture():
+                        captures.append(True)
+                        recovered = ((boundary == "capture" and len(captures) == 1)
+                                     or (boundary == "final_capture" and len(captures) == 2))
+                        if recovered:
+                            retreat_result()
+                        return frame, recovered
+
+                    collector._recent_summon_press = Mock(return_value=0)
+                    collector._wait_summon_settled = Mock(side_effect=wait)
+                    collector._capture_skill_field = Mock(side_effect=capture)
+                    collector._read_count_window = Mock(return_value=CountWindowObservation(
+                        (10, 90), True, True,
+                    ))
+                    result = collector._click_prepared_action(
+                        SUPPRESS_ACTION, prepared, card_id=card.card_id, map_role=role,
+                    )
+                    self.assertEqual(completed, result.completed)
+                    self.assertEqual(not completed, result.review_required)
+                    self.assertFalse(result.press_again)
+                    self.assertFalse(clicks)
+                    self.assertEqual(0 if boundary == "prepared" else 1,
+                                     collector._wait_summon_settled.call_count)
+
     def test_suppression_rechecks_the_same_visit_before_one_durable_retry(self):
         card, role = CARD_BY_ID["Q_sp1"], CollectionMapRole.BATTLE_AREA_1
         for case, expected_clicks, expected_state in (

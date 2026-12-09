@@ -41,6 +41,9 @@ def migrate_daily_config(folder):
     batch_file = folder / "DailyBatchTask.json"
     batch = _read(batch_file)
     if not batch:
+        if _read(folder / "PVPTask.json"):
+            _migrate_pvp_defaults(folder)
+            write_config(batch_file, {VERSION_KEY: CURRENT_VERSION})
         return
     renamed = LEGACY_SIGN_IN_KEY in batch
     if renamed:

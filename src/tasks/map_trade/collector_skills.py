@@ -1281,18 +1281,38 @@ class SkillExecutionMixin:
         self, action, prepared, *, card_id, map_role, suppression_retry=False
     ):
         detection, before, generation = prepared
+
+        def current_outcome():
+            existing = self.progress.get_action_record(card_id, map_role, action.name)
+            early = self._existing_record_outcome(action, existing)
+            if early is not None:
+                return early
+            if (action is SUPPRESS_ACTION and generation != self._skill_field_generation
+                    and existing is not None and existing.get("state") == "blocked"):
+                return SkillExecutionResult(
+                    False, message=str(existing.get("message") or "压制旧点击待核验"),
+                    review_required=True,
+                )
+            return None
+
+        early = current_outcome()
+        if early is not None:
+            return early
         after_summon = (action is SUPPRESS_ACTION and not suppression_retry
                         and self._recent_summon_press(card_id, map_role) is not None)
         if after_summon:
             stop = self._wait_summon_settled(card_id, map_role)
+            early = current_outcome()
+            if early is not None:
+                return early
             if stop is not None:
                 return stop
         observed_at = monotonic()
         frame, recovered = self._capture_skill_field()
-        existing = self.progress.get_action_record(card_id, map_role, action.name)
-        early = self._existing_record_outcome(action, existing)
+        early = current_outcome()
         if early is not None:
             return early
+        existing = self.progress.get_action_record(card_id, map_role, action.name)
         fresh = self.action_icons.detect(frame, action.icon)
         if (
             recovered or generation != self._skill_field_generation
@@ -1337,6 +1357,9 @@ class SkillExecutionMixin:
                     False, message=f"{action.name}投递前次数未能与基线核对", review_required=True,
                 )
             frame, recovered = self._capture_skill_field()
+            early = current_outcome()
+            if early is not None:
+                return early
             fresh = self.action_icons.detect(frame, action.icon)
             if recovered or not self._action_detection_is_stable(detection, fresh):
                 return SkillExecutionResult(False, message="点击前现场变化", press_again=True)

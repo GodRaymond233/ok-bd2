@@ -538,6 +538,30 @@ class SettlementFlowTest(unittest.TestCase):
                     self.assertEqual({}, self.record)
         self.task._cancel_paid_prompt.assert_called_once()
 
+    def test_unsent_submission_refreshes_durable_baseline_before_second_dispatch(self):
+        rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
+        view = Mock(settlement_page=True, paid=False, button=(.8, .95), button_enabled=True)
+        self.task._stable_balances = lambda _: (view, view.balances())
+        self.task._counts = lambda _: {**rice, ROW_STONE: 0}
+        self.task._costs = Mock(side_effect=[{"base": 30, "rice": 6}, {"base": 20, "rice": 6}])
+        view.balances = Mock(return_value=(6, 0))
+        self.task.click_relocating_unsent = lambda fn: retry_unsent_step(self.task, fn)
+        snapshots = []
+
+        def click(*_, **__):
+            snapshots.append(self.record["evidence"].copy())
+            if len(snapshots) == 1:
+                view.balances.return_value = (7, 0)
+                raise InputTargetChanged("未发送")
+            raise RuntimeError("投递途中断连")
+
+        self.task.operate_click.side_effect = click
+        with self.assertRaisesRegex(RuntimeError, "投递途中断连"):
+            self.task._one_click((6, 0), rice, (None, 0, 0), {"base": 30})
+        self.assertEqual([[6, 0], [7, 0]], [s["before"] for s in snapshots])
+        self.assertEqual([30, 20], [s["footer"]["base"] for s in snapshots])
+        self.assertEqual("armed", self.record["evidence"]["phase"])
+
     def test_reconcile_terminal_states_and_resubmission(self):
         view = Mock(settlement_page=True, paid=False, reward_dismiss=None, button_enabled=True)
         view.row_state.return_value = "active"
@@ -702,6 +726,39 @@ class SettlementFlowTest(unittest.TestCase):
                 else:
                     self.assertEqual({}, self.record)
                 self.task.operate_click.assert_not_called()
+
+    def test_base_only_recovery_distinguishes_completed_unsubmitted_and_unknown_pages(self):
+        for phase in ("armed", "submitted"):
+            for state, count, enabled, after, expected in (
+                ("active", 0, False, (60, 60), True),
+                ("done", 0, False, None, True),
+                ("locked", 0, True, (61, 60), "retry"),
+                ("active", 0, True, (60, 60), "retry"),
+                ("active", 1, True, (60, 60), False),
+                ("missing", None, False, (60, 60), False),
+                ("active", 0, None, (60, 60), False),
+                ("active", 0, True, None, False),
+            ):
+                with self.subTest(phase=phase, state=state, enabled=enabled, after=after):
+                    self.record.clear()
+                    view = Mock(settlement_page=True, paid=False, reward_dismiss=None,
+                                button_enabled=enabled)
+                    view.row_state.return_value = state
+                    view.row_count.return_value = count
+                    view.balances.return_value = after
+                    self.task._stable_balances = lambda _: (view, after) if after else None
+                    data = dict(phase=phase, before=[60, 60], costs=[0, 0],
+                                rows=dict.fromkeys((*RICE_ROWS, ROW_STONE), 0))
+                    self.assertEqual(expected, self.task._reconcile_settlement(
+                        {"scope": "1", "evidence": data}, view, recovering=True,
+                    ))
+                    if expected:
+                        self.assertEqual("not_executed" if expected == "retry" else
+                                         "verified" if after else "verified_soft",
+                                         self.record["evidence"]["phase"])
+                    else:
+                        self.assertFalse(self.record)
+                    self.task.operate_click.assert_not_called()
 
     def test_return_home_requires_current_page_and_recorded_arrow(self):
         self.task.prepare_home = Mock(return_value=True)

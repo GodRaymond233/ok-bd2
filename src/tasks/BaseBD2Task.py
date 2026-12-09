@@ -1515,8 +1515,10 @@ class BaseBD2Task(BaseTask):
             nonlocal expected_context
             if retry_guard is not None and not retry_guard():
                 raise InputTargetChanged("等待期间提交条件已变化，本次点击尚未发送")
-            if not (require_fresh_target and relocating and retry_target is None):
-                expected_context = self._input_target_context()
+            if (require_fresh_target and retry_target is None
+                    and (relocating or retry_guard is None)):
+                raise InputTargetChanged("输入已恢复，需重新识别点击目标，本次点击尚未发送")
+            expected_context = self._input_target_context()
 
         def send():
             if require_fresh_target:
@@ -1528,6 +1530,8 @@ class BaseBD2Task(BaseTask):
                     if relocating:
                         self.info_set("输入状态", "输入已恢复，重新识别点击目标")
                         raise InputTargetChanged("目标准备后输入环境变化，本次点击尚未发送")
+                    if retry_target is not None:
+                        reread_target()
                     refresh_context()
             return self.click(
                 x,
@@ -1702,15 +1706,14 @@ class BaseBD2Task(BaseTask):
             elif hasattr(interaction, "try_activate"):
                 interaction.try_activate()
             capture = getattr(interaction, "capture", None)
-            if not background and capture is not None and hasattr(capture, "get_abs_cords"):
-                point = capture.get_abs_cords(x, y)
-                if isinstance(interaction, BD2Interaction):
-                    interaction.require_pointer_idle()
-                    foreground = win32gui.GetForegroundWindow()
-                    interaction.place_cursor(point)
-                    interaction.require_pointer_idle(point, foreground)
-                else:
-                    win32api.SetCursorPos(point)
+            if not background and isinstance(interaction, BD2Interaction):
+                point = interaction.client_to_screen(x, y)
+                interaction.require_pointer_idle()
+                foreground = win32gui.GetForegroundWindow()
+                interaction.place_cursor(point)
+                interaction.require_pointer_idle(point, foreground)
+            elif not background and capture is not None and hasattr(capture, "get_abs_cords"):
+                win32api.SetCursorPos(capture.get_abs_cords(x, y))
             for index in range(wheel_count):
                 interaction.scroll(x, y, int(scroll_amount))
                 if index + 1 < wheel_count:

@@ -1218,6 +1218,58 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertEqual(2, nav._restore_navigation_field.call_count)
                 nav._open_teleport_map_anywhere.assert_not_called()
 
+    def test_collection_navigation_retries_unsent_walk_and_npc_entries_with_current_page(self):
+        card = CARD_BY_ID["Q_sp18"]
+        town, sanctuary, _ = card.targets
+        arrived = NavigationResult(True, ScreenState.SANDBOX)
+        for boundary, unsent, repeats in (("walk", True, 2), ("npc", True, 2),
+                                          ("npc", False, 1), ("exhausted", True, 6)):
+            with self.subTest(boundary=boundary, unsent=unsent):
+                frame = np.full((8, 8, 3), 100, np.uint8)
+                nav = frame_navigator(frame, click_template=Mock(return_value=True))
+                nav._detect_map_page_mode = Mock(
+                    return_value=SimpleNamespace(mode=MapPageMode.UNKNOWN),
+                )
+                nav._restore_navigation_field = Mock(return_value=arrived)
+                nav.current_collection_target = Mock(return_value=sanctuary.key)
+                nav.ensure_small_minimap = Mock(return_value=True)
+                nav._open_field_map = Mock(return_value=sanctuary.title)
+                nav._close_field_map = Mock(return_value=True)
+                walk_calls, npc_calls = [], []
+
+                def interrupt():
+                    error = InputTargetChanged("鼠标变化")
+                    error.input_not_dispatched = unsent
+                    raise error
+
+                def walk(*_):
+                    walk_calls.append(True)
+                    if boundary == "walk" and len(walk_calls) == 1 or boundary == "exhausted":
+                        interrupt()
+                    return False
+
+                def npc(*_, **__):
+                    npc_calls.append(True)
+                    if boundary == "npc" and len(npc_calls) == 1:
+                        interrupt()
+
+                nav._click_walk_exit = walk
+                nav.vision.click_client = npc
+                nav._nav_menu_choice = Mock(return_value=("艾琳", (4, 4), frame.shape))
+                nav._confirm_travel = Mock(return_value="moving")
+                nav._wait_for_field_hud = Mock(return_value=arrived)
+                nav._wait_auto_move_finished = Mock(return_value="done")
+                nav._collection_field_title = Mock(return_value=town.title)
+                if not unsent or boundary == "exhausted":
+                    with self.assertRaises(InputTargetChanged):
+                        nav._navigate_collection_target(card, town)
+                else:
+                    self.assertTrue(nav._navigate_collection_target(card, town).success)
+                self.assertEqual(repeats, len(walk_calls))
+                self.assertIsNone(nav._collection_navigation_entries)
+                self.assertIsNone(nav._collection_walk_edges)
+                self.assertIsNone(nav._collection_page_moves)
+
     def test_walk_exit_prefix_requires_unique_name_and_location(self):
         town, sanctuary, _ = CARD_BY_ID["Q_sp18"].targets
         for height in (1080, 720):

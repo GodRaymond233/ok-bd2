@@ -1685,37 +1685,64 @@ class ActivityFlowTest(unittest.TestCase):
         task.operate_click.assert_not_called()
         self.assertEqual({}, run_history.read_stage(task, QUICK_BATTLE_STEP))
 
-    def test_advance_submit_retires_only_proven_unsent_record(self):
+    def test_advance_submit_revalidates_unsent_clicks_and_retires_only_safe_failures(self):
         page = SimpleNamespace(stage_page=(NORMAL, 6), advance_entry=(.9, .9))
-        dialogs = [Mock(repeat_target=(NORMAL, 6)), Mock(repeat_target=(NORMAL, 6))]
-        for cost, dialog in zip((1, 5), dialogs):
-            dialog.repeat_free_switch.return_value = (True, (.65, .34))
-            dialog.repeat_submission.return_value = (cost, (.55, .76))
-            dialog.find.return_value = (None, (.60, .43))
-            dialog.height = 1080
-        for unsent in (True, False):
-            with self.subTest(unsent=unsent):
+        for case in ("retry", "exhausted", "free_changed", "ap_changed", "record_changed",
+                     "unknown", "dispatched"):
+            with self.subTest(case=case), isolated_stage_history():
+                dialogs = [Mock(repeat_target=(NORMAL, 6)) for _ in range(3)]
+                for cost, point, dialog in zip(
+                    (1, 5, 5), ((.55, .76), (.55, .76), (.57, .77)), dialogs,
+                ):
+                    dialog.repeat_free_switch.return_value = (True, (.65, .34))
+                    dialog.repeat_submission.return_value = (cost, point)
+                    dialog.find.return_value = (None, (.60, .43))
+                    dialog.height = 1080
+                if case == "free_changed":
+                    dialogs[-1].repeat_free_switch.return_value = (False, (.65, .34))
                 task = self.task()
+                task.sleep = Mock()
+                task._stop = Mock(return_value=False)
+                task._wait_advance = Mock(return_value=True)
                 task._ap = Mock(return_value=(5, 5))
-                screens = iter(dialogs)
+                reads = []
                 def wait(predicate):
-                    screen = next(screens)
+                    screen = dialogs[min(len(reads), 2)]
+                    reads.append(True)
+                    if len(reads) > 2 and case == "unknown":
+                        return None
                     return screen if predicate(screen) else None
                 task._wait_activity = wait
+                submits = []
                 def click(*_, name, **kwargs):
                     if name == "开始活动自动战斗":
+                        submits.append(_)
                         self.assertTrue(kwargs["retry_guard"]())
+                        if case == "retry" and len(submits) > 1:
+                            return True
+                        if case == "ap_changed":
+                            task._ap.return_value = (4, 5)
+                        if case == "record_changed":
+                            run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
+                                                   evidence={"phase": "external"})
                         error = InputTargetChanged("interrupted")
-                        error.input_not_dispatched = unsent
+                        error.input_not_dispatched = case != "dispatched"
                         raise error
                 task.operate_click.side_effect = click
-                if unsent:
-                    self.assertFalse(task._advance(page, (5, 5), CYCLE))
-                else:
-                    with self.assertRaises(InputTargetChanged):
+                if case in ("dispatched", "record_changed"):
+                    exception = InputTargetChanged if case == "dispatched" else RuntimeError
+                    with self.assertRaises(exception):
                         task._advance(page, (5, 5), CYCLE)
-                self.assertEqual(None if unsent else "pending",
+                else:
+                    self.assertEqual(case == "retry", task._advance(page, (5, 5), CYCLE))
+                if case == "retry":
+                    self.assertEqual([(.55, .76), (.57, .77)], submits)
+                self.assertEqual(6 if case == "exhausted" else 2 if case == "retry" else 1,
+                                 len(submits))
+                pending = case in ("retry", "dispatched", "record_changed")
+                self.assertEqual("pending" if pending else None,
                                  run_history.read_stage(task, ADVANCE_STEP).get("state"))
+                self.assertEqual(int(case == "retry"), task._wait_advance.call_count)
 
     def test_shared_home_return_uses_the_dialog_cancel_and_not_the_battle_button(self):
         dialog = activity_dialog(NORMAL, 15, 5, 5, True, 5)

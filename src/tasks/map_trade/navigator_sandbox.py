@@ -1053,12 +1053,13 @@ class SandboxNavigationMixin:
     def _navigate_collection_target(
         self, card: CardSpec, target: CollectionMapTarget, *, current_target=None,
     ) -> NavigationResult:
-        self._collection_navigation_entries = set()
-        self._collection_walk_edges = set()
         self._collection_page_moves = TELEPORT_MAP_SEEK_LIMIT * 3
 
         def navigate():
             nonlocal current_target
+            # Each unsent retry observes the current field; page moves retain their total budget.
+            self._collection_navigation_entries = set()
+            self._collection_walk_edges = set()
             hint, current_target = current_target, None
             return self._navigate_collection_target_once(card, target, current_target=hint)
 

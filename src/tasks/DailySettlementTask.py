@@ -945,9 +945,9 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 current = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
                 if current.get("state") == "pending":
                     return False
-                armed = self._record("armed", evidence)
             elif run_history.read_stage(self, SETTLEMENT_SUBMISSION) != armed:
                 return False
+            armed = self._record("armed", evidence)
             return (
                 self.operate_click(
                     *view.button, require_fresh_target=True, name="每日结算 一键进行"
@@ -1093,18 +1093,23 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             rice, torches = data["counts"]
             costs = [rice * plans.RICE_PER_HUNT, None if torches else 0]
         targets = [row for row, count in data.get("rows", {}).items() if count]
+        base_only = (costs == [0, 0] and set(data.get("rows", {})) == set(HUNT_ROWS)
+                     and all(count == 0 for count in data["rows"].values())
+                     and phase in ("armed", "submitted"))
         completed = bool(targets) and all(view.row_state(row) == "done" for row in targets)
         spent = (after is not None and len(before) == len(costs) == 2
                  and any(isinstance(cost, int) and cost > 0 and a < b
                          for a, b, cost in zip(after, before, costs)))
-        if completed or spent or (not recovering and self._finished(view)):
+        if completed or spent or ((not recovering or base_only) and self._finished(view)):
             self._record("verified" if after is not None else "verified_soft",
                          dict(data, after=list(after) if after is not None else None))
             return True
         if (recovering and phase in ("armed", "submitted")
                 and after is not None and len(before) == 2):
             unchanged = all(a >= b for a, b in zip(after, before))
-            active = bool(targets) and all(view.row_state(row) == "active" for row in targets)
+            active = ((bool(targets) and all(view.row_state(row) == "active" for row in targets))
+                      or (base_only and view.button_enabled is True
+                          and self._counts(view) == data["rows"]))
             counts = self._counts(view)
             if unchanged and active and (counts == data.get("rows") or all(
                 counts.get(row) == 0 for row in targets

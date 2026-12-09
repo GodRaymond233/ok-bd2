@@ -672,6 +672,7 @@ class ActivityDailyTask(BaseBD2Task):
             nonlocal submission
             charge = self._repeat_charge(view)
             if (charge and charge[0] in allowed_costs and view.repeat_target == target
+                    and view.repeat_free_switch() and view.repeat_free_switch()[0]
                     and self._ap(view) == ap):
                 submission = charge
                 return True
@@ -691,16 +692,31 @@ class ActivityDailyTask(BaseBD2Task):
                     and self._submission_window(budget) is None
                     and run_history.read_stage(self, ADVANCE_STEP) == pending)
 
-        try:
-            if not same_record():
-                raise InputTargetChanged("推关提交前运行记录已经变化")
-            UnsentInputRetry().call(
-                self.operate_click, *submission[1], name="开始活动自动战斗",
-                after_sleep=.8, require_fresh_target=True, retry_guard=same_record,
-            )
-        except InputTargetChanged as error:
-            if not error.input_not_dispatched:
-                raise
+        retry = UnsentInputRetry()
+
+        def submit():
+            nonlocal ready
+            screen = ready if ready is not None else self._wait_activity(verified)
+            ready = None
+            if screen is None or not same_record() or submission[0] != evidence["dialog_cost"]:
+                return False
+            return self.operate_click(
+                *submission[1], name="开始活动自动战斗", after_sleep=.8,
+                require_fresh_target=True, retry_guard=same_record,
+            ) is not False
+
+        while True:
+            try:
+                sent = retry.call(submit)
+                break
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched:
+                    raise
+                if not retry.allow(error):
+                    sent = False
+                    break
+                self.sleep(.3)
+        if not sent:
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self), {ADVANCE_STEP: pending},
                 "提交前输入环境变化，自动战斗点击未发送",
