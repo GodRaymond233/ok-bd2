@@ -1147,6 +1147,155 @@ class ActivityFlowTest(unittest.TestCase):
             with self.subTest(labels=changed):
                 self.assertEqual(accepted, activity_screen(changed).advance_result is not None)
 
+    def test_defeat_requires_centered_title_and_bright_paired_return_controls(self):
+        labels = [("DEFEAT", .4984, .4616), ("返回", .4542, .9194),
+                  ("重新挑战", .5536, .9185), ("1/5", .9125, .0523)]
+        for changed, fill, accepted in (
+            (labels, 219, True),
+            ([("战斗失败", .4984, .4616), *labels[1:]], 219, True),
+            ([("DEFEAT!", .4984, .4616), *labels[1:]], 219, True),
+            (labels[1:], 219, False),
+            ([labels[0], *labels[2:]], 219, False),
+            ([*labels[:2], labels[3]], 219, False),
+            ([("DEFEAT", .77, .06), *labels[1:]], 219, False),
+            ([*labels, labels[0]], 219, False),
+            ([*labels, labels[1]], 219, False),
+            ([*labels[:2], ("重新挑战", .50, .9185), labels[3]], 219, False),
+            ([*labels[:2], ("重新挑战", .64, .9185), labels[3]], 219, False),
+            ([*labels[:2], ("重新挑战", .5536, .95), labels[3]], 219, False),
+            (labels, 159, False),
+            ([*labels, ("自动战斗进行中", .14, .88)], 219, False),
+            ([*labels, ("VICTORY", .77, .065), ("MISSION COMPLETED", .76, .135),
+              ("挑战战斗15", .81, .18), ("返回", .82, .935),
+              ("重新挑战", .914, .935)], 219, False),
+        ):
+            with self.subTest(labels=changed, fill=fill):
+                view = activity_screen(changed, fill=fill)
+                self.assertEqual((.4542, .9194) if accepted else None, view.advance_defeat)
+                if accepted:
+                    self.assertFalse(view.loading)
+
+    def test_defeat_reconciles_pending_and_preserves_remaining_ap_across_restart(self):
+        for scenario in ("partial", "first", "tail", "zero", "restart", "unreadable",
+                         "out_of_range", "unresponsive", "unknown_list"):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                tick, clicks, info = [0.0], [], {}
+                task.info_set.side_effect = info.__setitem__
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                before = 1 if scenario == "zero" else 5
+                amount = 2 if scenario in ("tail", "restart") else before
+                after = (0 if scenario == "zero" else 5 if scenario == "first"
+                         else 3 if scenario in ("tail", "restart") else 1)
+                defeat = activity_screen((("DEFEAT", .4984, .4616),
+                                          ("返回", .4542, .9194),
+                                          ("重新挑战", .5536, .9185),
+                                          (f"{after}/5", .9125, .0523)), fill=219)
+                spent = activity_battle(CHALLENGE, 15, after)
+                spent.quick_button = lambda: (False, (.58, .92))
+                unknown = activity_screen((), fill=180)
+                task._read_activity = Mock(side_effect=lambda: (
+                    defeat if not clicks or scenario == "unresponsive"
+                    else unknown if scenario == "unknown_list" else spent))
+                task._ap = Mock(return_value=None if scenario == "unreadable" else
+                                (6, 5) if scenario == "out_of_range" else (after, 5))
+                task._advance = Mock()
+                task._fight = Mock()
+                evidence = dict(mode=CHALLENGE, stage=14 if amount == 2 else 11,
+                                before=before, capacity=5, amount=amount, advance=True)
+                run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
+                                       evidence=evidence)
+
+                def click(*point, **_):
+                    self.assertGreaterEqual(tick[0], 1.5)
+                    self.assertEqual((.4542, .9194), point)
+                    pending = run_history.read_stage(task, ADVANCE_STEP)
+                    self.assertEqual("pending", pending["state"])
+                    self.assertTrue(pending["evidence"]["defeated"])
+                    clicks.append(tick[0])
+                    if scenario == "restart":
+                        raise RuntimeError("process interrupted after return")
+
+                task.operate_click.side_effect = click
+                with (patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]),
+                      patch.object(BaseBD2Task, "recover_daily_home", return_value=True) as home):
+                    task.recover_daily_home = lambda: ActivityDailyTask.recover_daily_home(task)
+                    if scenario == "restart":
+                        with self.assertRaisesRegex(RuntimeError, "process interrupted"):
+                            task.run()
+                    result = task.run()
+                    rejected = scenario in ("unreadable", "out_of_range", "unresponsive",
+                                            "unknown_list")
+                    self.assertEqual(scenario == "zero", result)
+                    record = run_history.read_stage(task, ADVANCE_STEP)
+                    self.assertEqual("pending" if rejected else "done" if result else "deferred",
+                                     record["state"])
+                    if rejected:
+                        self.assertNotIn("活动跳过原因", {k: v for k, v in info.items() if v})
+                        home.assert_not_called()
+                        self.assertLessEqual(tick[0], 21)
+                    else:
+                        self.assertTrue(record["evidence"]["defeated"])
+                        self.assertEqual(after, record["evidence"]["after"])
+                        self.assertGreaterEqual(tick[0] - clicks[-1], 3)
+                        home.assert_called_once()
+                        if after:
+                            self.assertTrue(record["evidence"]["partial"])
+                            self.assertIn("战败", info["活动跳过原因"])
+                            task.config["_仅执行未完成步骤"] = True
+                            task._read_activity.reset_mock()
+                            self.assertFalse(task._run_activity())
+                            task._read_activity.assert_not_called()
+                    self.assertIsNone(task._advance_remainder)
+                    task._advance.assert_not_called()
+                    task._fight.assert_not_called()
+                    self.assertEqual(0 if scenario in ("unreadable", "out_of_range")
+                                     else 3 if scenario == "unresponsive" else 1, len(clicks))
+
+    def test_pending_advance_reopens_known_activity_pages_for_balance_review_only(self):
+        for scenario in ("home", "menu", "other_mode", "dialog", "unknown", "navigation_failed"):
+            with self.subTest(scenario=scenario):
+                task = self.task()
+                tick = [0.0]
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                source = (event_menu() if scenario == "menu" else
+                          activity_battle(NORMAL, 1, 1) if scenario == "other_mode" else
+                          activity_dialog(CHALLENGE, 15, 1, 1, True, 1)
+                          if scenario == "dialog" else activity_screen((), fill=180))
+                spent = activity_battle(CHALLENGE, 15, 1)
+                spent.quick_button = lambda: (False, (.58, .92))
+                task._read_activity = Mock(return_value=source)
+                task._frame_confirms_home = Mock(
+                    return_value=scenario in ("home", "navigation_failed"))
+                task._open_menu = Mock(return_value=None if scenario == "navigation_failed"
+                                       else event_menu())
+
+                def open_mode(_, mode):
+                    self.assertEqual(CHALLENGE, mode)
+                    task._read_activity.return_value = spent
+                    return spent
+
+                task._open_mode = Mock(side_effect=open_mode)
+                task._advance = Mock()
+                task._fight = Mock()
+                evidence = dict(mode=CHALLENGE, stage=11, before=5, capacity=5, amount=5,
+                                advance=True)
+                run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE,
+                                       evidence=evidence)
+                with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                    self.assertFalse(task._run_activity())
+                rejected = scenario in ("unknown", "navigation_failed")
+                record = run_history.read_stage(task, ADVANCE_STEP)
+                self.assertEqual("pending" if rejected else "deferred", record["state"])
+                if scenario == "unknown":
+                    task._open_menu.assert_not_called()
+                elif not rejected:
+                    self.assertEqual(1, record["evidence"]["after"])
+                    task._open_mode.assert_called_once()
+                task.operate_click.assert_not_called()
+                task._advance.assert_not_called()
+                task._fight.assert_not_called()
+
     def test_free_activity_ap_counter_handles_adjacent_bonus_without_adding_it(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         for text, x, expected in (
