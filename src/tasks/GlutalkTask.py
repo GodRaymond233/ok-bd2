@@ -87,6 +87,8 @@ UNLOCK_CLOSE_POINT = (0.924, 0.564)
 UNLOCK_ATTEMPTS = 3
 LIST_SCROLL_POINT = (0.38, 0.56)
 LIST_SCROLL_MAX = 8
+SAFE_RETURN_HOME_TIMEOUT = 60.0
+SAFE_RETURN_HOME_ROUNDS = 4
 
 
 class GlutalkTask(TaskVisionMixin, BaseBD2Task):
@@ -293,6 +295,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
 
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
         """Close the GLU TALK overlay with bounded retries before home recovery."""
+        self._close_window_acted = False
         attempts = {"unlock": 0, "popup": 0, "list": 0}
         unsent_retry = UnsentInputRetry()
         for _ in range(max_attempts * 3 + 1 + MAX_UNSENT_RETRIES):
@@ -349,6 +352,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     self.sleep(min(0.3, max(0.0, deadline - monotonic())))
                     continue
             unsent_retry = UnsentInputRetry()
+            self._close_window_acted = True
             attempts[page] += 1
             self.sleep(min(0.6, max(0.0, deadline - monotonic())))
             end_at = min(deadline, monotonic() + 3.0)
@@ -374,14 +378,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         self.info_set("当前阶段", "返回主页")
         if getattr(self, "_close_retries_exhausted", False):
             return False
-        deadline = monotonic() + max(
-            10.0, float(self.config.get("返回主页最长秒数", 60.0))
-        )
-        for _ in range(4):
+        deadline = monotonic() + SAFE_RETURN_HOME_TIMEOUT
+        for step in range(1, SAFE_RETURN_HOME_ROUNDS + 1):
             if monotonic() >= deadline:
                 break
             if not self._close_talk_window(deadline=deadline, max_attempts=2):
                 break
+            if getattr(self, "_close_window_acted", False):
+                # 刚关掉格鲁TALK 浮层，画面已推进，清除旧的自动回主页失败冷却。
+                self._auto_return_home_cooldown_until = 0.0
             if self.recover_daily_home():
                 return True
             frame, _, text = self._read()
@@ -390,11 +395,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             if self._frame_confirms_home(frame, "返回主页复核"):
                 return True
             page = classify_talk_page(text).page
-            if page in ("list", "unlock", "popup", "dialogue"):
-                # 还在格鲁TALK 窗口里；下一轮先关窗，再确认主页。
+            if page in ("list", "unlock", "popup"):
+                # 还在格鲁TALK 浮层里；下一轮先关窗，再确认主页。
                 continue
             # 未知页（例如新加的解锁/奖励插图）：只要能匹配到返回条，就继续退。
-            if self._click_top_left_back(frame, 1):
+            if self._click_top_left_back(frame, step):
+                self._auto_return_home_cooldown_until = 0.0
                 self.sleep(min(0.8, max(0.0, deadline - monotonic())))
                 continue
             break
@@ -613,7 +619,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             if view.page == "unlock":
                 # 特效插图可能隐藏返回条，右侧有关闭位。每次点击后重新判定页面。
                 if unlock_attempts >= UNLOCK_ATTEMPTS:
-                    self.info_set("状态", "好感度特效解锁页多次尝试仍无法退出，停止。")
+                    self.info_set("状态", "解锁页多次尝试仍无法退出，停止。")
                     return "failed"
                 try:
                     unsent_retry.call(self._exit_unlock, frame, unlock_attempts + 1)
@@ -1092,7 +1098,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         self._report_counters(text, frame=frame, boxes=boxes)
         if view.page in ("list", "unlock") or (view.page == "popup" and encounter_popup(text)):
             self.info_set(
-                "当前阶段", "退出好感度特效解锁页" if view.page == "unlock"
+                "当前阶段", "退出解锁页" if view.page == "unlock"
                 else "已在格鲁TALK页面，直接检查",
             )
         else:

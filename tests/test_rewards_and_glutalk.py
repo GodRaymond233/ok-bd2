@@ -972,6 +972,64 @@ class GlutalkTest(unittest.TestCase):
         self.assertEqual(2, task.recover_daily_home.call_count)
         task.operate_click.assert_not_called()
 
+    def test_safe_return_home_resets_cooldown_after_closing_list_and_stepping_back(self):
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        list_page = (frame, [box("X", 725, 236)], "GLU TALK 未读消息1")
+        for scenario in ("close_list", "top_left_back"):
+            with self.subTest(scenario=scenario):
+                task = make_probe_task()
+                task.operate_click = Mock()
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                task._frame_confirms_home = Mock(return_value=False)
+                task._auto_return_home_cooldown_until = 0.0
+                cooldowns_seen = []
+
+                def recover():
+                    cooldowns_seen.append(task._auto_return_home_cooldown_until)
+                    if len(cooldowns_seen) == 1:
+                        task._auto_return_home_cooldown_until = clock() + 30.0
+                        return False
+                    return task._auto_return_home_cooldown_until == 0.0
+
+                task.recover_daily_home = Mock(side_effect=recover)
+                if scenario == "close_list":
+                    task._read = Mock(side_effect=[
+                        (frame, [], "全新的奖励插图页"),
+                        list_page,
+                        list_page,
+                        list_page,
+                        (frame, [], "主页"),
+                    ])
+                    task._click_top_left_back = Mock(return_value=False)
+                else:
+                    task._read = Mock(side_effect=[
+                        (frame, [], "全新的奖励插图页"),
+                        (frame, [], "全新的奖励插图页"),
+                        (frame, [], "全新的奖励插图页"),
+                    ])
+                    task._click_top_left_back = Mock(return_value=True)
+                with patch("src.tasks.GlutalkTask.monotonic", clock):
+                    self.assertTrue(task._safe_return_home())
+                self.assertEqual([0.0, 0.0], cooldowns_seen)
+                self.assertEqual(2, task.recover_daily_home.call_count)
+
+    def test_safe_return_home_stops_instead_of_spinning_on_dialogue_page(self):
+        task = make_probe_task()
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        task._read = Mock(return_value=(frame, [], "跳过 自动播放"))
+        task._frame_confirms_home = Mock(return_value=False)
+        task._click_top_left_back = Mock(return_value=False)
+        task.recover_daily_home = Mock(return_value=False)
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertFalse(task._safe_return_home())
+        self.assertEqual(1, task.recover_daily_home.call_count)
+        task._click_top_left_back.assert_called_once()
+        task.operate_click.assert_not_called()
+
     def test_restart_from_home_retries_close_and_reopen(self):
         task = make_probe_task(仅探测模式=False, 重进后等待秒数=0.0, 页面等待秒数=12.0)
         task.operate_click = Mock()
