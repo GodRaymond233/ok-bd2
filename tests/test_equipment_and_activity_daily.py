@@ -39,6 +39,7 @@ from src.utils.activity_screen import (
     MODES,
     QUICK_BATTLE_STEP,
     QUICK_ONLY,
+    STAGES,
     ActivityScreen,
 )
 from src.utils.image_utils import read_template_image
@@ -1277,9 +1278,10 @@ class ActivityFlowTest(unittest.TestCase):
         self.assertIsNone(task._read_stage_digit(view, view.stage_rows(), 15))
         digit_ocr.assert_called_once()
 
-    def test_only_challenge_15_or_a_verified_normal_frontier_can_spend(self):
+    def test_quick_battle_stage_choice_follows_auto_advance_setting(self):
         for eligible, advance, cleared, action in (
-            (QUICK_ONLY, True, 5, "quick"), (None, False, 5, "skip"),
+            (QUICK_ONLY, True, 5, "quick"), (QUICK_ONLY, False, 5, "quick"),
+            ((NORMAL, 10), False, 0, "ladder"), (None, False, 0, "skip"),
             (None, True, 5, "advance"), (None, True, 4, "advance"), (None, True, 15, "advance"),
         ):
             with self.subTest(eligible=eligible, advance=advance, cleared=cleared):
@@ -1288,7 +1290,7 @@ class ActivityFlowTest(unittest.TestCase):
                 pages = self.setup_menu(task, eligible=eligible, cleared=cleared,
                                         normal_stage=min(15, cleared + 1))
                 self.assertEqual(action != "skip", task.run())
-                if action == "quick":
+                if action in ("quick", "ladder"):
                     task._fight.assert_called_once_with(
                         pages[eligible], (0.58, 0.92), (5, 5), CYCLE
                     )
@@ -1299,10 +1301,33 @@ class ActivityFlowTest(unittest.TestCase):
                     task._advance.assert_called_once_with(pages[target], (5, 5), CYCLE)
                 else:
                     task._advance.assert_not_called()
-                if action == "quick" or not advance:
+                if action == "quick":
                     self.assertEqual([CHALLENGE],
                                      [c.args[1] for c in task._open_mode.call_args_list])
+                elif action in ("ladder", "skip"):
+                    self.assertEqual([CHALLENGE, NORMAL],
+                                     [c.args[1] for c in task._open_mode.call_args_list])
                 task.operate_click.assert_not_called()
+
+    def test_quick_battle_ladder_order_without_auto_advance(self):
+        task = self.task()
+        task.config["未通关时自动推关"] = False
+        self.setup_menu(task, eligible=None, cleared=0)
+        self.assertFalse(task.run())
+        self.assertEqual(
+            [(mode, stage) for mode in MODES for stage in STAGES],
+            [c.args[0] for c in task._quick_stage.call_args_list],
+        )
+
+    def test_quick_battle_ladder_is_not_used_when_auto_advance_is_on(self):
+        task = self.task()
+        task.config["未通关时自动推关"] = True
+        self.setup_menu(task, eligible=(NORMAL, 10), cleared=5)
+        self.assertTrue(task.run())
+        targets = [c.args[0] for c in task._quick_stage.call_args_list]
+        self.assertNotIn((CHALLENGE, 10), targets)
+        self.assertNotIn((NORMAL, 10), targets)
+        task._advance.assert_called_once()
 
     def test_both_modes_verify_previous_stage_and_reject_false_row_anchor(self):
         for mode in MODES:
