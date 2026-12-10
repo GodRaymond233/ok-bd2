@@ -15,11 +15,19 @@ _COOKIE_HEADER_RE = re.compile(r"(?i)\b((?:set-)?cookie[ \t]*:)[ \t]*[^\r\n]*")
 # 键词后允许 [A-Z0-9_-]{0,24} 后缀（secret_key / password_hash）；
 # 值为 "Bearer/Basic/Token + 凭据" 形态时不在此匹配，留给 _AUTH_SCHEME_RE
 # 连同后续凭据一起脱敏，否则 scheme 词被当作值吞掉后会泄漏真正的凭据。
-_SECRET_RE = re.compile(
-    r"(?i)(?P<quote>[\"']?)(?P<key>[A-Z0-9_-]{0,64}(?:authorization|api[_-]?key|"
+_SECRET_KEYWORDS = (
+    r"authorization|api[_-]?key|"
     r"access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|"
-    r"private[_-]?key|token|secret|password|passwd|cookie|session)"
-    r"[A-Z0-9_-]{0,24})(?P=quote)"
+    r"private[_-]?key|token|secret|password|passwd|cookie|session"
+)
+_SECRET_HINTS = (
+    "authorization", "api_key", "api-key", "apikey", "token", "secret",
+    "password", "passwd", "cookie", "session", "private_key", "private-key", "privatekey",
+)
+_SECRET_RE = re.compile(
+    rf"(?i)(?:(?P<quote>[\"'])(?P<qkey>[A-Z0-9_-]{{0,64}}(?:{_SECRET_KEYWORDS})"
+    rf"[A-Z0-9_-]{{0,24}})(?P=quote)|"
+    rf"(?<![A-Z0-9_-])(?P<ukey>[A-Z0-9_-]*(?:{_SECRET_KEYWORDS})[A-Z0-9_-]{{0,24}}))"
     r"(?P<sep>\s*[:=]\s*)"
     r"(?P<value>\"[^\"]*\"|'[^']*'|(?!(?:bearer|basic|token)\s)[^\s,;]+)"
 )
@@ -51,10 +59,13 @@ class DiagnosticRedactor:
         roots.extend(known_roots or [])
         paths = {str(path.resolve()) for path in roots if str(path)}
         paths.update(path.replace("\\", "/") for path in tuple(paths))
-        self._root_patterns = [
-            re.compile(re.escape(path), re.IGNORECASE)
-            for path in sorted(paths, key=len, reverse=True)
-        ]
+        self._root_pattern = re.compile(
+            "|".join(re.escape(path) for path in sorted(paths, key=len, reverse=True)),
+            re.IGNORECASE,
+        )
+        self._root_hints = tuple(
+            path.casefold().replace("\u0307", "").replace("\u0131", "i") for path in paths
+        )
         self._known_values = sorted(
             {
                 value
@@ -64,30 +75,53 @@ class DiagnosticRedactor:
             key=len,
             reverse=True,
         )
+        self._known_patterns = [(value.casefold().replace("\u0307", "").replace("\u0131", "i"),
+                                 re.compile(re.escape(value), re.IGNORECASE))
+                                for value in self._known_values]
+
+    def is_sensitive_key(self, key: object) -> bool:
+        folded = (_CONTROL_RE.sub("", str(key)).casefold()
+                  .replace("\u0307", "").replace("\u0131", "i"))
+        if not any(hint in folded for hint in (*_SECRET_HINTS, "bearer", "basic", "<redacted>")):
+            return False
+        return "<REDACTED>" in self.redact(f'{key}="diagnostic_value"')
 
     def redact(self, value: object) -> str:
         text = _CONTROL_RE.sub("", str(value))
-        for pattern in self._root_patterns:
-            text = pattern.sub("<PATH>", text)
-        text = _PLACEHOLDER_PATH_RE.sub(
-            lambda match: _path_placeholder(match.group(0)),
-            text,
-        )
-        for value in self._known_values:
-            text = re.sub(re.escape(value), "<LOCAL_ID>", text, flags=re.IGNORECASE)
+        folded = text.casefold().replace("\u0307", "").replace("\u0131", "i")
+        if any(root in folded for root in self._root_hints):
+            text = self._root_pattern.sub("<PATH>", text)
+            folded = text.casefold().replace("\u0307", "").replace("\u0131", "i")
+        if "<PATH>" in text:
+            text = _PLACEHOLDER_PATH_RE.sub(
+                lambda match: _path_placeholder(match.group(0)),
+                text,
+            )
+        for hint, pattern in self._known_patterns:
+            if hint in folded:
+                text = pattern.sub("<LOCAL_ID>", text)
+                folded = text.casefold().replace("\u0307", "").replace("\u0131", "i")
 
         # 键值对先于认证头：否则 "Token = abc" 会被 _AUTH_SCHEME_RE 当成
         # "Token + =" 只吞掉键名，把真实值留在明文里。
-        text = _COOKIE_HEADER_RE.sub(r"\1 <REDACTED>", text)
-        text = _SECRET_RE.sub(
-            lambda match: f"{match.group('quote')}{match.group('key')}"
-            f"{match.group('quote')}{match.group('sep')}<REDACTED>",
-            text,
-        )
-        text = _AUTH_SCHEME_RE.sub("<REDACTED>", text)
-        text = _URL_USERINFO_RE.sub(r"\1<REDACTED>@", text)
-        text = _URL_QUERY_RE.sub(r"\1?<REDACTED_QUERY>", text)
-        text = _EMAIL_RE.sub("<EMAIL>", text)
+        folded = text.casefold().replace("\u0307", "").replace("\u0131", "i")
+        if (":" in text or "=" in text) and any(hint in folded for hint in _SECRET_HINTS):
+            text = _COOKIE_HEADER_RE.sub(r"\1 <REDACTED>", text)
+            text = _SECRET_RE.sub(
+                lambda match: f"{match.group('quote') or ''}"
+                f"{match.group('qkey') or match.group('ukey')}"
+                f"{match.group('quote') or ''}{match.group('sep')}<REDACTED>",
+                text,
+            )
+        if any(scheme in folded for scheme in ("bearer", "basic", "token")):
+            text = _AUTH_SCHEME_RE.sub("<REDACTED>", text)
+        if "://" in text:
+            text = _URL_USERINFO_RE.sub(r"\1<REDACTED>@", text)
+            text = _URL_QUERY_RE.sub(r"\1?<REDACTED_QUERY>", text)
+        if "@" in text:
+            text = _EMAIL_RE.sub("<EMAIL>", text)
+        if ":" not in text and "\\\\" not in text:
+            return text
         text = _QUOTED_WINDOWS_PATH_RE.sub(
             lambda match: f"{match.group('quote')}{_path_placeholder(match.group('path'))}"
             f"{match.group('quote')}",

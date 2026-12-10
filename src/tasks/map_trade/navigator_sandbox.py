@@ -398,6 +398,8 @@ class SandboxNavigationMixin:
         self,
         timeout: float = 3.0,
         interval: float = 0.5,
+        *,
+        retreat_field_battle: bool = False,
     ) -> NavigationResult:
         """Confirm the current story field on consecutive frames (any skill layout)."""
 
@@ -406,6 +408,7 @@ class SandboxNavigationMixin:
             interval=interval,
             success_message="已稳定确认剧情卡带箱庭",
             failure_message="未稳定确认当前剧情卡带箱庭",
+            retreat_field_battle=retreat_field_battle,
         )
 
     @staticmethod
@@ -1096,6 +1099,10 @@ class SandboxNavigationMixin:
             edge = (card.card_id, current, target.key)
             # 已在无阵目标的中转图时，直接走登记的出口，避免传回脚下的阵。
             approach = COLLECTION_CIRCLE_APPROACHES.get((card.card_id, target.key))
+            if returning_via_npc and current == approach:
+                origin = next((item for item in card.targets if item.key == current), None)
+                if origin is not None:
+                    return self._return_home_via_town_npc(card, target, origin)
             if (not returning_via_npc or current == approach) and (
                 edge in WALK_LABEL_EDGES or edge in EVENT_WALK_EDGES
             ):
@@ -1104,8 +1111,6 @@ class SandboxNavigationMixin:
                     walked = self._walk_to_collection_map(card, origin, target)
                     if walked.success:
                         return walked
-                    if returning_via_npc and current == approach:
-                        return self._return_home_via_town_npc(card, target, walked)
         opened = self._open_teleport_map_anywhere(card, target=target)
         skill_failure = None
         while opened.success:
@@ -1150,9 +1155,9 @@ class SandboxNavigationMixin:
         )
 
 
-    def _return_home_via_town_npc(self, card, target, walked) -> NavigationResult:
+    def _return_home_via_town_npc(self, card, target, origin) -> NavigationResult:
         entry = TOWN_NAV_ENTRIES[card.card_id]
-        self._status("导航恢复", f"{card.card_id}；出口未确认，改用快速移动={entry}")
+        self._status("导航恢复", f"{card.card_id}；优先快速移动={entry}返城")
         travelled = self._travel_via_nav_menu(entry)
         actual = self._collection_field_title() if travelled == entry else None
         if actual is not None and self._target_keys_in_text(card, normalize_text(actual)) == (
@@ -1160,11 +1165,22 @@ class SandboxNavigationMixin:
         ):
             return NavigationResult(True, ScreenState.SANDBOX, f"经{entry}已核实到达{target.title}")
         ready = self._restore_navigation_field()
-        failure = f"{walked.message}；经{entry}返城未确认目标地图：{actual or '-'}"
+        failure = f"经{entry}返城未确认目标地图：{actual or '-'}"
         if travelled != entry and getattr(self, "_navigation_failure", ""):
             failure += f"；{self._navigation_failure}"
         if not ready.success:
             failure += f"；{ready.message}"
+        else:
+            current = self.current_collection_target(card)
+            if current == target.key:
+                return NavigationResult(True, ScreenState.SANDBOX, f"已核实到达{target.title}")
+            if current == origin.key and (
+                card.card_id, origin.key, target.key
+            ) in WALK_LABEL_EDGES:
+                walked = self._walk_to_collection_map(card, origin, target)
+                if walked.success:
+                    return walked
+                failure += f"；徒步恢复：{walked.message}"
         return NavigationResult(False, ready.state, failure)
 
 
@@ -1267,7 +1283,13 @@ class SandboxNavigationMixin:
             for _ in range(2):
                 frame = self.vision.capture()
                 remaining, _ = self._nav_menu_entries(frame, entries)
-                if remaining or self.classify(frame) != ScreenState.SANDBOX:
+                state = self.classify(frame)
+                if not remaining and not self._black_frame(frame) and state == ScreenState.UNKNOWN:
+                    recovered = self._recover_navigation_battle(frame)
+                    if recovered is not None:
+                        self._navigation_menu_open = False
+                        return recovered
+                if remaining or state != ScreenState.SANDBOX:
                     return NavigationResult(False, ScreenState.UNKNOWN, "导航菜单关闭未确认")
                 self.task.sleep(SANDBOX_NAVIGATION_OCR_INTERVAL)
             self._navigation_menu_open = False
@@ -1279,7 +1301,13 @@ class SandboxNavigationMixin:
             if not self._black_frame(frame):
                 state = self.classify(frame)
                 if state == ScreenState.SANDBOX:
-                    return self._wait_for_current_sandbox(timeout=max(0.0, end_at - monotonic()))
+                    return self._wait_for_current_sandbox(
+                        timeout=max(0.0, end_at - monotonic()), retreat_field_battle=True,
+                    )
+                if state == ScreenState.UNKNOWN:
+                    recovered = self._recover_navigation_battle(frame)
+                    if recovered is not None:
+                        return recovered
                 if state not in {ScreenState.LOADING, ScreenState.UNKNOWN}:
                     return NavigationResult(
                         False, state, "导航恢复前未确认箱庭或地图，未执行点击",
@@ -1311,7 +1339,9 @@ class SandboxNavigationMixin:
             )
         state = ScreenState.LOADING if self._black_frame(frame) else self.classify(frame)
         if state in {ScreenState.SANDBOX, ScreenState.LOADING}:
-            return self._wait_for_current_sandbox(timeout=SANDBOX_NAVIGATION_CONFIRM_TIMEOUT)
+            return self._wait_for_current_sandbox(
+                timeout=SANDBOX_NAVIGATION_CONFIRM_TIMEOUT, retreat_field_battle=True,
+            )
         return NavigationResult(False, state, "生成弹窗取消后未确认箱庭或地图")
 
     def _confirm_portal_interaction(self, trigger_name: str) -> NavigationResult:
@@ -1487,7 +1517,7 @@ class SandboxNavigationMixin:
             remaining = max(0.0, end_at - monotonic())
             wait = min(2.0, remaining) if attempt == 0 and observed is None else remaining
             if card_number is None:
-                confirmed = self._wait_for_current_sandbox(timeout=wait)
+                confirmed = self._wait_for_current_sandbox(timeout=wait, retreat_field_battle=True)
             else:
                 confirmed = self._wait_for_story_sandbox(int(card_number), timeout=wait)
             if confirmed.success:
@@ -2294,6 +2324,19 @@ class SandboxNavigationMixin:
             frame = self.vision.capture()
         raise RuntimeError("遭遇战退出超时，未确认返回箱庭，停止采集")
 
+    def _recover_navigation_battle(self, frame) -> NavigationResult | None:
+        if not self._field_battle_visible(frame):
+            if not self._leave_walk_battle_result(frame):
+                return None
+            frame = self.vision.capture()
+        try:
+            self._retreat_from_field_battle(frame, stop_walk=True)
+        except (TaskDisabledException, FinishedException, InputTargetChanged):
+            raise
+        except RuntimeError as exc:
+            return NavigationResult(False, ScreenState.UNKNOWN, f"导航恢复退出遭遇战失败：{exc}")
+        return NavigationResult(True, ScreenState.SANDBOX, "遭遇战结束并稳定确认剧情卡带箱庭")
+
     def _wait_for_field_hud(
         self,
         *,
@@ -2302,6 +2345,7 @@ class SandboxNavigationMixin:
         success_message: str,
         failure_message: str,
         handle_intermediate: bool = False,
+        retreat_field_battle: bool = False,
     ) -> NavigationResult:
         """通过连续箱庭 HUD 画面确认入场，不依赖玩家的技能分组。
 
@@ -2345,6 +2389,10 @@ class SandboxNavigationMixin:
                 else self.classify(frame)
             )
             self._status("导航状态", last_state.value)
+            if retreat_field_battle and last_state == ScreenState.UNKNOWN and frame is not None:
+                recovered = self._recover_navigation_battle(frame)
+                if recovered is not None:
+                    return recovered
             if last_state == ScreenState.SANDBOX:
                 hits += 1
                 if hits >= TRADE_CARD_SANDBOX_HITS:
@@ -2747,7 +2795,16 @@ class SandboxNavigationMixin:
                 MERCHANT_NAV_GUIDE_TEMPLATE, timeout=MERCHANT_NAV_GUIDE_TIMEOUT, after_sleep=0.8
             ):
                 frame = self.vision.capture()
-                if self.classify(frame) != ScreenState.SANDBOX:
+                state = self.classify(frame)
+                if state != ScreenState.SANDBOX:
+                    if state == ScreenState.UNKNOWN and not self._black_frame(frame):
+                        recovered = self._recover_navigation_battle(frame)
+                        if recovered is not None:
+                            if recovered.success:
+                                self._navigation_menu_open = False
+                                continue
+                            self._navigation_failure = recovered.message
+                            break
                     self._navigation_failure = "未确认箱庭导航入口，未执行点击"
                     break
                 self.task.operate_click(
@@ -2793,6 +2850,7 @@ class SandboxNavigationMixin:
             interval=0.5,
             success_message=entry,
             failure_message=f"前往{entry}后未确认箱庭",
+            retreat_field_battle=True,
         ).success
         if not arrived:
             self._navigation_failure = f"前往{entry}后未确认箱庭"
@@ -2973,6 +3031,7 @@ class SandboxNavigationMixin:
                 interval=0.5,
                 success_message=target.title,
                 failure_message=f"前往{target.title}后未确认箱庭",
+                retreat_field_battle=True,
             )
             if not arrived.success:
                 return arrived

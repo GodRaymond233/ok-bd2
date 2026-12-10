@@ -17,6 +17,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
+from src.diagnostics.gc_guard import worker_gc_guard
 from src.diagnostics.log_collection import collect, encode_json, redact_tree, sources_for
 from src.diagnostics.redaction import DiagnosticRedactor
 
@@ -28,6 +29,14 @@ FAILURE_FRAME_SUFFIXES = ("_failed", "_error", "_not_found", "_unconfirmed")
 RETENTION_SECONDS = 7 * 24 * 3600
 _recorder = None
 _run = contextvars.ContextVar("diagnostic_run", default=None)
+
+
+def _clone_evidence_tree(value):
+    if isinstance(value, dict):
+        return {key: _clone_evidence_tree(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clone_evidence_tree(item) for item in value]
+    return value
 
 
 def safe_info(task, redactor):
@@ -378,7 +387,8 @@ class RuntimeEvidence(logging.Filter):
                 if isinstance(item, threading.Event):
                     item.set()
                     continue
-                self._accept(item)
+                with worker_gc_guard():
+                    self._accept(item)
             except Exception as exc:
                 with self.guard:
                     self.omissions.append(f"evidence_write_failed:{type(exc).__name__}")
@@ -551,15 +561,11 @@ class RuntimeEvidence(logging.Filter):
         except queue.Full:
             ready = False
         with self.guard:
-            result = json.loads(
-                encode_json(
-                    {
-                        "events": self.events,
-                        "failures": self.failures,
-                        "omissions": self.omissions[-20:],
-                    }
-                )
-            )
+            result = _clone_evidence_tree({
+                "events": self.events,
+                "failures": self.failures,
+                "omissions": self.omissions[-20:],
+            })
         if not ready:
             result["omissions"].append("evidence_worker_pending")
         if self.dropped:

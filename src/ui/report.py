@@ -1,4 +1,5 @@
 import base64
+import threading
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -7,7 +8,7 @@ from ok import og
 from ok.ui.qt.kit import Button, Card, Dialog, Label, Pill, ProgressRing, Switch
 from ok.ui.qt.widget.CustomTab import CustomTab
 from ok.util.explorer import reveal_in_explorer
-from PySide6.QtCore import QObject, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from src.compat.startup import scheduled_start_failures
 from src.diagnostics.bundle import MAX_DESCRIPTION_CHARS, ReportBundleBuilder
+from src.diagnostics.gc_guard import worker_gc_guard
 from src.diagnostics.report_session import ReportSession
 from src.diagnostics.service import DiagnosticsManager
 from src.executor_guard import legacy_guard
@@ -53,14 +55,15 @@ class ReportFlow(QObject):
         self.changed.emit()
 
         def run():
-            try:
-                result = work()
-            except Exception as error:
-                self.completed.emit(action, None, str(error) or type(error).__name__)
-            else:
-                self.completed.emit(action, result, "")
+            with worker_gc_guard():
+                try:
+                    result = work()
+                except Exception as error:
+                    self.completed.emit(action, None, str(error) or type(error).__name__)
+                else:
+                    self.completed.emit(action, result, "")
 
-        QThreadPool.globalInstance().start(run)
+        threading.Thread(target=run, name=f"BD2Report-{action}", daemon=True).start()
 
     def prepare(self, executor, failure):
         if self.busy or self.session or og.app.start_controller.starting:
@@ -92,6 +95,7 @@ class ReportFlow(QObject):
         self.result = None
         self.run_job("recover", partial(builder.recover_logs, self.interrupted[-1]))
 
+    @Slot(str, object, str)
     def on_completed(self, action, result, error):
         self.busy = False
         self.message = error

@@ -99,6 +99,27 @@ class _DeviceManagerStub:
 
 
 class DiagnosticLogEvidenceTest(unittest.TestCase):
+    def test_budget_exhaustion_stops_redacting_unretainable_tail_records(self):
+        record = {"source": "1:log", "line": 1, "last_line": 1, "line_base_byte": 0,
+                  "start": 0, "end": 10, "time": 100, "level": "INFO", "text": "hello\n"}
+        redactor = DiagnosticRedactor()
+        redact = redactor.redact
+        headings = []
+
+        def count_redactions(text):
+            if str(text).startswith("====="):
+                headings.append(text)
+            return redact(text)
+
+        redactor.redact = count_redactions
+        with patch("src.diagnostics.log_collection.scan",
+                   return_value=([record] * 30000, [], [])):
+            result = collect([], 100, redactor, budget=64 * 1024)
+        digest = json.loads(result["files"]["recent-digest.json"])
+        self.assertLess(len(headings), 1000)
+        self.assertEqual(30000, digest["retained_records"] + digest["omitted_records"])
+        self.assertTrue(any("output_budget" in item for item in result["omissions"]))
+
     def test_login_timeout_is_captured_but_polling_and_explicit_stop_are_not(self):
         from src.tasks.BaseBD2Task import BaseBD2Task
         from src.tasks.trigger.AutoLoginTask import AutoLoginTask
@@ -219,6 +240,8 @@ class DiagnosticLogEvidenceTest(unittest.TestCase):
                 self.assertNotIn("secret-example", str(evidence))
                 self.assertEqual("0.850", evidence["failures"][0]["info"]["阈值"])
                 self.assertEqual(17, evidence["failures"][0]["info"]["count"])
+                evidence["failures"][0]["info"]["count"] = 99
+                self.assertEqual(17, recorder.snapshot()["failures"][0]["info"]["count"])
             finally:
                 recorder.stop()
             path.unlink()
@@ -243,6 +266,25 @@ class DiagnosticLogEvidenceTest(unittest.TestCase):
 
 
 class DiagnosticRedactorTest(unittest.TestCase):
+    def test_long_secret_keys_and_plain_long_lines_keep_redaction_boundaries(self):
+        redactor = DiagnosticRedactor()
+        for prefix in ("", "x" * 64, "x" * 512):
+            for quote in ("", "'", '"'):
+                if quote and len(prefix) > 64:
+                    continue
+                text = f'{quote}{prefix}api_key{quote} = "example-sensitive"'
+                self.assertNotIn("example-sensitive", redactor.redact(text))
+        text = "TaskExecutor:get_task_by_class " + "OrdinaryTask(0x123abc) " * 200
+        self.assertEqual(text, redactor.redact(text))
+        for key in ("api_key", "ordinary", "Authorization", "Bearer opaque", "cookie: sid",
+                    "pass\x00word", "author\u0131zation", "AP\u0130_KEY", "Ba\u017fic opaque"):
+            self.assertEqual("<REDACTED>" in redactor.redact(f'{key}="diagnostic_value"'),
+                             redactor.is_sensitive_key(key))
+        for key, separator in (("author\u0131zation", ": "), ("AP\u0130_KEY", ": "),
+                               ("Ba\u017fic", " "), ("Bas\u0131c", " ")):
+            text = f"{key}{separator}example-sensitive"
+            self.assertNotIn("example-sensitive", redactor.redact(text))
+
     def test_redacts_paths_identities_and_credentials(self):
         redactor = DiagnosticRedactor(known_roots=[Path(r"C:\Users\Alice")])
         for source, secrets, markers in (

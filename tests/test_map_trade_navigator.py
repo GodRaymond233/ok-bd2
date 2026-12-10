@@ -820,6 +820,55 @@ class RetreatScreen:
 
 
 class NavigationRecoveryTest(unittest.TestCase):
+    def test_navigation_recovers_battle_during_second_field_confirmation_frame(self):
+        frame = np.full((8, 8, 3), 100, np.uint8)
+        for initial_state in (ScreenState.UNKNOWN, ScreenState.SANDBOX):
+            for battle_ok in (True, False):
+                with self.subTest(initial=initial_state, battle_ok=battle_ok):
+                    clock = FakeClock()
+                    nav = frame_navigator(frame, clock)
+                    nav._detect_map_page_mode = Mock(
+                        return_value=SimpleNamespace(mode=MapPageMode.UNKNOWN),
+                    )
+                    nav.classify = Mock(side_effect=[initial_state, ScreenState.UNKNOWN])
+                    nav._field_battle_visible = Mock(return_value=True)
+                    nav._retreat_from_field_battle = Mock(
+                        return_value=frame,
+                        side_effect=None if battle_ok else RuntimeError("退战超时"),
+                    )
+                    with patch(NAV_CLOCK, clock):
+                        result = nav._restore_navigation_field()
+                    self.assertEqual(battle_ok, result.success)
+                    nav._retreat_from_field_battle.assert_called_once_with(frame, stop_walk=True)
+                    self.assertEqual(1, nav._field_battle_visible.call_count)
+
+        after_result = np.full_like(frame, 150)
+        nav = frame_navigator(frame)
+        nav._field_battle_visible = Mock(return_value=False)
+        nav._leave_walk_battle_result = Mock(return_value=True)
+        nav.vision.capture = Mock(return_value=after_result)
+        nav._retreat_from_field_battle = Mock(return_value=after_result)
+        self.assertTrue(nav._recover_navigation_battle(frame).success)
+        nav._retreat_from_field_battle.assert_called_once_with(after_result, stop_walk=True)
+
+    def test_navigation_menu_retries_after_encounter_instead_of_clicking_field_fallback(self):
+        frame = np.full((8, 8, 3), 100, np.uint8)
+        nav = frame_navigator(frame, click_template=Mock(side_effect=[False, True]))
+        nav._restore_navigation_field = Mock(
+            return_value=NavigationResult(True, ScreenState.SANDBOX),
+        )
+        nav.classify = Mock(return_value=ScreenState.UNKNOWN)
+        nav._field_battle_visible = Mock(return_value=True)
+        nav._retreat_from_field_battle = Mock(return_value=frame)
+        nav._nav_menu_choice = Mock(return_value=("艾琳", (4, 4), frame.shape))
+        nav._confirm_travel = Mock(return_value="moving")
+        nav._wait_for_field_hud = Mock(return_value=NavigationResult(True, ScreenState.SANDBOX))
+        nav._wait_auto_move_finished = Mock(return_value="done")
+        nav.vision.click_client = Mock()
+        self.assertEqual("艾琳", nav._travel_via_nav_menu("艾琳"))
+        nav._retreat_from_field_battle.assert_called_once_with(frame, stop_walk=True)
+        nav.task.operate_click.assert_not_called()
+
     def test_retreat_requires_observed_transitions_and_unique_paired_buttons(self):
         for size in ((1920, 1080), (1280, 720)):
             for entry in ("field", "story", "recent", "auto"):
@@ -1066,6 +1115,8 @@ class NavigationRecoveryTest(unittest.TestCase):
                         ScreenState.SANDBOX if frame is field else ScreenState.UNKNOWN
                     )
                     nav._auto_moving = Mock(return_value=False)
+                    nav._field_battle_visible = Mock(return_value=False)
+                    nav._leave_walk_battle_result = Mock(return_value=False)
                     nav._close_confirmed_map_page = Mock(
                         return_value=NavigationResult(True, ScreenState.SANDBOX)
                     )
@@ -1152,13 +1203,13 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertTrue(navigator._navigate_collection_target(card, target).success)
                 self.assertEqual(expected, events)
 
-    def test_chapter_eighteen_walks_home_only_from_the_verified_approach(self):
+    def test_chapter_eighteen_returns_via_npc_before_walking_from_verified_approach(self):
         card = CARD_BY_ID["Q_sp18"]
         town, sanctuary, memory = card.targets
         arrived = NavigationResult(True, ScreenState.SANDBOX)
         failed = NavigationResult(False, ScreenState.SANDBOX, "出口未确认")
         for current, walk_ok, expected_walks, expected_portals in (
-            (sanctuary.key, True, 1, 0), (sanctuary.key, False, 1, 0),
+            (sanctuary.key, True, 0, 0), (sanctuary.key, False, 0, 0),
             (memory.key, True, 0, 1), (None, True, 0, 1), (town.key, True, 0, 0),
         ):
             with self.subTest(current=current, walk_ok=walk_ok):
@@ -1180,7 +1231,7 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertEqual(expected_portals, nav._open_teleport_map_anywhere.call_count)
                 if expected_walks:
                     nav._walk_to_collection_map.assert_called_once_with(card, sanctuary, town)
-                if current == sanctuary.key and not walk_ok:
+                if current == sanctuary.key:
                     nav._travel_via_nav_menu.assert_called_once_with("艾琳")
                     nav._collection_field_title.assert_called_once()
                 else:
@@ -1211,7 +1262,11 @@ class NavigationRecoveryTest(unittest.TestCase):
                 nav._open_teleport_map_anywhere = Mock()
                 result = nav._navigate_collection_target(card, town)
                 self.assertFalse(result.success)
-                self.assertIn("出口未确认", result.message)
+                if cleanup_ok:
+                    self.assertIn("出口未确认", result.message)
+                    nav._walk_to_collection_map.assert_called_once_with(card, sanctuary, town)
+                else:
+                    nav._walk_to_collection_map.assert_not_called()
                 self.assertIn("艾琳", result.message)
                 if not cleanup_ok:
                     self.assertIn("清理结果", result.message)
@@ -1246,7 +1301,7 @@ class NavigationRecoveryTest(unittest.TestCase):
                     walk_calls.append(True)
                     if boundary == "walk" and len(walk_calls) == 1 or boundary == "exhausted":
                         interrupt()
-                    return False
+                    return True
 
                 def npc(*_, **__):
                     npc_calls.append(True)
@@ -1260,12 +1315,19 @@ class NavigationRecoveryTest(unittest.TestCase):
                 nav._wait_for_field_hud = Mock(return_value=arrived)
                 nav._wait_auto_move_finished = Mock(return_value="done")
                 nav._collection_field_title = Mock(return_value=town.title)
+                if boundary in ("walk", "exhausted"):
+                    nav._travel_via_nav_menu = Mock(return_value=None)
+                    nav._open_field_map = Mock(side_effect=lambda: (
+                        town.title if boundary == "walk" and len(walk_calls) >= 2
+                        else sanctuary.title
+                    ))
                 if not unsent or boundary == "exhausted":
                     with self.assertRaises(InputTargetChanged):
                         nav._navigate_collection_target(card, town)
                 else:
                     self.assertTrue(nav._navigate_collection_target(card, town).success)
-                self.assertEqual(repeats, len(walk_calls))
+                self.assertEqual(repeats if boundary in ("walk", "exhausted") else 0,
+                                 len(walk_calls))
                 self.assertIsNone(nav._collection_navigation_entries)
                 self.assertIsNone(nav._collection_walk_edges)
                 self.assertIsNone(nav._collection_page_moves)

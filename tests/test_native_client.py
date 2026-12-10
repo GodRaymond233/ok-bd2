@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import tempfile
@@ -31,6 +32,79 @@ class NativeWidgetsTest(unittest.TestCase):
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_report_jobs_and_overlapping_evidence_guards_restore_gc_on_gui_thread(self):
+        from src.diagnostics.gc_guard import worker_gc_guard
+        from src.ui.report import ReportFlow
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                state = QWidget()
+                flow = ReportFlow(state)
+                observed, completed, restored, collected = [], [], [], []
+                started, finish = threading.Event(), threading.Event()
+                self.app.processEvents()
+                enabled = gc.isenabled()
+                gc.enable()
+                original_enable = gc.enable
+                original_collect = gc.collect
+
+                def overlap():
+                    with worker_gc_guard():
+                        started.set()
+                        finish.wait(3)
+
+                thread = threading.Thread(target=overlap)
+                thread.start()
+                self.assertTrue(started.wait(3))
+
+                def work():
+                    observed.append((threading.current_thread().name, gc.isenabled()))
+                    if fail:
+                        raise ValueError("诊断失败")
+                    return SimpleNamespace(frame=None, warnings=[])
+
+                flow.completed.connect(lambda *args: completed.append(args))
+
+                def enable():
+                    restored.append(threading.get_ident())
+                    original_enable()
+
+                def collect(generation):
+                    collected.append(threading.get_ident())
+                    return original_collect(generation)
+
+                try:
+                    with (
+                        patch("src.diagnostics.gc_guard.gc.enable", side_effect=enable),
+                        patch("src.diagnostics.gc_guard.gc.collect", side_effect=collect),
+                    ):
+                        flow.run_job("prepare", work)
+                        deadline = time.monotonic() + 3
+                        while flow.busy and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(0.002)
+                        self.assertFalse(flow.busy)
+                        self.assertFalse(gc.isenabled())
+                        finish.set()
+                        thread.join(3)
+                        while not gc.isenabled() and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(0.002)
+                    self.assertEqual([("BD2Report-prepare", False)], observed)
+                    self.assertEqual("诊断失败" if fail else "", completed[0][2])
+                    self.assertEqual([threading.get_ident()], restored)
+                    self.assertEqual([threading.get_ident()], collected)
+                    self.assertTrue(gc.isenabled())
+                finally:
+                    finish.set()
+                    thread.join(3)
+                    self.app.processEvents()
+                    if enabled:
+                        gc.enable()
+                    else:
+                        gc.disable()
+                    state.deleteLater()
 
     def test_voice_patch_dialog_consent_background_cancel_and_executor_lock(self):
         from ok.task.exceptions import ExecutorBusyException
@@ -886,6 +960,7 @@ class NativeWidgetsTest(unittest.TestCase):
         from tests.test_today import _batch_executor
 
         folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("src.ui.report.REPORTS", Path(folder)))
         evidence = Mock()
         ledger = Config("ledger", {"records": []}, folder=folder)
         state = FailureState(evidence, ledger)
@@ -966,6 +1041,7 @@ class NativeWidgetsTest(unittest.TestCase):
         from src.ui.report import ReportTab
 
         folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("src.ui.report.REPORTS", Path(folder)))
         evidence = Mock()
         ledger = Config("ledger", {"records": []}, folder=folder)
         state = FailureState(evidence, ledger)

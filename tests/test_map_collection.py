@@ -19,6 +19,7 @@ from src.tasks.map_trade.action_icons import (
     ACTION_SLOT_CENTERS_REFERENCE,
     SEARCH_ICON,
     ActionIconDetection,
+    ActionIconDetector,
     ActionIconState,
 )
 from src.tasks.map_trade.audit import CollectionVisualAuditStore
@@ -737,6 +738,56 @@ class CollectionSelectionTest(unittest.TestCase):
 
 
 class CollectionSkillTest(unittest.TestCase):
+    def test_background_interference_waits_then_skips_used_absorb_without_clicking(self):
+        source = load_bgr(ROOT / "tests/fixtures/map_trade/absorb-background-npc.webp")
+        for width in (1280, 1600, 1920, 2560, 3840):
+            with self.subTest(width=width):
+                frame = cv2.resize(source, (width, width * 9 // 16))
+                collector, clicks, _, progress = self._skill_collector({}, {})
+                collector.vision.capture = lambda: frame
+                collector.vision.ocr_text = lambda *_args, **_kwargs: "14/21"
+                collector.action_icons = ActionIconDetector(Vision(collector.task))
+                result = collector._prepare_action(
+                    ABSORB_ACTION, card_id="Q_ep7", map_role=CollectionMapRole.BATTLE_AREA_1,
+                )
+                self.assertTrue(result.completed, result.message)
+                self.assertFalse(clicks)
+                self.assertTrue(progress.weekly_action_complete(
+                    "Q_ep7", CollectionMapRole.BATTLE_AREA_1, ABSORB_ACTION.name,
+                ))
+
+    def test_background_interference_requires_fraction_clear_layout_and_no_pending_intent(self):
+        collector, clicks, _, _ = self._skill_collector({}, {})
+        frame = collector.vision.capture()
+        match = MatchResult(0.96, (100, 100), (40, 40), pixel_score=0.77,
+                            zncc_score=0.53, gradient_zncc_score=0.53, edge_score=0.90)
+        weak = ActionIconDetection(ActionIconState.ABSENT, match, relative_contrast=0.35,
+                                   candidate_margin=0.05)
+        used = replace(
+            weak, state=ActionIconState.USED, match=replace(match, zncc_score=0.9),
+            semantic_state="used",
+        )
+        for scenario in ("no_fraction", "capacity", "pending", "conflict", "moves_away"):
+            with self.subTest(scenario=scenario):
+                collector._read_count = Mock(return_value=None if scenario == "no_fraction"
+                                             else (14, 22) if scenario == "capacity" else (14, 21))
+                collector.progress.trusted_action_baseline = Mock(return_value=(13, 21))
+                collector.action_icons = SimpleNamespace(
+                    detect=Mock(side_effect=[weak, used, used] if scenario == "moves_away"
+                                else None, return_value=weak),
+                    layout_conflicts=Mock(
+                        return_value=("异位技能",) if scenario == "conflict" else (),
+                    ),
+                )
+                _, detection = collector._recover_background_interfered_action(
+                    ABSORB_ACTION, frame, weak,
+                    existing={"state": "armed"} if scenario == "pending" else None,
+                )
+                self.assertEqual(ActionIconState.USED if scenario == "moves_away"
+                                 else ActionIconState.ABSENT, detection.state)
+                self.assertEqual(scenario == "moves_away", detection.stable)
+                self.assertFalse(clicks)
+
     def _skill_collector(self, states, counts):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         clicks = []

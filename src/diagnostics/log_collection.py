@@ -11,6 +11,8 @@ from pathlib import Path
 MAX_SCAN_BYTES = 32 * 1024 * 1024
 MAX_SOURCE_FILES = 8
 MAX_DIGEST_BYTES = 64 * 1024
+# Even an empty record needs the fixed source-reference punctuation and digits.
+MIN_RECORD_HEADING_BYTES = len("=====  lines 0-0 base_byte=0 bytes=0-0 =====\n")
 LOOKBACK_SECONDS = 24 * 3600
 HEADER = re.compile(
     r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[,.]\d+) (DEBUG|INFO|WARNING|ERROR|CRITICAL) "
@@ -27,10 +29,12 @@ def encode_json(value):
 
 def redact_tree(value, redactor):
     if isinstance(value, dict):
+        sensitive = getattr(redactor, "is_sensitive_key", None)
         return {
             redactor.redact(key): (
                 "<REDACTED>"
-                if "<REDACTED>" in redactor.redact(f'{key}="diagnostic_value"')
+                if (sensitive(key) if sensitive is not None
+                    else "<REDACTED>" in redactor.redact(f'{key}="diagnostic_value"'))
                 else redact_tree(item, redactor)
             )
             for key, item in value.items()
@@ -220,18 +224,21 @@ def collect(
         [minute, level, count, minute_bytes[minute, level]]
         for (minute, level), count in sorted(minute_counts.items())
     ]
-    repeats = Counter(r["text"].split(" ", 3)[-1].rstrip() for r in records)
+    repeats = Counter()
+    repeat_times = {}
+    for record in records:
+        message = record["text"].split(" ", 3)[-1].rstrip()
+        repeats[message] += 1
+        if message not in repeat_times:
+            repeat_times[message] = [record["time"], record["time"]]
+        else:
+            repeat_times[message][1] = record["time"]
     digest["repeats"] = [
-        {"message": redactor.redact(message[:1000]), "count": count}
+        {"message": redactor.redact(message[:1000]), "count": count,
+         "first_time": repeat_times[message][0], "last_time": repeat_times[message][1]}
         for message, count in repeats.most_common(20)
         if count > 1
     ]
-    for item, (message, _count) in zip(
-        digest["repeats"], ((m, n) for m, n in repeats.most_common(20) if n > 1)
-    ):
-        matches = [r for r in records if r["text"].split(" ", 3)[-1].rstrip() == message]
-        item["first_time"] = matches[0]["time"]
-        item["last_time"] = matches[-1]["time"]
     digest = redact_tree(digest, redactor)
     omissions = digest["omissions"]
     reserve = min(MAX_DIGEST_BYTES, budget // 4)
@@ -281,6 +288,9 @@ def collect(
         essential = group["indices"][:1] + group["indices"][-1:]
         ordered = list(dict.fromkeys(essential + indices))
         for index in ordered:
+            if allowance < MIN_RECORD_HEADING_BYTES:
+                skipped += 1
+                break
             allowance = emit(index, "incidents.log", allowance)
         digest["incidents"].append(
             {
@@ -302,6 +312,9 @@ def collect(
     spent = sum(len(t.encode("utf-8")) for _, t in outputs["incidents.log"])
     remaining = budget - reserve - spent
     for index in reversed(range(len(records))):
+        if remaining < MIN_RECORD_HEADING_BYTES:
+            skipped += 1
+            break
         remaining = emit(index, "recent.log", remaining)
     for entry, group in zip(digest["incidents"], reversed(groups)):
         essential = group["indices"]

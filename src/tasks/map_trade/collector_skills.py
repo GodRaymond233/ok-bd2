@@ -14,6 +14,9 @@ import numpy as np
 from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry, retry_unsent_step
 from src.tasks.map_trade.action_icons import (
     ABSORB_ICON,
+    ACTION_ICON_EVIDENCE_MIN_MARGIN,
+    LIMITED_ACTION_EVIDENCE_MIN_EDGE,
+    LIMITED_ACTION_USED_MAX_CONTRAST,
     SEARCH_ICON,
     SUBDUE_ICON,
     SUMMON_ICON,
@@ -25,6 +28,8 @@ from src.tasks.map_trade.collector_constants import (
     ABSORB_ACTION,
     ABSORB_COUNTDOWN_REREAD_SECONDS,
     ABSORB_SEARCH_MARGIN_SECONDS,
+    ACTION_BACKGROUND_RECHECK_INTERVAL,
+    ACTION_BACKGROUND_RECHECK_SAMPLES,
     ACTION_FAILURE_FEEDBACK,
     ACTION_FEEDBACK_CHARACTER_RATIO,
     ACTION_FEEDBACK_RELATIVE_ROI,
@@ -54,6 +59,9 @@ from src.tasks.map_trade.collector_constants import (
     SUMMON_BANNER_GRACE_SECONDS,
     SUMMON_TO_SUPPRESS_MIN_SECONDS,
     SUPPRESS_ACTION,
+    USED_BACKGROUND_INTERFERENCE_MIN_GRADIENT,
+    USED_BACKGROUND_INTERFERENCE_MIN_PIXEL,
+    USED_BACKGROUND_INTERFERENCE_MIN_ZNCC,
     CountWindowObservation,
     SearchCountdownSession,
     SkillAction,
@@ -420,6 +428,63 @@ class SkillExecutionMixin:
                 observed_samples,
             )
         return best_frame, best_detection
+
+    def _recover_background_interfered_action(self, action, frame, detection, *, existing):
+        baseline = self.progress.trusted_action_baseline(action.name)
+
+        def fraction(current_frame):
+            count = self._read_count(action, frame=current_frame, require_fraction=True)
+            return count if (
+                count is not None and 0 <= count[0] <= count[1] and count[1] > 0
+                and (baseline is None or count[1] == baseline[1])
+            ) else None
+
+        if (not action.icon.dimmed_means_used or action.fixed_count_relative_roi is None
+                or frame is None or fraction(frame) is None):
+            return frame, detection
+        previous = background_previous = None
+        background_stable = False
+        recoveries = 0
+        for _sample in range(ACTION_BACKGROUND_RECHECK_SAMPLES):
+            self.task.sleep(ACTION_BACKGROUND_RECHECK_INTERVAL)
+            current_frame, recovered = self._capture_skill_field()
+            if recovered:
+                recoveries += 1
+                previous = background_previous = None
+                background_stable = False
+                if recoveries > 2:
+                    raise RuntimeError("技能背景复核期间反复发生场景切换，停止采集")
+                baseline = self.progress.trusted_action_baseline(action.name)
+            current = self.action_icons.detect(current_frame, action.icon)
+            if previous is not None and self._action_detection_is_stable(previous, current):
+                return current_frame, self._stable_detection(current, 2)
+            previous = current
+            match = current.match
+            background = (
+                existing is None and current.relative_contrast is not None
+                and current.relative_contrast <= LIMITED_ACTION_USED_MAX_CONTRAST
+                and match.score >= action.icon.identity_min_score
+                and match.pixel_score >= USED_BACKGROUND_INTERFERENCE_MIN_PIXEL
+                and match.zncc_score >= USED_BACKGROUND_INTERFERENCE_MIN_ZNCC
+                and match.gradient_zncc_score >= USED_BACKGROUND_INTERFERENCE_MIN_GRADIENT
+                and match.edge_score >= LIMITED_ACTION_EVIDENCE_MIN_EDGE
+                and current.candidate_margin >= ACTION_ICON_EVIDENCE_MIN_MARGIN
+                and not self.action_icons.layout_conflicts(current_frame, (action.icon,))
+                and fraction(current_frame) is not None
+            )
+            candidate = replace(current, state=ActionIconState.USED, semantic_state="used")
+            background_stable = bool(
+                background and background_previous is not None
+                and self._action_detection_is_stable(background_previous, candidate)
+            )
+            background_previous = candidate if background else None
+            frame, detection = current_frame, current
+        if background_stable:
+            detection = self._stable_detection(replace(
+                background_previous,
+                reason="半透明变暗图标受背景干扰，由结构与同帧次数分数确认已用",
+            ), 2)
+        return frame, detection
 
     def _forget_skill_evidence(self) -> None:
         """技能栏未确认时丢弃旧观察，避免失败转储误导排查。"""
@@ -1224,6 +1289,21 @@ class SkillExecutionMixin:
                 message=str(existing.get("message") or "压制旧点击待核验"),
                 review_required=True,
             )
+        if not detection.stable or detection.state is ActionIconState.ABSENT:
+            frame, detection = self._recover_background_interfered_action(
+                action, frame, detection, existing=existing,
+            )
+            # Recovery may itself finish an intent while escaping an encounter.
+            existing = self.progress.get_action_record(card_id, map_role, action.name)
+            early = self._existing_record_outcome(action, existing)
+            if early is not None:
+                return early
+            if self._skill_field_generation != initial_generation:
+                return SkillExecutionResult(
+                    False, message="背景复核期间场景变化，恢复后重新准备技能",
+                    press_again=not (existing and existing.get("state") == "blocked"),
+                    review_required=bool(existing and existing.get("state") == "blocked"),
+                )
         self._report_icon_detection(action, detection)
         if (
             detection.state in {ActionIconState.AVAILABLE, ActionIconState.USED}
