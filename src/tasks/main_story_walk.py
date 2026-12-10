@@ -160,6 +160,27 @@ CUTSCENE_MAX_SKIPS = 12
 STORY_CLICK_CONFIRM_SECONDS = 3.0
 STORY_POINT_TOLERANCE = 8.0
 
+# 2026-12-09 实机（issue #87）：点「F」可能进的不是主线剧情，而是身旁普通 NPC 的
+# 镜头聚焦对话页——左上角只剩一个「<」返回键，右下角是带 F1 键帽的圆形对话按钮。
+# 追踪条的目标就是这个 NPC 时脚本没法自己推进，认出来就停任务交给玩家。
+# 两张模板都取自该现场截图（1080p 原尺寸）。
+NPC_TALK_BACK = TemplateSpec(
+    "NPC对话返回键", "field/npc_back_arrow.png", .80,
+    relative_roi=_main_story_roi(120, 15, 220, 95),
+    reference_scale=1., scale_ratios=(.95, 1., 1.05), min_pixel_score=.85,
+    crop=(.15, .15, .85, .85),
+)
+NPC_TALK_KEYCAP = TemplateSpec(
+    "NPC对话键F1", "field/npc_keycap_f1.png", .80,
+    relative_roi=_main_story_roi(1660, 860, 1790, 960),
+    reference_scale=1., scale_ratios=(.95, 1., 1.05), min_pixel_score=.85,
+    crop=(.15, .15, .85, .85),
+)
+# 追踪条点下去后给游戏这么久决定「原地交互」还是「走开」。
+INTERACT_TRACKER_SETTLE_SECONDS = 2.5
+# 进入 NPC 聊天页连续确认这么久才停任务（躲开点击后的过场切换帧）。
+NPC_TALK_CONFIRM_SECONDS = 3.0
+
 # 点提示条时落在键帽右侧的标签按钮里（实测标签从键帽右边一直延伸出去）。
 INTERACT_PROMPT_OFFSET = (60, 0)
 
@@ -196,6 +217,7 @@ class MainStoryWalkState(str, Enum):
     STORY_DIALOG = "剧情演出"
     ALL_CLEAR = "主线已完成"
     LOBBY = "不在野外场景"
+    NPC_TALK = "NPC对话界面"
     UNKNOWN = "无法识别"
 
 
@@ -592,6 +614,7 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
         failures = 0
         interactions = 0
         last_interact_at = 0.0
+        tracker_confirmed = None
         prompt_point = None
         prompt_since = None
         interact_failures = 0
@@ -702,9 +725,16 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                         prompt_since = now
                         interact_failures = 0
                         prompt_point = point
+                        # 换了一个新的提示：重新用追踪条确认它是不是眼前这个目标。
+                        if tracker_confirmed is not None and max(
+                            abs(tracker_confirmed[0] - point[0]),
+                            abs(tracker_confirmed[1] - point[1]),
+                        ) > INTERACT_STABLE_DISTANCE:
+                            tracker_confirmed = None
                 else:
                     prompt_point = None
                     prompt_since = None
+                    tracker_confirmed = None
                 needed = advance_interval if advances else FIRST_ADVANCE_SECONDS
                 still_seconds = now - still_since if still_since is not None else 0.0
                 if int(still_seconds) != last_still_reported:
@@ -712,6 +742,11 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                     self.info_set("推主线静止秒数", f"{still_seconds:.0f}")
                 # 走到 NPC/机关旁边时游戏会停下来等一个「F」，这时点追踪条没用：
                 # 先看画面上有没有 F 键帽，有就点提示条并确认提示真的消失了。
+                #
+                # 但 F 不一定是主线要的（issue #87）：刚交完任务的 NPC 头上会留着
+                # 「F 对话」，点进去是普通聊天页，目标并不会推进。所以点 F 之前先点
+                # 一次追踪条：目标就在眼前，角色不会动，F 还在；目标在别处，角色
+                # 自己走开，F 跟着消失——那就让它走，不点。
                 if (
                     interact
                     and target is not None
@@ -719,6 +754,23 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                     and now - prompt_since >= INTERACT_SETTLE_SECONDS
                     and now - last_interact_at >= INTERACT_COOLDOWN_SECONDS
                 ):
+                    if tracker_seen and not tracker_confirmed:
+                        # 追踪条只用来分辨一次；点完后 F 还在原地才算「目标就在眼前」，
+                        # 否则同一个提示会被反复拿去问追踪条，真正的交互永远点不到。
+                        tracker_confirmed = prompt_point
+                        advances += 1
+                        self._walk_set_stats(
+                            battles, advances, failures, interactions,
+                        )
+                        self.log_info(
+                            "自动推主线：发现F交互提示，先点追踪条确认目标"
+                            "是不是眼前这个交互。",
+                        )
+                        self._walk_advance("点击追踪条")
+                        still_since = now
+                        last_still_reported = 0
+                        self.sleep(INTERACT_TRACKER_SETTLE_SECONDS)
+                        continue
                     last_interact_at = now
                     if self._walk_try_interact(frame, threshold):
                         interactions += 1
@@ -912,6 +964,20 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                         objective_text,
                     )
 
+            elif state is MainStoryWalkState.NPC_TALK:
+                # 身旁普通 NPC 的聊天页：追踪条目标就是它时，脚本再怎么点也推进
+                # 不了主线，直接停任务让玩家处理（issue #87）。
+                if waiting_since is None:
+                    waiting_since = now
+                if now - waiting_since >= NPC_TALK_CONFIRM_SECONDS:
+                    return self._main_story_walk_stuck(
+                        frame,
+                        "停在了NPC对话界面，自动推主线无法从这里继续；"
+                        "请手动结束对话（点左上角返回）后再启动本任务",
+                        evidence,
+                        objective_text,
+                    )
+
             elif state is MainStoryWalkState.UNKNOWN:
                 if waiting_since is None:
                     waiting_since = now
@@ -1006,6 +1072,14 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
         if state is MainStoryWalkState.UNKNOWN:
             # 过场/跳过确认/剧情字幕只在认不出界面时才补测：野外每轮都测
             # 等于十几次 OCR，而且字幕 ROI 在野外会读到 HUD 上的杂字。
+            # NPC 聊天页要先认：它的中央对白会被下面的字幕/跳过确认 OCR 读到，
+            # 抢先判定就不会把它当成认不出的界面干等。
+            if self._walk_npc_talk_visible(frame):
+                evidence = "NPC对话页（左上返回+右下F1键帽）"
+                return (
+                    MainStoryWalkState.NPC_TALK, evidence, objective,
+                    bool(normalize_ocr_text(header) or normalize_ocr_text(objective)), None,
+                )
             skip_confirm = self._main_story_ocr(
                 frame, SKIP_CONFIRM_TITLE_ROI, "推主线跳过对话标题", threshold,
             ) + self._main_story_ocr(
@@ -1060,6 +1134,18 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
             normalize_ocr_text(header) or normalize_ocr_text(objective),
         )
         return state, evidence, objective, tracker_seen, story_action
+
+    def _walk_npc_talk_visible(self, frame) -> bool:
+        """是不是身旁普通 NPC 的聊天页：左上「<」返回键和右下 F1 键帽同时在。"""
+
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return False
+        for spec in (NPC_TALK_BACK, NPC_TALK_KEYCAP):
+            if not task_vision.passes_match(
+                self._walk_match_spec(frame, spec), spec, getattr(self, "config", {}),
+            ):
+                return False
+        return True
 
     def _walk_story_action(
         self, frame, state, story, threshold, center_text: str = "",

@@ -288,6 +288,24 @@ class StoryControlVisionTest(unittest.TestCase):
         self.text["推主线黑底旁白"] = "100%"
         self.assertEqual("", self.task._walk_state(frame, 0.2)[-1].line)
 
+    def test_npc_focus_dialog_is_recognized_and_stops_the_task(self):
+        for size in ((1920, 1080), (960, 540), (1280, 720)):
+            with self.subTest(size=size):
+                frame = cv2.resize(self.scene("npc-focus-dialog"), size)
+                self.assertTrue(self.task._walk_npc_talk_visible(frame))
+                state, evidence, _, _, action = self.task._walk_state(frame, 0.2)
+                self.assertIs(state, State.NPC_TALK)
+                self.assertIn("NPC对话页", evidence)
+                self.assertIsNone(action)
+        # 聊天页上的台词会被读成剧情字幕/跳过确认，不能抢先把它认成那两种界面。
+        self.text["推主线跳过对话标题"] = "跳过对话"
+        self.assertIs(self.task._walk_state(self.scene("npc-focus-dialog"), 0.2)[0], State.NPC_TALK)
+        self.text.pop("推主线跳过对话标题")
+        # 野外和正式剧情画面上不能误认。
+        for name in ("snowy-field", "secretary-dialogue", "bottom-dialogue"):
+            with self.subTest(scene=name):
+                self.assertFalse(self.task._walk_npc_talk_visible(self.scene(name)))
+
     def test_world_f_keycap_is_distinct_from_tracker_and_hud(self):
         for folder, width, sizes, point in (
             ("main_story_helmet", 3837, [(3837, 2158), (2560, 1440), (1920, 1080)], (905, 368)),
@@ -499,12 +517,15 @@ class WalkLoopTest(unittest.TestCase):
 
     def test_field_interaction_requires_a_stable_target_and_observed_effect(self):
         target = walk.TRACKER_OBJECTIVE_POINT
+        prompt = [target, PROMPT_CLICK]
         for scenario, expected, clicks, interactions in (
-            ("consumed", True, [PROMPT_CLICK], 1),
-            ("animated", True, [PROMPT_CLICK], 1),
+            ("consumed", True, prompt, 1),
+            ("animated", True, prompt, 1),
             ("moving", True, [], 0),
-            ("ineffective", False, [PROMPT_CLICK] * 3, 0),
+            ("ineffective", False, [target] + [PROMPT_CLICK] * 3, 0),
             ("unknown", False, [PROMPT_CLICK] * 3, 0),
+            ("npc focus", False, [target], 0),
+            ("tracker leads away", True, [target] * 2, 0),
             ("disabled", True, [target] * 2, 0),
             ("objective progress", True, [target], 0),
         ):
@@ -512,7 +533,7 @@ class WalkLoopTest(unittest.TestCase):
                 state, objective = (
                     (State.UNKNOWN, "")
                     if scenario == "unknown"
-                    else (State.FIELD, "寻找魔法工具0/2")
+                    else (State.FIELD, "前往凯洛山")
                 )
                 frames = None
                 if scenario in {"animated", "moving"}:
@@ -530,6 +551,22 @@ class WalkLoopTest(unittest.TestCase):
                 )
                 task.interact_score = 0.98
                 task.consumed = scenario in {"animated", "consumed"}
+                if scenario in {"npc focus", "tracker leads away"}:
+                    # 点完追踪条再截到的下一帧：提示还在（进了聊天页）或已经走开。
+                    original_click = task._click_reference
+
+                    def click(x, y, after_sleep=0):
+                        original_click(x, y, after_sleep)
+                        if (x, y) == target:
+                            if scenario == "tracker leads away":
+                                task.interact_score = -1
+                            else:
+                                task.states = [(State.NPC_TALK, "")]
+                                task._walk_state = lambda *_: (
+                                    State.NPC_TALK, "聊天页", "", False, None,
+                                )
+
+                    task._click_reference = click
                 if scenario == "moving":
                     task._walk_interact_target = lambda _: (
                         (task.capture_index * 10, 723),
