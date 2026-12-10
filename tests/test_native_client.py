@@ -35,7 +35,19 @@ class NativeWidgetsTest(unittest.TestCase):
 
     def test_report_jobs_and_overlapping_evidence_guards_restore_gc_on_gui_thread(self):
         from src.diagnostics.gc_guard import worker_gc_guard
+        from src.diagnostics.runtime import RuntimeEvidence
         from src.ui.report import ReportFlow
+
+        self.assertTrue(gc.isenabled())
+        with tempfile.TemporaryDirectory() as folder:
+            recorder = RuntimeEvidence(Path(folder))
+            try:
+                recorder.report_action("opened")
+                self.assertEqual(1, len(recorder.snapshot()["events"]))
+            finally:
+                recorder.stop()
+        # Stopping RuntimeEvidence without pumping Qt events must not leave GC disabled.
+        self.assertTrue(gc.isenabled())
 
         for fail in (False, True):
             with self.subTest(fail=fail):

@@ -120,6 +120,31 @@ class DiagnosticLogEvidenceTest(unittest.TestCase):
         self.assertEqual(30000, digest["retained_records"] + digest["omitted_records"])
         self.assertTrue(any("output_budget" in item for item in result["omissions"]))
 
+        records = [
+            {
+                "source": "1:log", "line": 1, "last_line": 1, "line_base_byte": 0,
+                "start": 0, "end": 70, "time": 100, "level": "ERROR",
+                "text": "2026-12-10 10:00:00,000 ERROR MainThread RuntimeError: err\n",
+            },
+            {
+                "source": "1:log", "line": 2, "last_line": 2, "line_base_byte": 70,
+                "start": 70, "end": 140, "time": 200, "level": "INFO",
+                "text": "2026-12-10 10:01:40,000 INFO MainThread recent info line\n",
+            },
+        ]
+        with patch("src.diagnostics.log_collection.scan", return_value=(records, [], [])):
+            probe = collect([], 210, DiagnosticRedactor(), budget=100000)
+            used_bytes = (
+                len(probe["files"]["incidents.log"].encode("utf-8"))
+                + len(probe["files"]["recent.log"].encode("utf-8"))
+            )
+            tight_budget = int((used_bytes + 20) * 4 / 3)
+            tight = collect([], 210, DiagnosticRedactor(), budget=tight_budget)
+        tight_digest = json.loads(tight["files"]["recent-digest.json"])
+        self.assertEqual(2, tight_digest["retained_records"])
+        self.assertEqual(0, tight_digest["omitted_records"])
+        self.assertFalse(any("output_budget" in item for item in tight["omissions"]))
+
     def test_login_timeout_is_captured_but_polling_and_explicit_stop_are_not(self):
         from src.tasks.BaseBD2Task import BaseBD2Task
         from src.tasks.trigger.AutoLoginTask import AutoLoginTask

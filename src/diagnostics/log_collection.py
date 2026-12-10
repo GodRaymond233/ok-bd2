@@ -288,6 +288,8 @@ def collect(
         essential = group["indices"][:1] + group["indices"][-1:]
         ordered = list(dict.fromkeys(essential + indices))
         for index in ordered:
+            if index in used:
+                continue
             if allowance < MIN_RECORD_HEADING_BYTES:
                 skipped += 1
                 break
@@ -312,6 +314,8 @@ def collect(
     spent = sum(len(t.encode("utf-8")) for _, t in outputs["incidents.log"])
     remaining = budget - reserve - spent
     for index in reversed(range(len(records))):
+        if index in used:
+            continue
         if remaining < MIN_RECORD_HEADING_BYTES:
             skipped += 1
             break
@@ -328,7 +332,7 @@ def collect(
         )
     digest["retained_records"] = len(used)
     digest["omitted_records"] = len(records) - len(used)
-    if skipped:
+    if skipped and len(used) < len(records):
         omissions.append(f"output_budget_whole_records_omitted:{len(records) - len(used)}")
     digest["ordering"] = "chronological; incidents and recent contain disjoint source records"
     for _name, chunks in outputs.items():

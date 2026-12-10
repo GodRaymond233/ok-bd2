@@ -17,7 +17,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from src.diagnostics.gc_guard import worker_gc_guard
+from src.diagnostics.gc_guard import flush_worker_gc_restore, worker_gc_guard
 from src.diagnostics.log_collection import collect, encode_json, redact_tree, sources_for
 from src.diagnostics.redaction import DiagnosticRedactor
 
@@ -570,6 +570,7 @@ class RuntimeEvidence(logging.Filter):
             result["omissions"].append("evidence_worker_pending")
         if self.dropped:
             result["omissions"].append(f"queue_events_dropped:{self.dropped}")
+        flush_worker_gc_restore()
         return result
 
     def stop(self):
@@ -580,8 +581,10 @@ class RuntimeEvidence(logging.Filter):
         try:
             self.pending.put(None, timeout=1)
         except queue.Full:
+            flush_worker_gc_restore()
             return
         self.worker.join(timeout=5)
+        flush_worker_gc_restore()
 
 
 def install(root):
