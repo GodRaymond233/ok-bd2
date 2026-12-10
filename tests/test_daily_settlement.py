@@ -13,6 +13,8 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from src.interaction.BD2Interaction import MAX_UNSENT_RETRIES, InputTargetChanged, retry_unsent_step
 from src.tasks import quick_hunt_plan as plans
 from src.tasks.daily_settlement_vision import (
+    HIGHEST,
+    HUNT_ROWS,
     RICE_ROWS,
     ROW_GOBLIN,
     ROW_HUNT,
@@ -1142,6 +1144,12 @@ class TaskWiringTest(unittest.TestCase):
         # 入口点击走 _click_reference；少继承视觉基类会在实机才暴露 AttributeError。
         self.assertTrue(issubclass(DailySettlementTask, TaskVisionMixin))
         self.assertTrue(hasattr(DailySettlementTask, "_click_reference"))
+
+    def test_all_hunt_rows_default_to_highest_unlocked_difficulty(self):
+        task = DailySettlementTask(Mock(), Mock())
+        for row in HUNT_ROWS:
+            with self.subTest(row=row):
+                self.assertEqual(HIGHEST, task.default_config[f"每日结算{row}难度"])
 
 
 class BannerTest(unittest.TestCase):

@@ -129,10 +129,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 plans.PLAN_KEY: "",
                 "编辑刷取方案": "",
                 "每日结算狩猎场关卡": KEEP_STAGE,
-                **{
-                    f"每日结算{row}难度": KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
-                    for row in HUNT_ROWS
-                },
+                **{f"每日结算{row}难度": HIGHEST for row in HUNT_ROWS},
                 "每日结算界面等待秒数": 12.0,
                 "每日结算执行等待秒数": 60.0,
                 "每日结算 OCR 阈值": 0.5,
@@ -728,9 +725,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return self._wait_page(lambda v: v.settlement_page, 5)
 
     def _configure_rice_row(self, row):
-        level = self.config.get(
-            f"每日结算{row}难度", KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
-        )
+        level = self.config.get(f"每日结算{row}难度", HIGHEST)
         stage = self.config.get("每日结算狩猎场关卡", KEEP_STAGE) if row == ROW_HUNT else None
         if level == KEEP_DIFFICULTY and stage in (None, KEEP_STAGE):
             return True
@@ -783,9 +778,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return None
 
     def _configure_modal(self, row, view, target):
-        configured = self.config.get(
-            f"每日结算{row}难度", KEEP_DIFFICULTY if row == ROW_HUNT else HIGHEST
-        )
+        configured = self.config.get(f"每日结算{row}难度", HIGHEST)
         levels = (
             STONE_DIFFICULTIES
             if configured == HIGHEST
