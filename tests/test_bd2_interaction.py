@@ -70,6 +70,27 @@ class ChildSessionDeliveryTest(unittest.TestCase):
             self.assertEqual(request_once(client, "ping"), ({"ok": True}, b""))
         self.assertEqual(dispatch.call_count, 2)
 
+    def test_exit_does_not_logoff_unowned_child_session(self):
+        from ok.device.DeviceManager import DeviceManager
+
+        from src.compat.child_session import enable_child_session_delivery_guard
+
+        enable_child_session_delivery_guard()
+        dm = object.__new__(DeviceManager)
+        dm.child_session_config = {"resolution": (1920, 1080)}
+        with (patch("ok.child_session.win_api.child_session_id", return_value=7),
+              patch("ok.child_session.win_api.logoff") as logoff):
+            dm.end_child_session()
+            logoff.assert_not_called()
+
+        dm_owned = object.__new__(DeviceManager)
+        dm_owned.child_session_config = {"resolution": (1920, 1080)}
+        dm_owned._bd2_owned_child_session = True
+        with (patch("ok.child_session.win_api.child_session_id", return_value=7),
+              patch("ok.child_session.win_api.logoff") as logoff):
+            dm_owned.end_child_session()
+            logoff.assert_called_once_with(7, wait=False)
+
 
 def make_interaction():
     """Build a BD2Interaction without running its device ``__init__``."""

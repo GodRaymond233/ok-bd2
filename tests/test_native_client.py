@@ -861,6 +861,62 @@ class NativeWidgetsTest(unittest.TestCase):
         self.assertFalse(banner.isHidden())
         self.assertTrue(banner.issue.isHidden())
 
+    def test_failure_prompt_persists_once_across_restarts(self):
+        from src.ui.daily import DailyTab
+        from src.ui.failure_alert import FailureBanner, FailureState
+        from src.ui.report import ReportTab
+
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        evidence = Mock()
+        ledger = Config("ledger", {"records": []}, folder=folder)
+        state = FailureState(evidence, ledger)
+        self.addCleanup(state.deleteLater)
+        executor = SimpleNamespace(onetime_tasks=[], trigger_tasks=[], current_task=None)
+        app = SimpleNamespace(start_controller=SimpleNamespace(starting=False))
+        runtime = SimpleNamespace(executor=executor, app=app)
+        self.enterContext(patch("src.ui.failure_alert.og", runtime))
+        self.enterContext(patch("src.ui.daily.og", runtime))
+        self.enterContext(patch("src.ui.daily.install_task_actions"))
+
+        def make_banner(cur_state):
+            win = QWidget()
+            self.addCleanup(win.deleteLater)
+            win.content_layer = win
+            win.basic_global_config = {}
+            layout = QVBoxLayout(win)
+            daily, report = DailyTab(), ReportTab()
+            win.stack = QStackedWidget()
+            layout.addWidget(win.stack)
+            win.stack.addWidget(daily)
+            win.stack.addWidget(report)
+            win.navigation = Mock()
+            win.show()
+            banner = FailureBanner(win, cur_state)
+            self.addCleanup(banner.timer.stop)
+            self.addCleanup(banner.prompt.stop)
+            return win, banner
+
+        from ok.ui.qt.kit import Dialog
+
+        win1, banner1 = make_banner(state)
+        rec = {"run": "once-only", "task": "GlutalkTask", "task_name": "格鲁TALK",
+               "time": time.time(), "screenshots": 1, "has_incidents_log": False}
+        evidence.failure_notifier(rec)
+        with patch.object(Dialog, "open") as dialog_open:
+            banner1.offer_report()
+            dialog_open.assert_called_once()
+
+        # Simulate reopening ok-bd2 with a fresh FailureState and FailureBanner.
+        reloaded = Config("ledger", {"records": []}, folder=folder)
+        state2 = FailureState(Mock(), reloaded)
+        self.addCleanup(state2.deleteLater)
+        self.assertTrue(state2.unresolved()[0].get("prompted"))
+        _, banner2 = make_banner(state2)
+        self.assertFalse(banner2.prompt.isActive())
+        with patch.object(Dialog, "open") as dialog_open2:
+            banner2.offer_report()
+            dialog_open2.assert_not_called()
+
     def test_report_tab_builds_from_a_frozen_session_and_keeps_missing_evidence_open(self):
         from src.ui.failure_alert import FailureState
         from src.ui.report import ReportTab
