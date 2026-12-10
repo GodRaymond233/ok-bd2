@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 
@@ -401,6 +402,25 @@ class Collector(SkillExecutionMixin):
         )
         return None
 
+    @contextmanager
+    def _navigation_escape_suppression(self, card, completed, required_actions):
+        """Trigger immediate suppression after a confirmed escape during navigation."""
+        previous = getattr(self.navigator, "_navigation_escape_handler", None)
+
+        def on_escape(frame) -> None:
+            self._suppress_after_navigation_escape(
+                frame,
+                card=card,
+                completed=completed,
+                required_actions=required_actions,
+            )
+
+        self.navigator._navigation_escape_handler = on_escape
+        try:
+            yield
+        finally:
+            self.navigator._navigation_escape_handler = previous
+
     def _collect_card_targets(
         self, card, completed, remaining, required_actions, battle_actions, *, recovery_only,
     ) -> tuple[CollectionResult | None, bool]:
@@ -409,7 +429,8 @@ class Collector(SkillExecutionMixin):
             not recovery_only and "压制" in required_actions
         )
         action_kwargs = {"recovery_only": True} if recovery_only else {}
-        current_target_key = self.navigator.current_collection_target(card)
+        with self._navigation_escape_suppression(card, completed, required_actions):
+            current_target_key = self.navigator.current_collection_target(card)
         keys = [target.key for target in card.targets]
         order = [target for target in card.targets if target.key in remaining]
         if current_target_key == keys[-1]:
@@ -423,11 +444,12 @@ class Collector(SkillExecutionMixin):
             (target for target in card.targets if target.key == current_target_key), None,
         )
         if current_target_key not in (keys[0], keys[-1]):
-            reset = self.navigator.prepare_collection_main_area(
-                card.card_id,
-                via_hunting_ground=True,
-                current_target=current,
-            )
+            with self._navigation_escape_suppression(card, completed, required_actions):
+                reset = self.navigator.prepare_collection_main_area(
+                    card.card_id,
+                    via_hunting_ground=True,
+                    current_target=current,
+                )
             if not reset.success:
                 return CollectionResult(
                     False,
@@ -441,7 +463,8 @@ class Collector(SkillExecutionMixin):
         index = 0
         while index < len(order):
             target = order[index]
-            arrived = self._go_to_collection_target(card, current, target)
+            with self._navigation_escape_suppression(card, completed, required_actions):
+                arrived = self._go_to_collection_target(card, current, target)
             if arrived is not None and not arrived.success:
                 if restarted:
                     return CollectionResult(
@@ -450,10 +473,11 @@ class Collector(SkillExecutionMixin):
                         message=f"{card.card_id}前往{target.title}失败：{arrived.message}",
                     ), observed_depleted
                 restarted = True
-                reset = self.navigator.prepare_collection_main_area(
-                    card.card_id,
-                    via_hunting_ground=True,
-                )
+                with self._navigation_escape_suppression(card, completed, required_actions):
+                    reset = self.navigator.prepare_collection_main_area(
+                        card.card_id,
+                        via_hunting_ground=True,
+                    )
                 if not reset.success:
                     return CollectionResult(
                         False,

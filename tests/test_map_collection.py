@@ -259,6 +259,61 @@ class CollectionRunTest(unittest.TestCase):
             self.assertEqual(sanctuary, first_call.kwargs.get("current_target"))
             self.assertIsNone(restart_call.kwargs.get("current_target"))
 
+    def test_navigation_escape_suppression_scope_clears_before_skill_phase(self):
+        card = CARD_BY_ID["Q_sp18"]
+        sanctuary = card.targets[1]
+        with tempfile.TemporaryDirectory() as directory:
+            progress = ProgressStore(Path(directory) / "progress.json", lambda: NOW)
+            progress.load()
+            nav = collection_navigator()
+            nav._entered_card_id = card.card_id
+            observed_handlers = []
+
+            def inspect_current(_card):
+                observed_handlers.append(
+                    ("current", callable(getattr(nav, "_navigation_escape_handler", None)))
+                )
+                return sanctuary.key
+
+            def prepare(*_args, **_kwargs):
+                observed_handlers.append(
+                    ("prepare", callable(getattr(nav, "_navigation_escape_handler", None)))
+                )
+                return NavigationResult(True, ScreenState.SANDBOX)
+
+            def advance(*_args, **_kwargs):
+                observed_handlers.append(
+                    ("advance", callable(getattr(nav, "_navigation_escape_handler", None)))
+                )
+                return NavigationResult(True, ScreenState.SANDBOX)
+
+            nav.current_collection_target = inspect_current
+            nav.prepare_collection_main_area = Mock(side_effect=prepare)
+            nav.advance_collection_map = Mock(side_effect=advance)
+            collector = self.make_collector(progress, nav)
+            collector._ensure_search = Mock(
+                return_value=SearchCountdownSession((0, 0, 1, 1), 80),
+            )
+            collector._absorb_used_up = Mock(return_value=None)
+            collector._refresh_collection_quota = Mock(return_value=None)
+            collector._check_collection_skill_layout = Mock(return_value=None)
+
+            def execute(actions, *, card_id, map_role, **_kw):
+                observed_handlers.append(
+                    ("skill", callable(getattr(nav, "_navigation_escape_handler", None)))
+                )
+                _seed_action_records(
+                    progress, card_id, map_role.value, tuple(a.name for a in actions),
+                )
+                return SkillExecutionResult(True)
+
+            collector._use_actions = execute
+            result = collector.run((card,))
+            self.assertTrue(result.success, result.message)
+            self.assertIsNone(getattr(nav, "_navigation_escape_handler", None))
+            for stage, active in observed_handlers:
+                self.assertEqual(stage != "skill", active, stage)
+
     def test_insufficient_historical_quota_is_refreshed_after_entry_before_skipping(self):
         for limit in (40, 45, 75, 130):
             with self.subTest(limit=limit), tempfile.TemporaryDirectory() as directory:
@@ -1797,6 +1852,281 @@ class CollectionSkillTest(unittest.TestCase):
                     resumed._open_skill_menu = Mock(return_value=True)
                     resumed._use_actions((SUPPRESS_ACTION,), card_id=card.card_id, map_role=role)
                     self.assertEqual([], new_clicks)
+
+    def test_navigation_escape_suppresses_without_map_check_and_respects_all_gates(self):
+        card = CARD_BY_ID["Q_sp18"]
+        sanctuary = card.targets[1]
+        for case in (
+            "success_on_group",
+            "success_switches_group",
+            "used_skips_ledger",
+            "wrong_card",
+            "recovery_disabled",
+            "reentrant_blocked",
+            "budget_exact_known",
+            "budget_exact_first_hud_read",
+            "unresolved_suppress",
+            "pending_from_prior_card_reconciled",
+            "two_slot_cap",
+        ):
+            with self.subTest(case=case):
+                icon_state = (
+                    ActionIconState.USED if case == "used_skips_ledger"
+                    else ActionIconState.AVAILABLE
+                )
+                collector, clicks, _, progress = self._skill_collector(
+                    {SUPPRESS_ACTION.icon.name: icon_state}, {},
+                )
+                collector._recovery_suppression_enabled = case != "recovery_disabled"
+                collector._in_retreat_suppression = case == "reentrant_blocked"
+                collector.task.operate_click = Mock()
+                nav = collector.navigator
+                nav._entered_card_id = "Q_sp1" if case == "wrong_card" else card.card_id
+                nav.current_collection_target = Mock()
+                nav._black_frame = nav._field_battle_visible = lambda _: False
+                nav.wait_for_collection_field = lambda frame: frame
+
+                if case == "budget_exact_known":
+                    progress.reconcile_pending("压制", (18, 20))
+                    count_value = (18, 20)
+                elif case == "budget_exact_first_hud_read":
+                    count_value = (18, 20)
+                elif case == "unresolved_suppress":
+                    progress.reconcile_pending("压制", (5, 20))
+                    progress.arm_action("Q_sp1", CollectionMapRole.BATTLE_AREA_1, "压制",
+                                        baseline=(5, 20))
+                    count_value = (5, 20)
+                elif case == "pending_from_prior_card_reconciled":
+                    progress.reconcile_pending("压制", (10, 20))
+                    progress.arm_action("Q_sp17", CollectionMapRole.BATTLE_AREA_2, "压制",
+                                        baseline=(10, 20))
+                    progress.mark_action_clicked("Q_sp17", CollectionMapRole.BATTLE_AREA_2, "压制")
+                    progress.mark_action_local_done(
+                        "Q_sp17", CollectionMapRole.BATTLE_AREA_2, "压制", pending=True,
+                    )
+                    count_value = (11, 20)
+                else:
+                    progress.reconcile_pending("压制", (10, 20))
+                    count_value = (10, 20)
+
+                if case == "two_slot_cap":
+                    for index, role in enumerate(("escape_suppress_1", "escape_suppress_2")):
+                        progress.arm_action(card.card_id, role, "压制",
+                                            baseline=(10 + index, 20))
+                        progress.mark_action_clicked(card.card_id, role, "压制")
+                        progress.mark_action_local_done(
+                            card.card_id, role, "压制", pending=False,
+                            observed=(11 + index, 20),
+                        )
+                        progress.reconcile_pending("压制", (11 + index, 20))
+                    count_value = (12, 20)
+
+                base_detect = collector.action_icons.detect
+                detect_calls = [0]
+
+                def detect(frame, icon):
+                    detect_calls[0] += 1
+                    if case == "success_switches_group" and detect_calls[0] == 1:
+                        return replace(base_detect(frame, icon), state=ActionIconState.ABSENT)
+                    if clicks and icon == SUPPRESS_ACTION.icon:
+                        return replace(base_detect(frame, icon), state=ActionIconState.USED)
+                    return base_detect(frame, icon)
+
+                collector.action_icons.detect = detect
+                collector._read_count = Mock(
+                    side_effect=lambda *_a, **_kw: (
+                        (count_value[0] + 1, count_value[1]) if clicks else count_value
+                    )
+                )
+                collector._read_count_window = Collector._read_count_window.__get__(collector)
+                collector._read_action_feedback = Mock(
+                    return_value=SkillFeedbackObservation("已制伏地图内所有怪物", "success", 1.0),
+                )
+
+                frame = collector.vision.capture()
+                suppressed = collector._suppress_after_navigation_escape(
+                    frame, card=card, completed=set(),
+                    required_actions=frozenset({"吸收", "召集", "压制"}),
+                )
+
+                # 导航逃脱即时压制全程绝不打开区域地图查位置。
+                nav.current_collection_target.assert_not_called()
+                should_click = case in {
+                    "success_on_group",
+                    "success_switches_group",
+                    "pending_from_prior_card_reconciled",
+                }
+                self.assertEqual(should_click, suppressed)
+                self.assertEqual(int(should_click), len(clicks))
+                if case == "success_on_group":
+                    collector.task.operate_click.assert_not_called()
+                if case == "success_switches_group":
+                    collector.task.operate_click.assert_called_once_with(
+                        *SKILL_GROUP_RELATIVE_POINTS[1], after_sleep=0.0,
+                    )
+                if should_click:
+                    record = progress.get_action_record(card.card_id, "escape_suppress_1", "压制")
+                    self.assertIsNotNone(record)
+                    self.assertEqual("settled", record["state"])
+                    self.assertFalse(progress.weekly_action_complete(
+                        card.card_id, sanctuary.role, "压制",
+                    ))
+                    self.assertNotIn(
+                        f"{card.card_id}|escape_suppress_1|压制", progress.state.weekly_actions,
+                    )
+                if case == "pending_from_prior_card_reconciled":
+                    prior = progress.get_action_record(
+                        "Q_sp17", CollectionMapRole.BATTLE_AREA_2, "压制",
+                    )
+                    self.assertEqual("settled", prior["state"])
+                    self.assertEqual(0, progress.pending_count("压制"))
+                if case in {
+                    "budget_exact_known",
+                    "budget_exact_first_hud_read",
+                    "used_skips_ledger",
+                }:
+                    self.assertFalse(progress.state.depleted_today)
+                    self.assertIsNone(
+                        progress.get_action_record(card.card_id, "escape_suppress_1", "压制")
+                    )
+                    self.assertEqual({}, progress.state.weekly_actions)
+
+    def test_sanctuary_summon_and_used_suppress_closes_loop_after_escape_suppress(self):
+        card = CARD_BY_ID["Q_sp18"]
+        role = CollectionMapRole.BATTLE_AREA_1
+        collector, clicks, _, progress = self._skill_collector(
+            {
+                SUMMON_ACTION.icon.name: ActionIconState.AVAILABLE,
+                SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE,
+            },
+            {},
+        )
+        collector._recovery_suppression_enabled = True
+        collector._open_skill_menu = Mock(return_value=True)
+        nav = collector.navigator
+        nav._entered_card_id = card.card_id
+        nav._black_frame = nav._field_battle_visible = lambda _: False
+        nav.wait_for_collection_field = lambda frame: frame
+        progress.reconcile_pending("压制", (10, 20))
+        progress.reconcile_pending("召集", (10, 20))
+
+        suppressed_done = [False]
+        base_detect = collector.action_icons.detect
+
+        def detect(frame, icon):
+            if icon == SUPPRESS_ACTION.icon and suppressed_done[0]:
+                return replace(base_detect(frame, icon), state=ActionIconState.USED)
+            return base_detect(frame, icon)
+
+        collector.action_icons.detect = detect
+
+        def read_count(action, *_a, **_kw):
+            if action is SUPPRESS_ACTION:
+                return (11 if suppressed_done[0] else 10, 20)
+            if action is SUMMON_ACTION:
+                return (11 if len(clicks) >= 2 else 10, 20)
+            return None
+
+        collector._read_count = read_count
+        collector._read_count_window = Collector._read_count_window.__get__(collector)
+
+        def click_client(*args, **kwargs):
+            clicks.append(args)
+            if len(clicks) == 1:
+                suppressed_done[0] = True
+
+        collector.vision.click_client = click_client
+        collector._read_action_feedback = Mock(
+            side_effect=lambda action: SkillFeedbackObservation(
+                "已制伏地图内所有怪物" if action is SUPPRESS_ACTION else "召集带奖励的战场怪物",
+                "success",
+                1.0,
+            )
+        )
+
+        # 1. 导航期逃脱后先压制清怪（记在 escape_suppress_1，压制图标变 USED）。
+        self.assertTrue(
+            collector._suppress_after_navigation_escape(
+                collector.vision.capture(), card=card, completed=set(),
+                required_actions=frozenset({"吸收", "召集", "压制"}),
+            )
+        )
+        self.assertEqual(1, len(clicks))
+        self.assertEqual(1, progress.state.daily_suppressions)
+
+        # 2. 随后正式回到圣域执行 (召集, 压制)：召集不会出新怪，压制始终 USED，
+        # 仅点击召集 1 次、不重复压制、正确写入圣域周常压制且今日压制计数保持 1。
+        result = collector._use_actions(
+            (SUMMON_ACTION, SUPPRESS_ACTION), card_id=card.card_id, map_role=role,
+        )
+        self.assertTrue(result.completed, result.message)
+        self.assertEqual(2, len(clicks))
+        self.assertEqual(1, progress.state.daily_suppressions)
+        self.assertTrue(progress.weekly_action_complete(card.card_id, role, "召集"))
+        self.assertTrue(progress.weekly_action_complete(card.card_id, role, "压制"))
+        self.assertEqual(
+            "preexisting_used",
+            progress.get_action_record(card.card_id, role, "压制")["state"],
+        )
+
+    def test_navigation_escape_suppression_single_retry_and_late_increment(self):
+        card = CARD_BY_ID["Q_sp18"]
+        for case, expected_clicks, expected_state in (
+            ("late_increment", 1, "settled"),
+            ("retry_success", 2, "pending"),
+            ("retry_exhausted", 2, "blocked"),
+        ):
+            with self.subTest(case=case):
+                collector, clicks, _, progress = self._skill_collector(
+                    {SUPPRESS_ACTION.icon.name: ActionIconState.AVAILABLE}, {},
+                )
+                collector._recovery_suppression_enabled = True
+                nav = collector.navigator
+                nav._entered_card_id = card.card_id
+                nav.current_collection_target = Mock()
+                nav._black_frame = nav._field_battle_visible = lambda _: False
+                progress.reconcile_pending("压制", (10, 20))
+                interrupted = [False]
+
+                def wait_field(frame):
+                    if interrupted[0]:
+                        interrupted[0] = False
+                        nav._last_field_battle_recovered = True
+                        return frame.copy()
+                    return frame
+
+                nav.wait_for_collection_field = wait_field
+
+                def feedback(_action):
+                    if len(clicks) == 1:
+                        interrupted[0] = True
+                        return SkillFeedbackObservation("", None)
+                    if case == "retry_success":
+                        return SkillFeedbackObservation("已制伏地图内所有怪物", "success", 1.0)
+                    return SkillFeedbackObservation("", None)
+
+                def read_count(*_a, **_kw):
+                    if case == "late_increment" and len(clicks) >= 1 and not interrupted[0]:
+                        return (11, 20)
+                    if case == "retry_success" and len(clicks) >= 2:
+                        return (11, 20)
+                    return (10, 20)
+
+                collector._read_count = read_count
+                collector._read_count_window = Collector._read_count_window.__get__(collector)
+                collector._read_action_feedback = feedback
+
+                ok = collector._suppress_after_navigation_escape(
+                    collector.vision.capture(), card=card, completed=set(),
+                    required_actions=frozenset({"吸收", "召集", "压制"}),
+                )
+                nav.current_collection_target.assert_not_called()
+                self.assertEqual(expected_state in {"settled", "pending"}, ok)
+                self.assertEqual(expected_clicks, len(clicks))
+                record = progress.get_action_record(card.card_id, "escape_suppress_1", "压制")
+                self.assertEqual(expected_state, record["state"])
+                self.assertEqual(expected_clicks == 2, bool(record.get("retry_used")))
+                self.assertFalse(collector._in_retreat_suppression)
 
 
 class CollectionProbeTest(unittest.TestCase):

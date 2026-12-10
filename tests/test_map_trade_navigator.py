@@ -1593,6 +1593,57 @@ class NavigationRecoveryTest(unittest.TestCase):
                     int(confirmed_escape), getattr(nav, "_field_escape_count", 0),
                 )
 
+    def test_retreat_from_field_battle_escape_handler_scope_and_exceptions(self):
+        frame = np.full((1080, 1920, 3), 100, np.uint8)
+        refreshed = np.full((1080, 1920, 3), 200, np.uint8)
+        for case in ("confirmed_ok", "victory_skip", "runtime_swallowed", "disabled_raises",
+                     "input_changed_raises"):
+            with self.subTest(case=case):
+                clock = FakeClock()
+                captures = [frame, frame, frame, refreshed]
+                nav = frame_navigator(frame, clock, click_client=Mock())
+                nav.task.log_warning = Mock()
+                nav.vision.capture = Mock(
+                    side_effect=lambda: captures.pop(0) if captures else refreshed,
+                )
+                nav.vision.ocr_boxes = Mock(return_value=[])
+                nav._walk_state = Mock(return_value="idle")
+                nav._field_battle_visible = Mock(return_value=False)
+                nav._leave_walk_battle_result = Mock(return_value=case == "victory_skip")
+                nav.classify = Mock(return_value=ScreenState.SANDBOX)
+                if case == "victory_skip":
+                    nav._field_retreat_action = Mock(return_value=(None, None))
+                else:
+                    actions = iter([("escape", (400, 400)), ("confirm", (500, 500))])
+                    nav._field_retreat_action = Mock(
+                        side_effect=lambda _b: next(actions, (None, None)),
+                    )
+                if case == "runtime_swallowed":
+                    handler = Mock(side_effect=RuntimeError("图标未稳定"))
+                elif case == "disabled_raises":
+                    handler = Mock(side_effect=TaskDisabledException())
+                elif case == "input_changed_raises":
+                    handler = Mock(side_effect=InputTargetChanged("窗口变化"))
+                else:
+                    handler = Mock()
+                nav._navigation_escape_handler = handler
+                with patch(NAV_CLOCK, clock):
+                    if case == "disabled_raises":
+                        with self.assertRaises(TaskDisabledException):
+                            nav._retreat_from_field_battle(frame, stop_walk=True)
+                    elif case == "input_changed_raises":
+                        with self.assertRaises(InputTargetChanged):
+                            nav._retreat_from_field_battle(frame, stop_walk=True)
+                    else:
+                        result = nav._retreat_from_field_battle(frame, stop_walk=True)
+                        if case == "victory_skip":
+                            handler.assert_not_called()
+                        else:
+                            handler.assert_called_once()
+                            self.assertIs(refreshed, result)
+                        if case == "runtime_swallowed":
+                            nav.task.log_warning.assert_called_once()
+
     def test_teleport_to_chapter_eighteen_main_area_uses_town_npc_from_approach(self):
         card = CARD_BY_ID["Q_sp18"]
         town, sanctuary, _ = card.targets

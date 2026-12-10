@@ -2300,6 +2300,18 @@ class SandboxNavigationMixin:
                     field_hits = field_hits + 1 if walk == "idle" else 0
                     if field_hits >= AUTO_MOVE_IDLE_READS:
                         self._field_escape_count = getattr(self, "_field_escape_count", 0) + 1
+                        handler = getattr(self, "_navigation_escape_handler", None)
+                        if callable(handler):
+                            try:
+                                handler(frame)
+                            except (TaskDisabledException, FinishedException, InputTargetChanged):
+                                raise
+                            except RuntimeError as exc:
+                                self._status("导航逃脱压制", f"已跳过：{exc}")
+                                log_warning = getattr(self.task, "log_warning", None)
+                                if callable(log_warning):
+                                    log_warning(f"跑图：导航逃脱后即时压制未完成，继续导航：{exc}")
+                            frame = self.vision.capture()
                         return frame
                     if walk == "moving":
                         self._cancel_walk()

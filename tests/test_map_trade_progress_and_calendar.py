@@ -50,6 +50,7 @@ from src.tasks.map_trade.models import (
 )
 from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.progress import (
+    ESCAPE_SUPPRESS_ROLES,
     STATE_SCHEMA_VERSION,
     UTC_PLUS_8,
     VALID_FAVORITE_SHOP_IDS,
@@ -784,6 +785,81 @@ class ProgressTest(unittest.TestCase):
                 self.assertEqual(backups, len(files))
                 if backups:
                     self.assertEqual(original, files[0].read_bytes())
+
+    def test_escape_suppress_slots_track_daily_budget_without_polluting_weekly_state(self):
+        ledger = self.ledger()
+        store = ledger.store
+        store.reconcile_pending("压制", (10, 60))
+        self.assertEqual(ESCAPE_SUPPRESS_ROLES[0], store.next_escape_suppress_role("Q_sp18"))
+        self.assertFalse(store.has_unresolved_action_for("压制"))
+
+        # 非压制动作与 preexisting_used 必须严格拒绝逃脱槽位。
+        with self.assertRaises(ValueError):
+            store.arm_action("Q_sp18", ESCAPE_SUPPRESS_ROLES[0], "吸收", baseline=(0, 20))
+        with self.assertRaises(ValueError):
+            store.arm_action("Q_sp18", ESCAPE_SUPPRESS_ROLES[0], "召集", baseline=(0, 20))
+        with self.assertRaises(ValueError):
+            store.mark_action_preexisting_used("Q_sp18", ESCAPE_SUPPRESS_ROLES[0], "压制")
+
+        # 槽位1：ARMED -> has_unresolved_action_for=True -> VOID 后可复用。
+        self.assertTrue(
+            store.arm_action("Q_sp18", ESCAPE_SUPPRESS_ROLES[0], "压制", baseline=(10, 60))
+        )
+        self.assertTrue(store.has_unresolved_action_for("压制"))
+        self.assertTrue(store.mark_action_void("Q_sp18", ESCAPE_SUPPRESS_ROLES[0], "压制", "无怪"))
+        self.assertFalse(store.has_unresolved_action_for("压制"))
+        self.assertEqual(ESCAPE_SUPPRESS_ROLES[0], store.next_escape_suppress_role("Q_sp18"))
+
+        # 槽位1与槽位2消费：计入当日 daily_suppressions 与 effective_used，不写 weekly_actions。
+        for index, role in enumerate(ESCAPE_SUPPRESS_ROLES):
+            self.assertEqual(role, store.next_escape_suppress_role("Q_sp18"))
+            self.assertTrue(store.arm_action("Q_sp18", role, "压制", baseline=(10 + index, 60)))
+            self.assertTrue(store.mark_action_clicked("Q_sp18", role, "压制"))
+            self.assertTrue(
+                store.mark_action_local_done(
+                    "Q_sp18", role, "压制", pending=False, observed=(11 + index, 60),
+                )
+            )
+            store.reconcile_pending("压制", (11 + index, 60))
+        self.assertIsNone(store.next_escape_suppress_role("Q_sp18"))
+        self.assertEqual(2, store.state.daily_suppressions)
+        self.assertEqual(12, store.effective_used("压制"))
+        self.assertEqual({}, store.state.weekly_actions)
+        self.assertEqual(
+            {"吸收": 3, "召集": 2, "压制": 2},
+            store.collection_plan_requirements(CARD_BY_ID["Q_sp18"].targets, card_id="Q_sp18"),
+        )
+        self.assertFalse(store.state.card_complete("Q_sp18"))
+
+        # 非法逃脱槽位（非压制动作）在读取时隔离进 quarantine，schema 13 -> 14 兼容迁移。
+        reloaded = ledger.reopen()
+        self.assertIsNone(reloaded.next_escape_suppress_role("Q_sp18"))
+        self.assertEqual(2, reloaded.state.daily_suppressions)
+        saved = json.loads(ledger.path.read_text(encoding="utf-8"))
+        bad_key = f"{saved['daily_key']}|Q_sp18|{ESCAPE_SUPPRESS_ROLES[0]}|吸收"
+        saved["schema_version"] = 13
+        saved["action_records"][bad_key] = {
+            "daily_key": saved["daily_key"],
+            "card_id": "Q_sp18",
+            "map_role": ESCAPE_SUPPRESS_ROLES[0],
+            "action": "吸收",
+            "state": "settled",
+            "status": "settled",
+            "local_done": True,
+        }
+        ledger.path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        migrated = ledger.reopen()
+        migrated_payload = json.loads(ledger.path.read_text(encoding="utf-8"))
+        self.assertEqual(STATE_SCHEMA_VERSION, migrated_payload["schema_version"])
+        self.assertTrue(ledger.path.with_suffix(".schema-13.backup.json").exists())
+        self.assertNotIn(bad_key, migrated.state.action_records)
+        self.assertIn(f"quarantine|{bad_key}", migrated.state.archived_action_records)
+
+        # 跨日 08:00 后归档清零，次日恢复 2 个逃脱压制槽位。
+        ledger.now = ledger.now + timedelta(days=1)
+        next_day = ledger.reopen()
+        self.assertEqual(ESCAPE_SUPPRESS_ROLES[0], next_day.next_escape_suppress_role("Q_sp18"))
+        self.assertEqual(0, next_day.state.daily_suppressions)
 
 
 class CalendarTest(unittest.TestCase):

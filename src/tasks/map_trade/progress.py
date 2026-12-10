@@ -32,8 +32,9 @@ UTC_PLUS_8 = timezone(timedelta(hours=8), name="UTC+8")
 # Version 7 scopes card verification to the action policy that produced it.
 # Version 8 derives skill budgets from trusted HUD counts.
 # Version 11 adds the chapter-18 safe area; older readers would discard that role.
-STATE_SCHEMA_VERSION = 13
-SUPPORTED_STATE_SCHEMA_VERSIONS = frozenset({3, 4, 5, 6, 7, 8, 9, 11, 12, STATE_SCHEMA_VERSION})
+# Version 14 adds daily-only escape suppression slots (escape_suppress_1/2).
+STATE_SCHEMA_VERSION = 14
+SUPPORTED_STATE_SCHEMA_VERSIONS = frozenset({3, 4, 5, 6, 7, 8, 9, 11, 12, 13, STATE_SCHEMA_VERSION})
 _development_directory: Path | None = None
 
 
@@ -67,7 +68,11 @@ VALID_TARGET_KEYS = {
 VALID_FAVORITE_SHOP_IDS = frozenset(SHOP_PURCHASE_REFERENCES)
 FAVORITE_PLAN_VERSION = 2
 VALID_ACTION_NAMES = COLLECTION_ACTION_NAMES
-VALID_MAP_ROLE_NAMES = frozenset(role.value for role in CollectionMapRole)
+ESCAPE_SUPPRESS_ROLES = ("escape_suppress_1", "escape_suppress_2")
+VALID_MAP_ROLE_NAMES = (
+    frozenset(role.value for role in CollectionMapRole)
+    | frozenset(ESCAPE_SUPPRESS_ROLES)
+)
 
 
 def _normalize_action_policy(required_actions: Iterable[str] | None) -> frozenset[str]:
@@ -549,6 +554,7 @@ class ProgressStore:
                 and card_id in VALID_CARD_IDS
                 and role in VALID_MAP_ROLE_NAMES
                 and action in VALID_ACTION_NAMES
+                and (role not in ESCAPE_SUPPRESS_ROLES or action == "压制")
                 and state in valid_states
                 and (key == canonical or (
                     daily_key is None and key.startswith(canonical + "|attempt:")
@@ -762,6 +768,8 @@ class ProgressStore:
         temp_path.replace(self.path)
 
     def _remember_weekly_action(self, record: dict, source: str) -> None:
+        if str(record.get("map_role", "")) in ESCAPE_SUPPRESS_ROLES:
+            return
         key = "|".join(str(record[name]) for name in ("card_id", "map_role", "action"))
         self.state.weekly_actions[key] = {"source": source, "daily_key": record["daily_key"]}
 
@@ -1034,6 +1042,30 @@ class ProgressStore:
             CollectionActionState.BLOCKED.value,
         }
 
+    def has_unresolved_action_for(self, action: str) -> bool:
+        """Whether any card or role currently holds an ARMED/CLICKED/BLOCKED record."""
+        action_name = self._action_name(action)
+        state = self._require_state()
+        return any(
+            str(record.get("action", "")) == action_name
+            and str(record.get("state", "")) in {
+                CollectionActionState.ARMED.value,
+                CollectionActionState.CLICKED.value,
+                CollectionActionState.BLOCKED.value,
+            }
+            for record in state.action_records.values()
+        )
+
+    def next_escape_suppress_role(self, card_id: str) -> str | None:
+        """Return the next available daily escape-suppression slot for ``card_id``."""
+        if card_id not in VALID_CARD_IDS:
+            return None
+        for role in ESCAPE_SUPPRESS_ROLES:
+            record = self.get_action_record(card_id, role, "压制")
+            if record is None or str(record.get("state", "")) == CollectionActionState.VOID.value:
+                return role
+        return None
+
     def collection_recovery_targets(
         self, card_id: str, required_actions: Iterable[str] | None = None,
     ) -> set[str]:
@@ -1157,6 +1189,10 @@ class ProgressStore:
             raise ValueError(f"invalid collection card: {card_id}")
         role = self._role_name(map_role)
         action_name = self._action_name(action)
+        if role not in VALID_MAP_ROLE_NAMES:
+            raise ValueError(f"invalid collection map role: {role}")
+        if role in ESCAPE_SUPPRESS_ROLES and action_name != "压制":
+            raise ValueError(f"escape suppress role only accepts 压制: {role}/{action_name}")
         key = self.action_key(card_id, role, action_name)
         existing = state.action_records.get(key)
         if existing is not None:
