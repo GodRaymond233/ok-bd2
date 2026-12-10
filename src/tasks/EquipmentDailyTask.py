@@ -406,7 +406,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _reconcile_submission(self, step, evidence):
         if step == REFINE_STEP:
-            return self._confirm_refinement(evidence.get("remaining"))
+            return self._confirm_refinement(evidence.get("before"))
         if evidence.get("mode") == ENHANCE_MODE:
             return self._confirm_enhancement(evidence)
         before = evidence.get("inventory")
@@ -875,7 +875,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.operate_click(*detail.detail_refine, name="打开精炼装备分数", after_sleep=0.6)
             try:
                 refine = self._wait_equipment(
-                    lambda screen: screen.refine_maxed or screen.refine_once is not None
+                    lambda screen: screen.refine_maxed or screen.refine_ready is not None
                 )
             except RefinementConflict as error:
                 self.info_set(REFINE_STEP, str(error))
@@ -895,14 +895,15 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return False
         if equipment_daily_cycle() != cycle:
             return False
-        costs, point = refine.refine_once
-        remaining = [balance - cost for balance, cost in zip(refine.refine_balances, costs)]
-        if min(remaining) < 0:
-            self.info_set(REFINE_STEP, "精炼粉末或金币不足")
-            return False
-        self._record_step(REFINE_STEP, cycle, "pending", {"remaining": remaining}, attempt=attempt)
+        # 不再核对所需材料数量和金币消耗：读数稍有出入就会误判而放弃。精炼页和亮着的
+        # 按钮确认后直接精炼，之后以粉末、金币余额都比点击前减少为准。
+        point = refine.refine_ready
+        self._record_step(
+            REFINE_STEP, cycle, "pending", {"before": list(refine.refine_balances)},
+            attempt=attempt,
+        )
         self._submit_equipment_click(REFINE_STEP, cycle, refine, point, "精炼一次")
-        return self._confirm_refinement(remaining)
+        return self._confirm_refinement(refine.refine_balances)
 
     def _wait_gear_detail(self):
         detail = self._wait_equipment(lambda view: view.detail_refine is not None)
@@ -1026,14 +1027,14 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             refinement_value("背包与精炼徽章", [expected_score, *scores])
         return tuple(scores)
 
-    def _confirm_refinement(self, remaining):
+    def _confirm_refinement(self, before):
         if (
-            not isinstance(remaining, list)
-            or len(remaining) != 2
-            or any(type(amount) is not int or amount < 0 for amount in remaining)
+            not isinstance(before, (list, tuple))
+            or len(before) != 2
+            or any(type(amount) is not int or amount < 0 for amount in before)
         ):
             return False
-        expected = tuple(remaining)
+        before = tuple(before)
         matching_frames = 0
 
         def check(screen):
@@ -1054,12 +1055,16 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     balances = EquipmentScreen(screen.frame, boxes).refine_currency_amounts()
                     if balances is not None:
                         break
-            matching_frames = matching_frames + 1 if balances == expected else 0
+            spent = balances is not None and all(a < b for a, b in zip(balances, before))
+            matching_frames = matching_frames + 1 if spent else 0
             return matching_frames >= 2
 
         verified = self._wait_equipment(check, timeout=12.0) is not None
         if verified:
-            self.info_set("精炼扣款复核", f"已复核粉末余量 {expected[0]}、金币余量 {expected[1]}")
+            self.info_set(
+                "精炼扣款复核",
+                f"点击前粉末余量 {before[0]}、金币余量 {before[1]}，均已减少",
+            )
         return verified
 
     def _leave_refinement(self, screen):

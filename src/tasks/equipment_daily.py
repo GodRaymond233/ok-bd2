@@ -72,6 +72,8 @@ REFINE_SCORE_BOUNDS = ((0.875, 0.226, 0.935, 0.292), (0.738, 0.719, 0.803, 0.775
 REFINE_SCORE_TEXT_BOUNDS = ((0.896, 0.226, 0.912, 0.292), REFINE_SCORE_BOUNDS[1])
 REFINE_MATERIAL_LABEL = r"所需材料([1-9]\d*)?"
 REFINE_MATERIAL_BOUNDS = (0.71, 0.80, 0.789, 0.874)
+# 「精炼」与消耗金币可能被 OCR 读成两个词，也可能连成一个「精炼80」。
+REFINE_BUTTON_BOUNDS = (0.78, 0.90, 0.91, 0.97)
 MAX_REFINABLE_SCORE = 23
 # 装备背包筛选按钮与「装备筛选」弹窗内的固定相对坐标（只点「确认」，绝不点「保存」）。
 FILTER_BUTTON_POINT = (0.8915, 0.0930)
@@ -110,7 +112,7 @@ def equipment_ready_for_season_pass() -> bool:
         attempt
         and attempt == after.get("attempt")
         and before.get("inventory")
-        and after.get("remaining")
+        and after.get("before")
         and dismantle.get("time", float("inf")) < refine.get("time", 0)
     )
 
@@ -616,17 +618,20 @@ class EquipmentScreen:
         return bool(maxed)
 
     @property
-    def refine_once(self):
+    def refine_button(self):
+        """亮着的「精炼」按钮位置；按钮未亮或不在精炼页时为 None。"""
+        if not self.refinement_page:
+            return None
+        point = self.find(r"精炼[^0-9]{0,3}(?:[0-9]+)?", REFINE_BUTTON_BOUNDS)[1]
+        return point if point and self._light_button(point) else None
+
+    @property
+    def refine_ready(self):
+        """精炼页、余额和亮着的精炼按钮都已确认，可以点一次精炼。"""
         if self.refine_balances is None:
             return None
-        score, _ = self.find(r"装备分数.*", (0.58, 0.22, 0.71, 0.29))
-        material = self.matches(REFINE_MATERIAL_LABEL, REFINE_MATERIAL_BOUNDS)
-        quantities = self.matches(r"([1-9]\d*)", (0.787, 0.80, 0.847, 0.874))
-        powder = refinement_value("精炼材料", (int(m[1]) for m, _ in material + quantities if m[1]))
-        gold, point = self.find(r"精炼[^\d]{0,4}([1-9]\d*)", (0.78, 0.90, 0.91, 0.97))
-        if score and material and powder and gold and self._light_button(point):
-            return (powder, int(gold.group(1))), point
-        return None
+        return self.refine_button
+
 
 
 def grid_blank_rows(frame):

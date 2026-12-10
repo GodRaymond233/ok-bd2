@@ -509,21 +509,63 @@ class EquipmentFlowTest(unittest.TestCase):
         task._read_equipment()
         self.assertTrue(all(c.kwargs.get("name") is None for c in task.ocr.call_args_list[1:]))
 
+    def test_refine_button_accepts_split_or_glued_cost_and_requires_a_lit_button(self):
+        # 2026-12-10 实机：同一个小圆钮有时读成「精炼」「80」两个词，有时连成「精炼80」，
+        # 旧逻辑只认前一种，结果在精炼页白白放弃。现在只认按钮位置和它是亮着的。
+        def page(*button):
+            return equipment_screen((("精炼装备分数", 0.194, 0.048), *REFINEMENT_RESULT_LABELS[:2],
+                                     *button))
+
+        for labels, ready in (
+            ((("精炼", 0.8385, 0.928), ("80", 0.8525, 0.928)), True),
+            ((("精炼80", 0.8385, 0.928),), True),
+            ((("精炼80", 0.8385, 0.928), ("30", 0.807, 0.839)), True),
+            ((("连续精炼", 0.688, 0.928),), False),
+        ):
+            with self.subTest(labels=labels):
+                self.assertEqual(ready, page(*labels).refine_ready is not None)
+        dim = page(("精炼80", 0.8385, 0.928))
+        dim.frame = np.full((1080, 1920, 3), 60, dtype=np.uint8)
+        self.assertIsNone(dim.refine_ready)
+
+    def test_refinement_confirmation_needs_both_balances_to_drop(self):
+        # 点击后不再核对扣掉的精确数量，只要求粉末、金币都比点击前少，连续两帧一致。
+        for views, expected in (
+            ([("1,063,912", 0.815, 0.053), ("6,091,287", 0.903, 0.053)], True),
+            ([("1,094,483", 0.815, 0.053), ("6,091,287", 0.903, 0.053)], False),
+            ([("1,063,912", 0.815, 0.053), ("6,091,367", 0.903, 0.053)], False),
+        ):
+            with self.subTest(expected=expected, views=views):
+                task = self.task()
+                task._read_equipment = Mock(
+                    side_effect=lambda: equipment_screen(
+                        (("精炼装备分数", 0.194, 0.048), *views)
+                    )
+                )
+                from tests.helpers import FakeClock
+
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                with patch("src.tasks.EquipmentDailyTask.monotonic", clock):
+                    self.assertEqual(
+                        expected, task._confirm_refinement([1094483, 6091367])
+                    )
+
     def test_refinement_confirmation_retries_the_top_center_balance_layout(self):
         task = self.task()
         page = equipment_screen((("精炼装备分数", 0.194, 0.048),))
         task._read_equipment = Mock(return_value=page)
         task.ocr = Mock(return_value=[
             SimpleNamespace(
-                name="1,015,101", x=0.4635 * 1920 - 12, y=0.0514 * 1080 - 8, width=24, height=16
+                name="984,871", x=0.4635 * 1920 - 12, y=0.0514 * 1080 - 8, width=24, height=16
             ),
             SimpleNamespace(
-                name="3,391,827", x=0.5526 * 1920 - 12, y=0.0523 * 1080 - 8, width=24, height=16
+                name="3,391,747", x=0.5526 * 1920 - 12, y=0.0523 * 1080 - 8, width=24, height=16
             ),
         ])
-        self.assertTrue(task._confirm_refinement([1015101, 3391827]))
+        self.assertTrue(task._confirm_refinement([1015101, 3391828]))
         self.assertEqual(
-            "已复核粉末余量 1015101、金币余量 3391827",
+            "点击前粉末余量 1015101、金币余量 3391828，均已减少",
             [c.args[1] for c in task.info_set.call_args_list if c.args[0] == "精炼扣款复核"][-1],
         )
 
@@ -562,7 +604,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 else:
                     task._apply_refinement_filter.assert_not_called()
 
-    def test_refine_once_requires_matching_scores_cost_and_exclusive_detail(self):
+    def test_refine_once_requires_matching_scores_and_exclusive_detail(self):
         grid = equipment_screen((
             ("装备766/814", 0.20, 0.05), ("一键分解", 0.89, 0.93),
             ("24", 0.65, 0.20), ("22", 0.71, 0.20), ("12", 0.83, 0.20),
@@ -595,10 +637,10 @@ class EquipmentFlowTest(unittest.TestCase):
             ((exclusive, button), [], good, "22", False),
             ((marker, ("专用装备", 0.61, 0.54), button), [], good, "22", False),
             ((marker, ("基本能力+8", 0.284, 0.51), button), [], good, "22", False),
-            ((marker, exclusive, button), ["22"], conflict, "22", False),
+            ((marker, exclusive, button), ["22"], conflict, "22", True),
         ):
             with self.subTest(
-                detail=detail_labels, upper=upper, lower=lower, material_conflict=first is conflict
+                detail=detail_labels, upper=upper, lower=lower, unreadable_cost=first is conflict
             ):
                 task = self.task()
                 detail = equipment_screen(detail_labels)
@@ -624,7 +666,7 @@ class EquipmentFlowTest(unittest.TestCase):
                             REFINE_STEP,
                             "cycle",
                             "pending",
-                            {"remaining": [321551, 2820003]},
+                            {"before": [321581, 2820083]},
                             attempt=None,
                         )
 
@@ -808,15 +850,15 @@ class EquipmentFlowTest(unittest.TestCase):
         task = self.task()
         scope = "1.0"
         with patch("src.tasks.equipment_daily.equipment_daily_cycle", return_value=scope):
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="a")
+            task._record_step(REFINE_STEP, scope, "done", {"before": [10, 20]}, attempt="a")
             task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="a")
             self.assertFalse(equipment_ready_for_season_pass())
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="b")
+            task._record_step(REFINE_STEP, scope, "done", {"before": [10, 20]}, attempt="b")
             self.assertFalse(equipment_ready_for_season_pass())
             task._record_step(DISMANTLE_STEP, scope, "done", {"skipped": True}, attempt="b")
             self.assertFalse(equipment_ready_for_season_pass())
             task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="c")
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="c")
+            task._record_step(REFINE_STEP, scope, "done", {"before": [10, 20]}, attempt="c")
             self.assertTrue(equipment_ready_for_season_pass())
 
     def test_pending_dismantle_requires_result_and_inventory_delta_before_refinement(self):
@@ -888,12 +930,15 @@ class EquipmentFlowTest(unittest.TestCase):
     def test_pending_refinement_reconciles_two_balances_before_opening_a_new_round(self):
         from tests.helpers import FakeClock
 
-        evidence = {"remaining": [321581, 2820083]}
-        good = equipment_screen(REFINEMENT_RESULT_LABELS)
+        evidence = {"before": [321581, 2820083]}
+        # 点击前余额是 321,581 / 2,820,083：扣款后两个数都应变小；只少一个或没变都不算。
+        spent = equipment_screen((("301,581", .815, .053), ("2,819,983", .903, .053),
+                                  *REFINEMENT_RESULT_LABELS[2:]))
         missing = equipment_screen(REFINEMENT_RESULT_LABELS[1:])
-        wrong = equipment_screen((("321,580", .815, .053), *REFINEMENT_RESULT_LABELS[1:]))
+        unchanged = equipment_screen(REFINEMENT_RESULT_LABELS)
         for cycle, views, expected in (
-            ("1.0", [good, wrong, missing, good], True), ("2.0", [wrong], False),
+            ("1.0", [unchanged, spent, missing, spent, spent], True),
+            ("2.0", [unchanged], False),
         ):
             with self.subTest(cycle=cycle):
                 task = self.task()
@@ -904,7 +949,7 @@ class EquipmentFlowTest(unittest.TestCase):
                     leave.assert_not_called()
                 task._refine_once = Mock()
                 task._read_equipment = Mock(
-                    side_effect=iter(views) if expected else None, return_value=wrong)
+                    side_effect=iter(views) if expected else None, return_value=unchanged)
                 task.ocr = Mock(return_value=[
                     SimpleNamespace(name=text, x=x*1920-12, y=y*1080-8, width=24, height=16)
                     for text, x, y in REFINEMENT_RESULT_LABELS[:2]
@@ -920,7 +965,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 self.assertEqual(("done" if expected else "pending", evidence),
                                  (record["state"], record["evidence"]))
                 if expected:
-                    self.assertEqual(4, task._read_equipment.call_count)
+                    self.assertEqual(len(views), task._read_equipment.call_count)
                     task.ocr.assert_called_once()
                     self.assertIs(missing.frame, task.ocr.call_args.kwargs["frame"])
                 else:
