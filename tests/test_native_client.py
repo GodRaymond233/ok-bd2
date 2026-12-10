@@ -757,6 +757,9 @@ class NativeWidgetsTest(unittest.TestCase):
             tab.rows["每日结算"].click()
             self.assertIsInstance(tab.form, ConfigForm)
             self.assertIsInstance(tab.follow_up_form, ConfigForm)
+            self.assertIs(tab.follow_up_section, tab.task_layout.itemAt(0).widget())
+            self.assertIs(tab.form_section, tab.task_layout.itemAt(1).widget())
+            self.assertIs(tab.form_section, tab.form.parentWidget())
             self.assertEqual(
                 ["竞技场战斗倍数", "PVP 后台模式", "后台 PVP 最长等待分钟"],
                 tab.follow_up_form.config_keys,
@@ -796,6 +799,7 @@ class NativeWidgetsTest(unittest.TestCase):
                 tab.run_task_button.click()
             self.assertEqual([settle, settle], [c.args[0] for c in controller.start.call_args_list])
             tab.routine_row.click()
+            self.assertIsNone(tab.form_section)
             self.assertIsNone(tab.follow_up_form)
             self.assertIsNone(tab.follow_up_section)
 

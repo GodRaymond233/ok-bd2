@@ -542,6 +542,7 @@ class DailyTab(CustomTab):
         self.selected = None
         self.rows = {}
         self.form = None
+        self.form_section = None
         self.follow_up_form = None
         self.follow_up_section = None
         self.form_key = None
@@ -904,7 +905,11 @@ class DailyTab(CustomTab):
         return self.executor.get_task_by_class(child_entry.task_class)
 
     def drop_form(self):
-        if self.form is not None:
+        if self.form_section is not None:
+            self.task_layout.removeWidget(self.form_section)
+            self.form_section.hide()
+            self.form_section.deleteLater()
+        elif self.form is not None:
             self.task_layout.removeWidget(self.form)
             self.form.hide()
             self.form.deleteLater()
@@ -913,6 +918,7 @@ class DailyTab(CustomTab):
             self.follow_up_section.hide()
             self.follow_up_section.deleteLater()
         self.form = None
+        self.form_section = None
         self.follow_up_form = None
         self.follow_up_section = None
         self.form_key = None
@@ -959,7 +965,6 @@ class DailyTab(CustomTab):
                 changed = getattr(editor, "value_changed", None)
                 if changed is not None:
                     changed.connect(self.schedule_refresh)
-        self.task_layout.insertWidget(0, form)
         self.form = form
         if editable and follow_up_editable:
             follow_up_cls = follow_up_entry.task_class.__name__
@@ -997,11 +1002,27 @@ class DailyTab(CustomTab):
                 )
                 section_layout.addWidget(heading)
                 section_layout.addWidget(follow_up_form)
-                self.task_layout.insertWidget(1, section)
+                self.task_layout.insertWidget(0, section)
                 self.follow_up_section = section
                 self.follow_up_form = follow_up_form
+
+                primary_section = QWidget(self.task_contents)
+                primary_layout = QVBoxLayout(primary_section)
+                primary_layout.setContentsMargins(0, 0, 0, 0)
+                primary_layout.setSpacing(8)
+                primary_heading = Label(
+                    tr(str(getattr(task, "name", key))),
+                    "section",
+                    primary_section,
+                )
+                primary_layout.addWidget(primary_heading)
+                primary_layout.addWidget(form)
+                self.task_layout.insertWidget(1, primary_section)
+                self.form_section = primary_section
             else:
                 follow_up_form.deleteLater()
+        if self.form_section is None:
+            self.task_layout.insertWidget(0, form)
         self.form_key = form_key
 
     def add_row(self, item, task_class):
