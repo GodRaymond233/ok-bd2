@@ -478,6 +478,37 @@ class EquipmentFlowTest(unittest.TestCase):
         # 两套布局同时在画面里时仍以右上角为准，保持旧客户端行为。
         self.assertEqual((321581, 2820083), both.refine_currency_amounts())
 
+    def test_refine_page_rereads_glued_powder_and_gold_balances_separately(self):
+        # 2026-12-10 实机：粉末涨到 7 位后两个余额挨在一起，全屏 OCR 读成一串数字，
+        # 精炼页面状态因此无法确认。现在把粉末、金币两个区域分别裁开重读。
+        task = self.task()
+        task.capture_frame = Mock(return_value=np.full((1080, 1920, 3), 220, dtype=np.uint8))
+
+        def box(name, x, y, width=24):
+            return [SimpleNamespace(name=name, x=x * 1920 - width / 2, y=y * 1080 - 8,
+                                    width=width, height=16)]
+
+        def ocr(*, x=None, y=None, to_x=None, to_y=None, frame=None, name=None, **_):
+            if name is None:  # 全屏 OCR
+                return box("精炼装备分数", 0.194, 0.048) + box(
+                    "1,094,2106,041,447", 0.87, 0.053, width=300
+                )
+            powder = name == "精炼粉末余额"
+            # 每个区域里只重读自己那一个数（右上角布局），顶部中间布局里没有数。
+            center = 0.815 if powder else 0.903
+            if not x < center < to_x:
+                return []
+            return box("1,094,210" if powder else "6,041,447", center, 0.053)
+
+        task.ocr = Mock(side_effect=ocr)
+        screen = task._read_equipment()
+        self.assertTrue(screen.refinement_page)
+        self.assertEqual((1094210, 6041447), screen.refine_balances)
+        # 不是精炼页时不做这次重读，其他页面行为不变。
+        task.ocr = Mock(side_effect=lambda *a, **k: box("装备331/500", 0.20, 0.05))
+        task._read_equipment()
+        self.assertTrue(all(c.kwargs.get("name") is None for c in task.ocr.call_args_list[1:]))
+
     def test_refinement_confirmation_retries_the_top_center_balance_layout(self):
         task = self.task()
         page = equipment_screen((("精炼装备分数", 0.194, 0.048),))

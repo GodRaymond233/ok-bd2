@@ -107,6 +107,19 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         boxes = self.ocr(frame=frame, threshold=0.55, target_height=1080, log=False)
         self.info_set("装备页面 OCR", " ".join(box.name for box in boxes))
         screen = EquipmentScreen(frame, boxes)
+        if screen.refinement_page:
+            # 粉末余额涨到 7 位后和金币挨在一起，全屏 OCR 会把两个余额粘成一串数字。
+            # 这里把粉末、金币两个区域分别裁开重读，每个区域里只会出现一个数。
+            extra = []
+            for name, bounds in zip(
+                ("精炼粉末余额", "精炼金币余额"), zip(*REFINE_BALANCE_LAYOUTS)
+            ):
+                for left, top, right, bottom in bounds:
+                    extra.extend(self.ocr(
+                        x=left, y=top, to_x=right, to_y=bottom,
+                        frame=frame, threshold=0.55, name=name,
+                    ))
+            screen = EquipmentScreen(frame, [*boxes, *extra])
         if (screen.inventory is not None and screen.selected_items is not None
                 and not screen.selection_page):
             prompt = self.ocr(
