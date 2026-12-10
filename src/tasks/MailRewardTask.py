@@ -2,6 +2,7 @@
 import re
 from time import monotonic
 
+import cv2
 import numpy as np
 
 from src.icons import TaskIcon
@@ -16,6 +17,11 @@ MAIL_ICON = TemplateSpec(
     relative_roi=(.70, 0, 1, .13), threshold=.86, reference_scale=1.5,
 )
 MAIL_TABS = (("一般", "普通", "普通邮箱", "一般邮件"), ("商品", "商品邮箱", "商品邮件"))
+# 主页立绘的亮部可能压住邮箱图标的边角，使模板匹配低于阈值。图标在顶栏的位置固定，
+# 匹配不上时按这个固定位置兜底，随后仍以邮箱页面是否打开为准。
+MAIL_ICON_POINT = (.822, .0546)
+MAIL_ICON_PROOF = (.805, .035, .84, .075)
+MAIL_ICON_PROOF_LEVEL = 200.0
 
 
 def _button_brightness(frame, box):
@@ -45,6 +51,21 @@ def _mail_tabs(frame, labels):
         points.append((center_x, center_y))
         levels.append(np.percentile(pixels, (15, 50, 85)))
     return points, np.array(levels)
+
+
+def _mail_icon_fallback_point(frame):
+    """Return the fixed mail icon point when a bright icon is drawn there."""
+    height, width = frame.shape[:2]
+    left, top, right, bottom = MAIL_ICON_PROOF
+    top, bottom = round(top * height), round(bottom * height)
+    left, right = round(left * width), round(right * width)
+    patch = frame[top:bottom, left:right]
+    if not patch.size:
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    if np.percentile(gray, 92) < MAIL_ICON_PROOF_LEVEL:
+        return None
+    return MAIL_ICON_POINT
 
 
 class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
@@ -103,12 +124,16 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
             if not self._frame_confirms_home(frame, self.name):
                 return None
         match = self._match(frame, MAIL_ICON)
-        if not self._passes(match, MAIL_ICON):
-            return None
         height, width = frame.shape[:2]
-        self.operate_click(
-            match.center[0] / width, match.center[1] / height, name="打开邮箱", after_sleep=.8,
-        )
+        if self._passes(match, MAIL_ICON):
+            point = (match.center[0] / width, match.center[1] / height)
+            name = "打开邮箱"
+        else:
+            point = _mail_icon_fallback_point(frame)
+            if point is None:
+                return None
+            name = "打开邮箱-固定位置"
+        self.operate_click(*point, name=name, after_sleep=.8)
         return self._wait_mailbox()
 
     def _fail(self, stage):

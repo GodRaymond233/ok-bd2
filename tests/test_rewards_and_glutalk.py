@@ -439,6 +439,48 @@ class MissionRewardFlowTest(unittest.TestCase):
                     int(reaches_home and not ignore_switch), task.log_completion.call_count
                 )
 
+    def test_mail_icon_falls_back_to_its_fixed_home_point(self):
+        # 主页立绘的亮部压住邮箱图标边角时模板匹配会低于阈值，此时按顶栏固定位置打开。
+        from src.tasks.MailRewardTask import MAIL_ICON_POINT, _mail_icon_fallback_point
+
+        height, width = 1080, 1920
+        frame = np.full((height, width, 3), 235, np.uint8)
+        left, top = round(MAIL_ICON_POINT[0] * width - 18), round(MAIL_ICON_POINT[1] * height - 13)
+        frame[top : top + 26, left : left + 36] = 255
+        self.assertEqual(MAIL_ICON_POINT, _mail_icon_fallback_point(frame))
+        # 固定位置上没有亮色图标时不兜底，避免在别的页面乱点。
+        self.assertIsNone(_mail_icon_fallback_point(np.full((height, width, 3), 90, np.uint8)))
+
+        def task(frame, opens):
+            task = object.__new__(MailRewardTask)
+            task.name = "邮件测试"
+            task.config = {}
+            task.info_set = Mock()
+            task.sleep = Mock()
+            task._match = Mock(return_value=SimpleNamespace(score=-1.0, center=(0, 0)))
+            task._passes = Mock(return_value=False)
+            task._frame_confirms_home = Mock(return_value=True)
+            task._wait_mailbox = Mock(return_value=opens)
+            task.operate_click = Mock()
+            task.capture_frame = Mock(return_value=frame)
+            task.ocr = Mock(return_value=[])
+            return task
+
+        claimed = task(frame, (frame, []))
+        self.assertIsNotNone(claimed._open_mailbox())
+        claimed.operate_click.assert_called_once()
+        self.assertEqual(MAIL_ICON_POINT, claimed.operate_click.call_args.args)
+        # 点了固定位置却没打开邮箱：照旧报失败，不重复点击。
+        unopened = task(frame, None)
+        self.assertIsNone(unopened._open_mailbox())
+        self.assertEqual(1, unopened.operate_click.call_count)
+        # 不在主页时不做兜底。
+        elsewhere = task(frame, (frame, []))
+        elsewhere._frame_confirms_home = Mock(return_value=False)
+        elsewhere.prepare_home = Mock(return_value=False)
+        self.assertIsNone(elsewhere._open_mailbox())
+        elsewhere.operate_click.assert_not_called()
+
     def test_mail_tab_retry_relocates_only_on_a_confirmed_mailbox(self):
         frame = np.full((100, 200, 3), 100, np.uint8)
 
