@@ -243,8 +243,8 @@ WALK_LABEL_EDGES = {
     # 角色卡3的禁闭室没有传送阵，与地下秘密拍卖场之间需要徒步。
     ("Q_cp3", "battle_area_1", "battle_area_2"): (631, 333),
     ("Q_cp3", "battle_area_2", "battle_area_1"): (739, 563),
+    # 第18章与 YES-BD2 对齐：仅保留暗黑神殿→圣域单向徒步；圣域回暗黑神殿统一经艾琳。
     ("Q_sp18", "main_area", "battle_area_1"): None,
-    ("Q_sp18", "battle_area_1", "main_area"): None,
 }
 # These destinations have no active circle; approach through the registered walking edge.
 COLLECTION_CIRCLE_APPROACHES = {

@@ -223,6 +223,42 @@ class CollectionRunTest(unittest.TestCase):
                 self.assertTrue(collector.run((card,)).success)
                 nav.select_collection_card.assert_not_called()
 
+    def test_prepare_main_area_passes_current_target_only_on_initial_reset(self):
+        card = CARD_BY_ID["Q_sp18"]
+        sanctuary = card.targets[1]
+        with tempfile.TemporaryDirectory() as directory:
+            progress = ProgressStore(Path(directory) / "progress.json", lambda: NOW)
+            progress.load()
+            nav = collection_navigator()
+            nav.current_collection_target = Mock(return_value=sanctuary.key)
+            nav.advance_collection_map = Mock(
+                side_effect=[
+                    NavigationResult(False, ScreenState.SANDBOX, "初次移动失败"),
+                    NavigationResult(True, ScreenState.SANDBOX),
+                    NavigationResult(True, ScreenState.SANDBOX),
+                ]
+            )
+            collector = self.make_collector(progress, nav)
+            collector._ensure_search = Mock(
+                return_value=SearchCountdownSession((0, 0, 1, 1), 80),
+            )
+            collector._absorb_used_up = Mock(return_value=None)
+            collector._refresh_collection_quota = Mock(return_value=None)
+            collector._check_collection_skill_layout = Mock(return_value=None)
+            collector._use_actions = Mock(
+                side_effect=lambda actions, *, card_id, map_role, **_kw: (
+                    _seed_action_records(progress, card_id, map_role.value,
+                                         tuple(a.name for a in actions))
+                    or SkillExecutionResult(True)
+                )
+            )
+            result = collector.run((card,))
+            self.assertTrue(result.success, result.message)
+            self.assertEqual(2, nav.prepare_collection_main_area.call_count)
+            first_call, restart_call = nav.prepare_collection_main_area.call_args_list
+            self.assertEqual(sanctuary, first_call.kwargs.get("current_target"))
+            self.assertIsNone(restart_call.kwargs.get("current_target"))
+
     def test_insufficient_historical_quota_is_refreshed_after_entry_before_skipping(self):
         for limit in (40, 45, 75, 130):
             with self.subTest(limit=limit), tempfile.TemporaryDirectory() as directory:

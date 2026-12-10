@@ -426,6 +426,7 @@ class Collector(SkillExecutionMixin):
             reset = self.navigator.prepare_collection_main_area(
                 card.card_id,
                 via_hunting_ground=True,
+                current_target=current,
             )
             if not reset.success:
                 return CollectionResult(

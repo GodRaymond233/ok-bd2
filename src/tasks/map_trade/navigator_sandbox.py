@@ -1057,6 +1057,9 @@ class SandboxNavigationMixin:
         self, card: CardSpec, target: CollectionMapTarget, *, current_target=None,
     ) -> NavigationResult:
         self._collection_page_moves = TELEPORT_MAP_SEEK_LIMIT * 3
+        self._collection_navigation_escape_limit = (
+            getattr(self, "_field_escape_count", 0) + FIELD_ESCAPE_NAVIGATION_LIMIT
+        )
 
         def navigate():
             nonlocal current_target
@@ -1072,6 +1075,7 @@ class SandboxNavigationMixin:
             self._collection_navigation_entries = None
             self._collection_walk_edges = None
             self._collection_page_moves = None
+            self._collection_navigation_escape_limit = None
 
     def _navigate_collection_target_once(
         self, card, target, *, current_target=None,
@@ -1092,8 +1096,14 @@ class SandboxNavigationMixin:
                 (card.card_id, current_target.key, target.key) in WALK_LABEL_EDGES
                 or (card.card_id, current_target.key, target.key) in EVENT_WALK_EDGES
             )
-            # 徒步入口会在当前打开的地图上核对源标题，可直接复用采集器的路线起点。
-            current = current_target.key if known_walk else self.current_collection_target(card)
+            known_npc_return = returning_via_npc and current_target in card.targets
+            # 徒步入口会在当前打开的地图上核对源标题；经 NPC 返城到达后也会核实目标标题，
+            # 均可直接复用采集器已确认的起点，避免重复开关区域地图消耗逃脱无敌窗口。
+            current = (
+                current_target.key
+                if (known_walk or known_npc_return)
+                else self.current_collection_target(card)
+            )
             if current == target.key:
                 return NavigationResult(True, ScreenState.SANDBOX, f"已核实位于{target.title}")
             edge = (card.card_id, current, target.key)
@@ -1133,16 +1143,26 @@ class SandboxNavigationMixin:
         ready = self._restore_navigation_field()
         if not ready.success:
             return NavigationResult(False, ready.state, f"{failure}；{ready.message}")
-        current = self.current_collection_target(card)
+        current, opened_header = self._open_collection_target_map(card)
         if current == target.key:
+            if opened_header is not None and not self._close_field_map(opened_header):
+                return NavigationResult(
+                    False, ScreenState.UNKNOWN, f"{failure}；到达后关闭地图及箱庭稳定确认失败",
+                )
             return NavigationResult(True, ScreenState.SANDBOX, f"已核实到达{target.title}")
         origin = next((item for item in card.targets if item.key == current), None)
         if origin is not None and (
             (card.card_id, current, target.key) in WALK_LABEL_EDGES
             or (card.card_id, current, target.key) in EVENT_WALK_EDGES
         ):
-            walked = self._walk_to_collection_map(card, origin, target)
+            walked = self._walk_to_collection_map(
+                card, origin, target, opened_header=opened_header,
+            )
         else:
+            if opened_header is not None and not self._close_field_map(opened_header):
+                return NavigationResult(
+                    False, ScreenState.UNKNOWN, f"{failure}；关闭区域地图失败",
+                )
             walked = self._walk_to_circle_neighbour(card)
             if walked is None:
                 walked = self._walk_to_sandbox_teleport_interaction()
@@ -1158,7 +1178,7 @@ class SandboxNavigationMixin:
     def _return_home_via_town_npc(self, card, target, origin) -> NavigationResult:
         entry = TOWN_NAV_ENTRIES[card.card_id]
         self._status("导航恢复", f"{card.card_id}；优先快速移动={entry}返城")
-        travelled = self._travel_via_nav_menu(entry)
+        travelled = self._travel_via_nav_menu(entry, field_confirmed=True)
         actual = self._collection_field_title() if travelled == entry else None
         if actual is not None and self._target_keys_in_text(card, normalize_text(actual)) == (
             target.key,
@@ -1171,16 +1191,24 @@ class SandboxNavigationMixin:
         if not ready.success:
             failure += f"；{ready.message}"
         else:
-            current = self.current_collection_target(card)
+            current, opened_header = self._open_collection_target_map(card)
             if current == target.key:
+                if opened_header is not None and not self._close_field_map(opened_header):
+                    return NavigationResult(
+                        False, ScreenState.UNKNOWN, f"{failure}；到达后关闭地图及箱庭稳定确认失败",
+                    )
                 return NavigationResult(True, ScreenState.SANDBOX, f"已核实到达{target.title}")
             if current == origin.key and (
                 card.card_id, origin.key, target.key
             ) in WALK_LABEL_EDGES:
-                walked = self._walk_to_collection_map(card, origin, target)
+                walked = self._walk_to_collection_map(
+                    card, origin, target, opened_header=opened_header,
+                )
                 if walked.success:
                     return walked
                 failure += f"；徒步恢复：{walked.message}"
+            elif opened_header is not None:
+                self._close_field_map(opened_header)
         return NavigationResult(False, ready.state, failure)
 
 
@@ -1207,6 +1235,8 @@ class SandboxNavigationMixin:
         arrived = self._click_collection_destination(card, approach, context)
         if not arrived.success or approach == target:
             return arrived
+        if target == card.targets[0] and card.card_id in TOWN_NAV_ENTRIES:
+            return self._return_home_via_town_npc(card, target, approach)
         return self._walk_to_collection_map(card, approach, target)
 
 
@@ -2035,12 +2065,15 @@ class SandboxNavigationMixin:
 
     def prepare_collection_main_area(
         self, card_id: str, *, via_hunting_ground: bool = False,
+        current_target: CollectionMapTarget | None = None,
     ) -> NavigationResult:
         """Recover the registered starting map and verify the actual arrival."""
         card = CARD_BY_ID.get(card_id)
         if card is None or not card.collectable:
             return NavigationResult(False, ScreenState.UNKNOWN, f"非跑图卡带：{card_id}")
-        return self._navigate_collection_target(card, card.targets[0])
+        return self._navigate_collection_target(
+            card, card.targets[0], current_target=current_target,
+        )
 
 
     def advance_collection_map(
@@ -2266,6 +2299,7 @@ class SandboxNavigationMixin:
                     walk = self._walk_state(frame, field_confirmed=True) if stop_walk else "idle"
                     field_hits = field_hits + 1 if walk == "idle" else 0
                     if field_hits >= AUTO_MOVE_IDLE_READS:
+                        self._field_escape_count = getattr(self, "_field_escape_count", 0) + 1
                         return frame
                     if walk == "moving":
                         self._cancel_walk()
@@ -2640,6 +2674,20 @@ class SandboxNavigationMixin:
             f"传送阵地图左右翻页都未找到{target.title}：last={start.raw_text or '-'}",
         )
 
+    def _open_collection_target_map(
+        self, card: CardSpec,
+    ) -> tuple[str | None, str | None]:
+        """Open the area map once and resolve its target key while keeping the map open."""
+        if "current_collection_target" in self.__dict__:
+            return self.current_collection_target(card), None
+        if not self.ensure_small_minimap():
+            return None, None
+        header = self._open_field_map()
+        keys = self._target_keys_in_text(card, header) if header is not None else ()
+        key = keys[0] if len(keys) == 1 else None
+        self._status("区域地图", f"当前位置 {header or '-'} -> {key or '-'}")
+        return key, header
+
     def current_collection_target(self, card: CardSpec) -> str | None:
         header = self._collection_field_title()
         keys = self._target_keys_in_text(card, header) if header is not None else ()
@@ -2768,7 +2816,7 @@ class SandboxNavigationMixin:
         ))
         return "离开" in text and any(word in text for word in ("自动狩猎", "更改"))
 
-    def _travel_via_nav_menu(self, *entries: str) -> str | None:
+    def _travel_via_nav_menu(self, *entries: str, field_confirmed: bool = False) -> str | None:
         """The minimap's ≡ menu -> the first of ``entries`` it lists (狩猎场,
         or a town NPC such as 艾琳) -> 确认, then the field once the trip (and
         any walk after it) ends.  The entry travelled to, or None."""
@@ -2782,88 +2830,141 @@ class SandboxNavigationMixin:
             attempted.update(entries)
         wanted = "、".join(entries)
         self._navigation_failure = ""
-        ready = self._restore_navigation_field()
-        if not ready.success:
-            self._navigation_failure = ready.message
-            return None
-        if HUNTING_GROUND_NAV_ENTRY in entries and self._hunting_ground_field():
-            self._status("导航状态", "已确认狩猎场，直接寻找当前场地的传送阵")
-            return HUNTING_GROUND_NAV_ENTRY
-        choice = None
-        for attempt in range(NAV_MENU_OPEN_ATTEMPTS):
-            if not self.vision.click_template(
-                MERCHANT_NAV_GUIDE_TEMPLATE, timeout=MERCHANT_NAV_GUIDE_TIMEOUT, after_sleep=0.8
-            ):
-                frame = self.vision.capture()
-                state = self.classify(frame)
-                if state != ScreenState.SANDBOX:
-                    if state == ScreenState.UNKNOWN and not self._black_frame(frame):
-                        recovered = self._recover_navigation_battle(frame)
-                        if recovered is not None:
-                            if recovered.success:
-                                self._navigation_menu_open = False
-                                continue
-                            self._navigation_failure = recovered.message
-                            break
-                    self._navigation_failure = "未确认箱庭导航入口，未执行点击"
-                    break
-                self.task.operate_click(
-                    FIELD_NAV_MENU_REFERENCE_POINT[0] / FHD_1080.width,
-                    FIELD_NAV_MENU_REFERENCE_POINT[1] / FHD_1080.height,
-                    after_sleep=0.8,
-                )
-            self._navigation_menu_open = True
-            choice = self._nav_menu_choice(entries)
-            if choice is not None:
-                break
-            # 菜单按钮是开关；列表文字仍在时不能再次点击入口。
-            frame = self.vision.capture()
-            _, menu_text = self._nav_menu_entries(frame, entries, ocr_scale=2.0)
-            if menu_text:
-                break
-            guide = self.vision.match(frame, MERCHANT_NAV_GUIDE_TEMPLATE)
-            if not self.vision.passes(guide, MERCHANT_NAV_GUIDE_TEMPLATE):
-                break
-            self._status("导航状态", f"导航列表未打开（{attempt + 1}/{NAV_MENU_OPEN_ATTEMPTS}）")
-        if choice is None:
-            self._navigation_failure = self._navigation_failure or f"导航菜单未稳定读到{wanted}"
-            self.task.log_warning(f"跑图：{self._navigation_failure}。")
-            return None
-        entry, point, shape = choice
-        for attempt in range(NAV_DESTINATION_ATTEMPTS):
-            self.vision.click_client(point, shape, after_sleep=0.8)
-            outcome = self._confirm_travel(entry)
-            if outcome != "menu":
-                break
-            if attempt + 1 == NAV_DESTINATION_ATTEMPTS:
-                break
-            choice = self._nav_menu_choice((entry,))
-            if choice is None:
-                break
-            _, point, shape = choice
-        if outcome != "moving":
-            self._navigation_failure = f"前往{entry}确认失败：{outcome}"
-            return None
-        self._navigation_menu_open = False
-        arrived = self._wait_for_field_hud(
-            timeout=self._loading_timeout(),
-            interval=0.5,
-            success_message=entry,
-            failure_message=f"前往{entry}后未确认箱庭",
-            retreat_field_battle=True,
-        ).success
-        if not arrived:
-            self._navigation_failure = f"前往{entry}后未确认箱庭"
-            return None
-        # An NPC entry walks on to the NPC after the loading screen.
-        walk_state = self._wait_auto_move_finished(SANDBOX_NAVIGATION_WALK_TIMEOUT)
-        if walk_state != "done":
-            self._navigation_failure = (
-                f"前往{entry}：{WALK_PATROL_LIMIT_MESSAGE}" if walk_state == "patrol_limit"
-                else f"前往{entry}的自动移动超时"
+        for travel_attempt in range(2):
+            skip_restore = (
+                field_confirmed
+                and travel_attempt == 0
+                and not getattr(self, "_navigation_menu_open", False)
+                and self.classify(self.vision.capture()) == ScreenState.SANDBOX
             )
-            return None
-        return entry
+            if not skip_restore:
+                ready = self._restore_navigation_field()
+                if not ready.success:
+                    self._navigation_failure = ready.message
+                    return None
+            if HUNTING_GROUND_NAV_ENTRY in entries and self._hunting_ground_field():
+                self._status("导航状态", "已确认狩猎场，直接寻找当前场地的传送阵")
+                return HUNTING_GROUND_NAV_ENTRY
+            choice = None
+            for attempt in range(NAV_MENU_OPEN_ATTEMPTS):
+                if not self.vision.click_template(
+                    MERCHANT_NAV_GUIDE_TEMPLATE, timeout=MERCHANT_NAV_GUIDE_TIMEOUT, after_sleep=0.8
+                ):
+                    frame = self.vision.capture()
+                    state = self.classify(frame)
+                    if state != ScreenState.SANDBOX:
+                        if state == ScreenState.UNKNOWN and not self._black_frame(frame):
+                            recovered = self._recover_navigation_battle(frame)
+                            if recovered is not None:
+                                if recovered.success:
+                                    self._navigation_menu_open = False
+                                    continue
+                                self._navigation_failure = recovered.message
+                                break
+                        self._navigation_failure = "未确认箱庭导航入口，未执行点击"
+                        break
+                    self.task.operate_click(
+                        FIELD_NAV_MENU_REFERENCE_POINT[0] / FHD_1080.width,
+                        FIELD_NAV_MENU_REFERENCE_POINT[1] / FHD_1080.height,
+                        after_sleep=0.8,
+                    )
+                self._navigation_menu_open = True
+                choice = self._nav_menu_choice(entries)
+                if choice is not None:
+                    break
+                # 菜单按钮是开关；列表文字仍在时不能再次点击入口。
+                frame = self.vision.capture()
+                _, menu_text = self._nav_menu_entries(frame, entries, ocr_scale=2.0)
+                if menu_text:
+                    break
+                guide = self.vision.match(frame, MERCHANT_NAV_GUIDE_TEMPLATE)
+                if not self.vision.passes(guide, MERCHANT_NAV_GUIDE_TEMPLATE):
+                    break
+                self._status(
+                    "导航状态", f"导航列表未打开（{attempt + 1}/{NAV_MENU_OPEN_ATTEMPTS}）",
+                )
+            if choice is None:
+                self._navigation_failure = self._navigation_failure or f"导航菜单未稳定读到{wanted}"
+                self.task.log_warning(f"跑图：{self._navigation_failure}。")
+                return None
+            entry, point, shape = choice
+            escapes_before = getattr(self, "_field_escape_count", 0)
+            for attempt in range(NAV_DESTINATION_ATTEMPTS):
+                self.vision.click_client(point, shape, after_sleep=0.8)
+                outcome = self._confirm_travel(entry)
+                if outcome != "menu":
+                    break
+                if attempt + 1 == NAV_DESTINATION_ATTEMPTS:
+                    break
+                choice = self._nav_menu_choice((entry,))
+                if choice is None:
+                    break
+                _, point, shape = choice
+
+            def can_retry_after_escape() -> bool:
+                if travel_attempt > 0:
+                    return False
+                limit = getattr(self, "_collection_navigation_escape_limit", None)
+                return limit is None or getattr(self, "_field_escape_count", 0) < limit
+
+            if outcome == "battle":
+                self._navigation_menu_open = False
+                frame = self.vision.capture()
+                recovered = self._recover_navigation_battle(frame)
+                if recovered is None:
+                    recovered = self._restore_navigation_field()
+                if not recovered.success:
+                    self._navigation_failure = recovered.message
+                    return None
+                if can_retry_after_escape():
+                    self._status(
+                        "导航状态", f"前往{entry}时遭遇战斗已逃脱，重新尝试前往{entry}",
+                    )
+                    continue
+                self._navigation_failure = f"前往{entry}途中遭遇战斗并已逃脱"
+                return None
+            if outcome != "moving":
+                self._navigation_failure = f"前往{entry}确认失败：{outcome}"
+                return None
+            self._navigation_menu_open = False
+            arrived = self._wait_for_field_hud(
+                timeout=self._loading_timeout(),
+                interval=0.5,
+                success_message=entry,
+                failure_message=f"前往{entry}后未确认箱庭",
+                retreat_field_battle=True,
+            ).success
+            if not arrived:
+                self._navigation_failure = f"前往{entry}后未确认箱庭"
+                return None
+            # 点选目的地瞬间黑屏入战会被 _confirm_travel 判为 moving，随后被
+            # _wait_for_field_hud 逃脱回原图；须按遭遇战重试而非误判已到达。
+            if getattr(self, "_field_escape_count", 0) > escapes_before:
+                if can_retry_after_escape():
+                    self._status(
+                        "导航状态", f"前往{entry}过图时遭遇战斗已逃脱，重新尝试前往{entry}",
+                    )
+                    continue
+                self._navigation_failure = f"前往{entry}过图时遭遇战斗并已逃脱"
+                return None
+            # An NPC entry walks on to the NPC after the loading screen.
+            walk_state = self._wait_auto_move_finished(SANDBOX_NAVIGATION_WALK_TIMEOUT)
+            if walk_state != "done":
+                self._navigation_failure = (
+                    f"前往{entry}：{WALK_PATROL_LIMIT_MESSAGE}" if walk_state == "patrol_limit"
+                    else f"前往{entry}的自动移动超时"
+                )
+                return None
+            if getattr(self, "_field_escape_count", 0) > escapes_before:
+                if can_retry_after_escape():
+                    self._status(
+                        "导航状态", f"前往{entry}自动移动时遭遇战斗已逃脱，重新尝试前往{entry}",
+                    )
+                    continue
+                self._navigation_failure = f"前往{entry}自动移动时遭遇战斗并已逃脱"
+                return None
+            return entry
+        return None
 
     def _nav_menu_choice(
         self, entries: tuple[str, ...]
@@ -2964,16 +3065,23 @@ class SandboxNavigationMixin:
         card: CardSpec,
         current: CollectionMapTarget,
         target: CollectionMapTarget,
+        *,
+        opened_header: str | None = None,
     ) -> NavigationResult:
         """Walk through an area-map exit and confirm the destination by its title."""
         edge = (card.card_id, current.key, target.key)
         attempted = getattr(self, "_collection_walk_edges", None)
         if attempted is not None and edge in attempted:
+            if opened_header is not None:
+                self._close_field_map(opened_header)
             return NavigationResult(False, ScreenState.SANDBOX, "本次恢复已尝试该徒步出口")
-        if not self.ensure_small_minimap():
-            return NavigationResult(False, ScreenState.SANDBOX, "小地图放大状态未能切回")
+        if opened_header is None:
+            if not self.ensure_small_minimap():
+                return NavigationResult(False, ScreenState.SANDBOX, "小地图放大状态未能切回")
+            header = self._open_field_map()
+        else:
+            header = opened_header
         current_title = normalize_text(current.title)
-        header = self._open_field_map()
         for attempt in range(WALK_EXIT_ATTEMPTS):
             if header is None:
                 return NavigationResult(False, ScreenState.UNKNOWN, "未能打开区域地图")
@@ -3402,6 +3510,8 @@ class SandboxNavigationMixin:
                 state = self.classify(frame)
                 if state == ScreenState.LOADING or self._black_frame(frame):
                     return "moving"
+                if state == ScreenState.UNKNOWN and self._field_battle_visible(frame):
+                    return "battle"
                 guide = self.vision.match(frame, MERCHANT_NAV_GUIDE_TEMPLATE)
                 clear_field = (
                     not menu_text and state == ScreenState.SANDBOX
@@ -3428,5 +3538,6 @@ FIELD_BATTLE_PAUSE_POINT = (1792 / 1920, 52 / 1080)
 FIELD_RETREAT_TIMEOUT = 30.0
 FIELD_RETREAT_ATTEMPTS = 3
 FIELD_RETREAT_PAUSE_ATTEMPTS = 8
+FIELD_ESCAPE_NAVIGATION_LIMIT = 3
 
 TELEPORT_PAGE_ARROW_REFERENCE = {"left": (380, 520), "right": (1540, 520)}
