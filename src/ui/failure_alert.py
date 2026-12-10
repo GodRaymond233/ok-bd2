@@ -71,6 +71,13 @@ class FailureState(QObject):
     def mark_reported(self, run):
         self.resolve("reported", lambda r: r["run"] == run)
 
+    def mark_prompted(self, run):
+        rows = self.ledger["records"]
+        updated = [{**r, "prompted": True} if r["run"] == run and not r.get("prompted") else r
+                   for r in rows]
+        if updated != rows:
+            self.ledger["records"] = updated
+
     def supersede(self, task, finished):
         self.resolve("superseded", lambda r: r["task"] == task and r["time"] <= finished)
 
@@ -228,7 +235,7 @@ class FailureBanner(QFrame):
             self.summary.setAccessibleName(title)
             self.fit_width()
         rec = self.record
-        offer = bool(rec and rec["run"] not in self.prompted
+        offer = bool(rec and not rec.get("prompted") and rec["run"] not in self.prompted
                      and self.host.basic_global_config.get(FAILURE_PROMPT_OPTION, True))
         if offer and not self.prompt.isActive():
             self.prompt.start(300)
@@ -245,7 +252,7 @@ class FailureBanner(QFrame):
 
     def offer_report(self):
         rec = self.record
-        if not rec or rec["run"] in self.prompted or self.report.session:
+        if not rec or rec.get("prompted") or rec["run"] in self.prompted or self.report.session:
             return
         if not self.host.basic_global_config.get(FAILURE_PROMPT_OPTION, True):
             return
@@ -261,6 +268,7 @@ class FailureBanner(QFrame):
                 or any(d.isVisible() for d in self.host.findChildren(Dialog))):
             return
         self.prompted.add(rec["run"])
+        self.state.mark_prompted(rec["run"])
         self.state.evidence.report_action("prompt_offered", rec["run"])
         logs = tr("，含 incidents.log") if rec["has_incidents_log"] else ""
         retained = tr("已留存 {count} 张故障截图{logs}。").format(
