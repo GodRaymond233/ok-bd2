@@ -239,23 +239,32 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         parsed = remaining_encounters(text)
         if parsed is not None:
             return parsed
-        # Read the free and extra counts together, stopping at the title-bar X.
+        # Batch the full header phrase (stopping before the title-bar X) and the right-side
+        # digit crop under det=False so isolated single digits and "+N" extras both parse cleanly.
+        header_line = frame[
+            int(height * 0.228) : int(height * 0.276),
+            int(width * 0.62) : int(width * 0.77),
+        ]
         digit_crop = frame[
             int(height * 0.228) : int(height * 0.276),
             int(width * 0.728) : int(width * 0.782),
         ]
-        if not digit_crop.size:
+        crops = [img for img in (header_line, digit_crop) if img.size]
+        if not crops:
             return None
         try:
             ocr_lib = self.executor.ocr_lib()
-            reads = ocr_lib.ocr([digit_crop], det=False, cls=False)[0]
+            reads = ocr_lib.ocr(crops, det=False, cls=False)[0]
         except (FinishedException, TaskDisabledException):
             raise
         except Exception:
             logger.debug("格鲁TALK 相遇次数单字 OCR 失败", exc_info=True)
             return None
-        if reads:
-            raw, confidence = reads[0]
+        for raw, confidence in reads or ():
+            if confidence >= 0.75:
+                parsed = remaining_encounters(str(raw))
+                if parsed is not None:
+                    return parsed
             cleaned = str(raw).strip().rstrip(" xX×").lstrip("|｜丨 ").strip()
             if confidence >= 0.80 and re.fullmatch(r"[0-3０-３](?:\s*[+＋]\s*\d{1,2})?", cleaned):
                 return remaining_encounters(f"剩余相遇{cleaned}")
@@ -612,6 +621,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             self.info_set("页面判断", view.page)
             self._diagnose(view.diagnostics)
             remaining, unread = self._report_counters(text, frame=frame, boxes=boxes)
+            if remaining is not None:
+                unreadable_quota = 0
             if monotonic() >= end_at:
                 break
             action: TalkAction | None = None
@@ -727,8 +738,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                         return "failed"
                     unreadable_quota = 0
                     if remaining <= 0:
-                        self.info_set("状态", "相遇入口已出现，但未确认有剩余相遇次数，停止点击。")
-                        return "failed"
+                        self.info_set("状态", "今日剩余相遇 0，保留相遇入口并结束本轮。")
+                        return "exhausted"
                     if encounter_attempts >= 2:
                         self.info_set(
                             "状态", "相遇入口点击后未进入，请检查相遇条件；停止重复选择角色。",
@@ -796,10 +807,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
 
             if action is None:
+                in_progress = bool(
+                    clicks > 0
+                    or character_attempts or conversation_attempts
+                    or encounter_attempts or encounter_confirm_attempts
+                )
                 if (
                     view.page == "list"
                     and unread is not None and unread > 0
-                    and not conversation_attempts
+                    and not in_progress
                     and list_scrolls < LIST_SCROLL_MAX
                     and stable_list_scrolls < 2
                 ):
@@ -822,14 +838,13 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                         )
                         self.scroll_client(LIST_SCROLL_POINT, -3, count=2, after_sleep=0.55)
                         continue
-                if (
-                    remaining == 0 and (unread == 0 or unread is None)
-                    and not character_attempts and not conversation_attempts
-                    and not encounter_attempts and not encounter_confirm_attempts
-                ):
+                if remaining == 0 and (unread == 0 or unread is None) and not in_progress:
                     self.info_set("状态", "今日剩余相遇 0，且没有未读对话。")
                     return "idle"
-                if view.page == "list" and remaining is None and "剩余相遇" in text:
+                if (
+                    view.page == "list" and remaining is None
+                    and "剩余相遇" in text and not in_progress
+                ):
                     unreadable_quota += 1
                     if unreadable_quota >= 3:
                         self.info_set("状态", "相遇次数未读清，无法确认本轮完成。")
@@ -838,10 +853,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     continue
                 idle += 1
                 if idle >= idle_limit:
-                    if (
-                        character_attempts or conversation_attempts
-                        or encounter_attempts or encounter_confirm_attempts
-                    ):
+                    if in_progress:
                         # 2026-11-17 实机：最后一条回复点完后，游戏不再显示
                         # 「EPn.对话结束」标记，聊天窗口留在原地、右下角「发送
                         # 消息」控件消失，而顶部「未读消息」计数还没更新。旧逻辑
@@ -862,6 +874,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 continue
 
             reply_state = None
+            unreadable_quota = 0
             list_scrolls = 0
             last_list_sample = None
             stable_list_scrolls = 0
@@ -1042,6 +1055,11 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             result = self._advance_stage(stage, hard_deadline)
             if result in ("failed", "limit"):
                 return False
+            if result == "exhausted":
+                if self._click_total > before_clicks:
+                    completed += 1
+                    self.info_set("完成对话数", completed)
+                break
             already_home = result == "home"
             if self._click_total > before_clicks and result in ("ended", "home"):
                 rechecked_without_progress = False
