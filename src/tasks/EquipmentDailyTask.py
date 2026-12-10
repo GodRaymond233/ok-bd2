@@ -28,7 +28,6 @@ from src.tasks.equipment_daily import (
     GRID_CELL_SIZE,
     GRID_COLUMNS,
     MAX_REFINABLE_SCORE,
-    REFINE_BALANCE_LAYOUTS,
     REFINE_MODE_KEY,
     REFINE_MODE_OPTIONS,
     REFINE_MODE_RANDOM,
@@ -107,19 +106,6 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         boxes = self.ocr(frame=frame, threshold=0.55, target_height=1080, log=False)
         self.info_set("装备页面 OCR", " ".join(box.name for box in boxes))
         screen = EquipmentScreen(frame, boxes)
-        if screen.refinement_page:
-            # 粉末余额涨到 7 位后和金币挨在一起，全屏 OCR 会把两个余额粘成一串数字。
-            # 这里把粉末、金币两个区域分别裁开重读，每个区域里只会出现一个数。
-            extra = []
-            for name, bounds in zip(
-                ("精炼粉末余额", "精炼金币余额"), zip(*REFINE_BALANCE_LAYOUTS)
-            ):
-                for left, top, right, bottom in bounds:
-                    extra.extend(self.ocr(
-                        x=left, y=top, to_x=right, to_y=bottom,
-                        frame=frame, threshold=0.55, name=name,
-                    ))
-            screen = EquipmentScreen(frame, [*boxes, *extra])
         if (screen.inventory is not None and screen.selected_items is not None
                 and not screen.selection_page):
             prompt = self.ocr(
@@ -406,7 +392,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _reconcile_submission(self, step, evidence):
         if step == REFINE_STEP:
-            return self._confirm_refinement(evidence.get("before"))
+            # 精炼点击后不核对结果；旧记录仍带着点击前余额，同样视为已点击。
+            return evidence.get("clicked") is True or evidence.get("before") is not None
         if evidence.get("mode") == ENHANCE_MODE:
             return self._confirm_enhancement(evidence)
         before = evidence.get("inventory")
@@ -895,15 +882,13 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return False
         if equipment_daily_cycle() != cycle:
             return False
-        # 不再核对所需材料数量和金币消耗：读数稍有出入就会误判而放弃。精炼页和亮着的
-        # 按钮确认后直接精炼，之后以粉末、金币余额都比点击前减少为准。
+        # 不核对所需材料、金币消耗，点击后也不对比余额：读数稍有出入或重复都会误判而放弃。
+        # 精炼页和亮着的按钮确认后只点一次精炼，随后退出精炼页。
         point = refine.refine_ready
-        self._record_step(
-            REFINE_STEP, cycle, "pending", {"before": list(refine.refine_balances)},
-            attempt=attempt,
-        )
+        self._record_step(REFINE_STEP, cycle, "pending", {"clicked": True}, attempt=attempt)
         self._submit_equipment_click(REFINE_STEP, cycle, refine, point, "精炼一次")
-        return self._confirm_refinement(refine.refine_balances)
+        self.sleep(1.5)
+        return True
 
     def _wait_gear_detail(self):
         detail = self._wait_equipment(lambda view: view.detail_refine is not None)
@@ -1026,46 +1011,6 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         if not has_crop:
             refinement_value("背包与精炼徽章", [expected_score, *scores])
         return tuple(scores)
-
-    def _confirm_refinement(self, before):
-        if (
-            not isinstance(before, (list, tuple))
-            or len(before) != 2
-            or any(type(amount) is not int or amount < 0 for amount in before)
-        ):
-            return False
-        before = tuple(before)
-        matching_frames = 0
-
-        def check(screen):
-            nonlocal matching_frames
-            balances = screen.refine_balances
-            if balances is None and screen.refinement_page:
-                # 全屏 OCR 读不到时只放大余额条重读：右上角、顶部中间两套布局都试。
-                for powder_bounds, gold_bounds in REFINE_BALANCE_LAYOUTS:
-                    boxes = self.ocr(
-                        x=min(powder_bounds[0], gold_bounds[0]),
-                        y=min(powder_bounds[1], gold_bounds[1]),
-                        to_x=max(powder_bounds[2], gold_bounds[2]),
-                        to_y=max(powder_bounds[3], gold_bounds[3]),
-                        frame=screen.frame,
-                        threshold=0.55,
-                        name="精炼扣款余额复核",
-                    )
-                    balances = EquipmentScreen(screen.frame, boxes).refine_currency_amounts()
-                    if balances is not None:
-                        break
-            spent = balances is not None and all(a < b for a, b in zip(balances, before))
-            matching_frames = matching_frames + 1 if spent else 0
-            return matching_frames >= 2
-
-        verified = self._wait_equipment(check, timeout=12.0) is not None
-        if verified:
-            self.info_set(
-                "精炼扣款复核",
-                f"点击前粉末余量 {before[0]}、金币余量 {before[1]}，均已减少",
-            )
-        return verified
 
     def _leave_refinement(self, screen):
         def left_forge(view):

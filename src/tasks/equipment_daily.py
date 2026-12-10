@@ -60,13 +60,6 @@ GRID_COLUMNS = 8
 GRID_ROWS = 6
 EMPTY_CELL_MEAN = 45.0
 GEAR_BADGE_OFFSET = (0.02, 0.015)
-# 精炼页顶部的粉末/金币余额有两套布局：旧版贴右上角，新版在顶部中间
-# （2026-11-30 实机 2560x1440 上 1,015,101 与 3,391,827 居中排在标题行下方）。
-# 先读旧版位置，读不到再读中间位置：老客户端行为不变，新布局也能读到。
-REFINE_BALANCE_LAYOUTS = (
-    ((0.782, 0.026, 0.854, 0.079), (0.865, 0.026, 0.959, 0.079)),
-    ((0.434, 0.034, 0.500, 0.074), (0.520, 0.034, 0.596, 0.074)),
-)
 REFINE_SCORE_BOUNDS = ((0.875, 0.226, 0.935, 0.292), (0.738, 0.719, 0.803, 0.775))
 # Full-frame OCR can read the upper badge's purple left wing as a separate digit.
 REFINE_SCORE_TEXT_BOUNDS = ((0.896, 0.226, 0.912, 0.292), REFINE_SCORE_BOUNDS[1])
@@ -112,7 +105,7 @@ def equipment_ready_for_season_pass() -> bool:
         attempt
         and attempt == after.get("attempt")
         and before.get("inventory")
-        and after.get("before")
+        and after.get("clicked")
         and dismantle.get("time", float("inf")) < refine.get("time", 0)
     )
 
@@ -515,19 +508,6 @@ class EquipmentScreen:
         trace, _ = self.find(r"精炼痕迹\d*", (0.08, 0.899, 0.205, 0.966))
         return bool(score and material and trace)
 
-    @property
-    def refine_balances(self):
-        return self.refine_currency_amounts() if self.refinement_page else None
-
-    def refine_currency_amounts(self):
-        amount = r"([0-9]+(?:,[0-9]{3})*)"
-        for powder_bounds, gold_bounds in REFINE_BALANCE_LAYOUTS:
-            powder, _ = self.find(amount, powder_bounds)
-            gold, _ = self.find(amount, gold_bounds)
-            if powder and gold:
-                return tuple(int(match.group(1).replace(",", "")) for match in (powder, gold))
-        return None
-
     def refinement_score_badges(self):
         height, width = self.frame.shape[:2]
         for left, top, right, bottom in REFINE_SCORE_BOUNDS:
@@ -627,9 +607,7 @@ class EquipmentScreen:
 
     @property
     def refine_ready(self):
-        """精炼页、余额和亮着的精炼按钮都已确认，可以点一次精炼。"""
-        if self.refine_balances is None:
-            return None
+        """精炼页和亮着的精炼按钮已确认，可以点一次精炼。"""
         return self.refine_button
 
 
