@@ -57,49 +57,5 @@ def request_once(self, cmd, **kwargs):
         return reply, payload
 
 
-def _install_exit_logoff_guard():
-    """Only sign out the Windows child session on exit if this app created it."""
-    from ok.device.DeviceManager import DeviceManager
-
-    if not getattr(DeviceManager.end_child_session, "_bd2_ownership_guarded", False):
-        original_end = DeviceManager.end_child_session
-
-        def guarded_end_child_session(self):
-            if not getattr(self, "_bd2_owned_child_session", False):
-                self._child_session_ended = True
-                return
-            return original_end(self)
-
-        guarded_end_child_session._bd2_ownership_guarded = True
-        DeviceManager.end_child_session = guarded_end_child_session
-
-    try:
-        from ok.child_session import win_api
-        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
-    except Exception:
-        return
-
-    if not getattr(ChildSessionTab.start_session, "_bd2_ownership_guarded", False):
-        original_start = ChildSessionTab.start_session
-
-        def tracked_start_session(self):
-            existed = False
-            try:
-                existed = win_api.child_session_id() is not None
-            except Exception:
-                existed = False
-            result = original_start(self)
-            if not existed and (
-                getattr(self, "_starting", False)
-                or getattr(getattr(self, "view", None), "is_connected", False)
-            ):
-                self.device_manager._bd2_owned_child_session = True
-            return result
-
-        tracked_start_session._bd2_ownership_guarded = True
-        ChildSessionTab.start_session = tracked_start_session
-
-
 def enable_child_session_delivery_guard():
     AgentClient.request = request_once
-    _install_exit_logoff_guard()
