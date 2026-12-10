@@ -252,6 +252,21 @@ class SettlementFlowTest(unittest.TestCase):
         self.assertIsNone(footer_costs(view, reader))
         reader.assert_not_called()
 
+    def test_footer_costs_tracks_shifted_top_bar_rice_and_base_icons(self):
+        path = Path(__file__).parent / "fixtures/daily_settlement/three_costs.png"
+        frame = cv2.imread(str(path))
+        # Shift the top-bar base and rice icons left by 18px (1920x1080 -> ~14px at 1440x812),
+        # matching wider 3-digit balances such as 180/180 or 80,353.
+        for x0, x1 in ((1225, 1260), (1372, 1410)):
+            icon = frame[30:66, x0:x1].copy()
+            frame[30:66, x0:x1] = 20
+            frame[30:66, x0 - 18 : x1 - 18] = icon
+        labels = [box("每日结算", .18, .04), box(ROW_STONE, .18, .457),
+                  box("-键进行", .787, .948, .051)]
+        view = SettlementScreen(frame, labels)
+        reader = Mock(side_effect=[[("30", .99)], [("180", .99)], [("6", .99)]])
+        self.assertEqual(footer_costs(view, reader), {"base": 30, "rice": 180, "torch": 6})
+
     def setUp(self):
         class Task(DailySettlementTask):
             config = {}

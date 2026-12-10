@@ -6,6 +6,28 @@ import numpy as np
 from src.tasks.daily_settlement_vision import ROW_STONE, parse_amount
 
 
+def _top_bar_icon_center(frame, key):
+    cy = round(0.0456 * 812)
+    cx = round((0.6472 if key == "base" else 0.7236) * 1440)
+    x0, x1 = (round(0.605 * 1440), round(0.670 * 1440)) if key == "base" else (
+        round(0.695 * 1440), round(0.750 * 1440)
+    )
+    y0, y1 = 26, 48
+    strip = frame[y0:y1, x0:x1]
+    bright = strip.max(axis=2) > 120
+    cols = np.flatnonzero(bright.any(axis=0))
+    if not len(cols):
+        return cx, cy
+    for run in np.split(cols, np.where(np.diff(cols) > 1)[0] + 1):
+        if len(run) < 10:
+            continue
+        pixels = strip[:, run][bright[:, run]]
+        if np.ptp(pixels.astype(int), axis=1).max() > 25:
+            ys = np.flatnonzero(bright[:, run].any(axis=1))
+            return x0 + round(float(run.mean())), y0 + round(float(ys.mean()))
+    return cx, cy
+
+
 def _icon_score(frame, candidate, cx, cy):
     reference = frame[cy - 5 : cy + 6, cx - 5 : cx + 6]
     if reference.shape[:2] != (11, 11) or np.ptp(reference) < 32:
@@ -68,8 +90,7 @@ def footer_costs(view, recognize):
                 if 0 < turquoise < 4:
                     return None
                 key = "base" if turquoise >= 4 else "rice"
-                cy = round(0.0456 * 812)
-                cx = round((0.6472 if key == "base" else 0.7236) * 1440)
+                cx, cy = _top_bar_icon_center(frame, key)
                 score = _icon_score(frame, candidate, cx, cy)
             if score < 0.58:
                 return None
