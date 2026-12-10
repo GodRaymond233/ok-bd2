@@ -28,7 +28,6 @@ from src.tasks.equipment_daily import (
     GRID_CELL_SIZE,
     GRID_COLUMNS,
     MAX_REFINABLE_SCORE,
-    REFINE_BALANCE_LAYOUTS,
     REFINE_MODE_KEY,
     REFINE_MODE_OPTIONS,
     REFINE_MODE_RANDOM,
@@ -393,7 +392,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _reconcile_submission(self, step, evidence):
         if step == REFINE_STEP:
-            return self._confirm_refinement(evidence.get("remaining"))
+            # 精炼点击后不核对结果；旧记录仍带着点击前余额，同样视为已点击。
+            return evidence.get("clicked") is True or evidence.get("before") is not None
         if evidence.get("mode") == ENHANCE_MODE:
             return self._confirm_enhancement(evidence)
         before = evidence.get("inventory")
@@ -862,7 +862,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.operate_click(*detail.detail_refine, name="打开精炼装备分数", after_sleep=0.6)
             try:
                 refine = self._wait_equipment(
-                    lambda screen: screen.refine_maxed or screen.refine_once is not None
+                    lambda screen: screen.refine_maxed or screen.refine_ready is not None
                 )
             except RefinementConflict as error:
                 self.info_set(REFINE_STEP, str(error))
@@ -882,14 +882,13 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return False
         if equipment_daily_cycle() != cycle:
             return False
-        costs, point = refine.refine_once
-        remaining = [balance - cost for balance, cost in zip(refine.refine_balances, costs)]
-        if min(remaining) < 0:
-            self.info_set(REFINE_STEP, "精炼粉末或金币不足")
-            return False
-        self._record_step(REFINE_STEP, cycle, "pending", {"remaining": remaining}, attempt=attempt)
+        # 不核对所需材料、金币消耗，点击后也不对比余额：读数稍有出入或重复都会误判而放弃。
+        # 精炼页和亮着的按钮确认后只点一次精炼，随后退出精炼页。
+        point = refine.refine_ready
+        self._record_step(REFINE_STEP, cycle, "pending", {"clicked": True}, attempt=attempt)
         self._submit_equipment_click(REFINE_STEP, cycle, refine, point, "精炼一次")
-        return self._confirm_refinement(remaining)
+        self.sleep(1.5)
+        return True
 
     def _wait_gear_detail(self):
         detail = self._wait_equipment(lambda view: view.detail_refine is not None)
@@ -1012,42 +1011,6 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         if not has_crop:
             refinement_value("背包与精炼徽章", [expected_score, *scores])
         return tuple(scores)
-
-    def _confirm_refinement(self, remaining):
-        if (
-            not isinstance(remaining, list)
-            or len(remaining) != 2
-            or any(type(amount) is not int or amount < 0 for amount in remaining)
-        ):
-            return False
-        expected = tuple(remaining)
-        matching_frames = 0
-
-        def check(screen):
-            nonlocal matching_frames
-            balances = screen.refine_balances
-            if balances is None and screen.refinement_page:
-                # 全屏 OCR 读不到时只放大余额条重读：右上角、顶部中间两套布局都试。
-                for powder_bounds, gold_bounds in REFINE_BALANCE_LAYOUTS:
-                    boxes = self.ocr(
-                        x=min(powder_bounds[0], gold_bounds[0]),
-                        y=min(powder_bounds[1], gold_bounds[1]),
-                        to_x=max(powder_bounds[2], gold_bounds[2]),
-                        to_y=max(powder_bounds[3], gold_bounds[3]),
-                        frame=screen.frame,
-                        threshold=0.55,
-                        name="精炼扣款余额复核",
-                    )
-                    balances = EquipmentScreen(screen.frame, boxes).refine_currency_amounts()
-                    if balances is not None:
-                        break
-            matching_frames = matching_frames + 1 if balances == expected else 0
-            return matching_frames >= 2
-
-        verified = self._wait_equipment(check, timeout=12.0) is not None
-        if verified:
-            self.info_set("精炼扣款复核", f"已复核粉末余量 {expected[0]}、金币余量 {expected[1]}")
-        return verified
 
     def _leave_refinement(self, screen):
         def left_forge(view):

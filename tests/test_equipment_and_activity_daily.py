@@ -462,40 +462,43 @@ class EquipmentFlowTest(unittest.TestCase):
         task._leave_selection_page.assert_called_once_with(selecting)
         self.assertEqual(1, task._record_step.call_count)
 
-    def test_refine_balances_reads_both_the_top_right_and_top_center_layouts(self):
-        # 旧版客户端把粉末/金币贴右上角；2026-11-30 实机的新版把它们排在顶部中间。
-        top_right = equipment_screen((
-            ("321,581", 0.815, 0.053), ("2,820,083", 0.903, 0.053),
-        ))
-        top_center = equipment_screen((
-            ("1,015,101", 0.4635, 0.0514), ("3,391,827", 0.5526, 0.0523),
-        ))
-        both = equipment_screen((
-            ("321,581", 0.815, 0.053), ("2,820,083", 0.903, 0.053),
-            ("1,015,101", 0.4635, 0.0514), ("3,391,827", 0.5526, 0.0523),
-        ))
-        self.assertEqual((321581, 2820083), top_right.refine_currency_amounts())
-        self.assertEqual((1015101, 3391827), top_center.refine_currency_amounts())
-        # 两套布局同时在画面里时仍以右上角为准，保持旧客户端行为。
-        self.assertEqual((321581, 2820083), both.refine_currency_amounts())
-
-    def test_refinement_confirmation_retries_the_top_center_balance_layout(self):
+    def test_refine_page_no_longer_reads_balances(self):
+        # 2026-12-10 实机：全屏 OCR 已读到两个余额，全屏已读到时裁开重读会让同一个数出现两次，
+        # 余额被当成读不到，精炼因此放弃。现在精炼页不再读余额，只看页面和亮着的按钮。
         task = self.task()
-        page = equipment_screen((("精炼装备分数", 0.194, 0.048),))
-        task._read_equipment = Mock(return_value=page)
-        task.ocr = Mock(return_value=[
-            SimpleNamespace(
-                name="1,015,101", x=0.4635 * 1920 - 12, y=0.0514 * 1080 - 8, width=24, height=16
-            ),
-            SimpleNamespace(
-                name="3,391,827", x=0.5526 * 1920 - 12, y=0.0523 * 1080 - 8, width=24, height=16
-            ),
-        ])
-        self.assertTrue(task._confirm_refinement([1015101, 3391827]))
-        self.assertEqual(
-            "已复核粉末余量 1015101、金币余量 3391827",
-            [c.args[1] for c in task.info_set.call_args_list if c.args[0] == "精炼扣款复核"][-1],
-        )
+        task.capture_frame = Mock(return_value=np.full((1080, 1920, 3), 220, dtype=np.uint8))
+
+        def box(name, x, y, width=24):
+            return [SimpleNamespace(name=name, x=x * 1920 - width / 2, y=y * 1080 - 8,
+                                    width=width, height=16)]
+
+        task.ocr = Mock(side_effect=lambda *a, **k: box("精炼装备分数", 0.194, 0.048) + box(
+            "1,094,2106,041,447", 0.87, 0.053, width=300
+        ) + box("精炼80", 0.8385, 0.928))
+        screen = task._read_equipment()
+        self.assertTrue(screen.refinement_page)
+        self.assertEqual(1, task.ocr.call_count)
+        self.assertIsNone(task.ocr.call_args.kwargs.get("name"))
+        self.assertIsNotNone(screen.refine_ready)
+
+    def test_refine_button_accepts_split_or_glued_cost_and_requires_a_lit_button(self):
+        # 2026-12-10 实机：同一个小圆钮有时读成「精炼」「80」两个词，有时连成「精炼80」，
+        # 旧逻辑只认前一种，结果在精炼页白白放弃。现在只认按钮位置和它是亮着的。
+        def page(*button):
+            return equipment_screen((("精炼装备分数", 0.194, 0.048), *REFINEMENT_RESULT_LABELS[:2],
+                                     *button))
+
+        for labels, ready in (
+            ((("精炼", 0.8385, 0.928), ("80", 0.8525, 0.928)), True),
+            ((("精炼80", 0.8385, 0.928),), True),
+            ((("精炼80", 0.8385, 0.928), ("30", 0.807, 0.839)), True),
+            ((("连续精炼", 0.688, 0.928),), False),
+        ):
+            with self.subTest(labels=labels):
+                self.assertEqual(ready, page(*labels).refine_ready is not None)
+        dim = page(("精炼80", 0.8385, 0.928))
+        dim.frame = np.full((1080, 1920, 3), 60, dtype=np.uint8)
+        self.assertIsNone(dim.refine_ready)
 
     def test_refine_reopens_equipment_when_zero_selection_returns_home(self):
         selection = equipment_screen((
@@ -532,7 +535,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 else:
                     task._apply_refinement_filter.assert_not_called()
 
-    def test_refine_once_requires_matching_scores_cost_and_exclusive_detail(self):
+    def test_refine_once_requires_matching_scores_and_exclusive_detail(self):
         grid = equipment_screen((
             ("装备766/814", 0.20, 0.05), ("一键分解", 0.89, 0.93),
             ("24", 0.65, 0.20), ("22", 0.71, 0.20), ("12", 0.83, 0.20),
@@ -565,10 +568,10 @@ class EquipmentFlowTest(unittest.TestCase):
             ((exclusive, button), [], good, "22", False),
             ((marker, ("专用装备", 0.61, 0.54), button), [], good, "22", False),
             ((marker, ("基本能力+8", 0.284, 0.51), button), [], good, "22", False),
-            ((marker, exclusive, button), ["22"], conflict, "22", False),
+            ((marker, exclusive, button), ["22"], conflict, "22", True),
         ):
             with self.subTest(
-                detail=detail_labels, upper=upper, lower=lower, material_conflict=first is conflict
+                detail=detail_labels, upper=upper, lower=lower, unreadable_cost=first is conflict
             ):
                 task = self.task()
                 detail = equipment_screen(detail_labels)
@@ -586,7 +589,6 @@ class EquipmentFlowTest(unittest.TestCase):
                     return SimpleNamespace(name=value, x=40, y=40, width=20, height=20)
 
                 task.ocr = Mock(side_effect=[[score(n) for n in upper], [score(lower)], [], []])
-                task._confirm_refinement = Mock(return_value=True)
 
                 def click(*_, name, **kwargs):
                     if name == "精炼一次":
@@ -594,7 +596,7 @@ class EquipmentFlowTest(unittest.TestCase):
                             REFINE_STEP,
                             "cycle",
                             "pending",
-                            {"remaining": [321551, 2820003]},
+                            {"clicked": True},
                             attempt=None,
                         )
 
@@ -606,7 +608,6 @@ class EquipmentFlowTest(unittest.TestCase):
                 actions = [c.kwargs["name"] for c in task.operate_click.call_args_list]
                 self.assertEqual(int(accepted), actions.count("精炼一次"))
                 self.assertEqual(int(accepted), task._record_step.call_count)
-                self.assertEqual(int(accepted), task._confirm_refinement.call_count)
 
     def test_gear_detail_retry_rechecks_original_cell_and_preserves_submission_count(self):
         labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
@@ -636,7 +637,6 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._wait_equipment = Mock(side_effect=[grid, forge])
                 task._wait_gear_detail = Mock(side_effect=[None, second_detail])
                 task._record_step = Mock()
-                task._confirm_refinement = Mock(return_value=True)
                 if scenario == "window changed":
                     task.operate_click.side_effect = [None, InputTargetChanged()]
                 with patch(
@@ -652,7 +652,6 @@ class EquipmentFlowTest(unittest.TestCase):
                     self.assertTrue(click.kwargs["require_fresh_target"])
                 self.assertEqual(int(success), sum(c.kwargs["name"] == "精炼一次" for c in calls))
                 self.assertEqual(int(success), task._record_step.call_count)
-                self.assertEqual(int(success), task._confirm_refinement.call_count)
 
     def test_first_cell_retry_requires_two_occupied_matching_frames(self):
         labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
@@ -757,7 +756,6 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._apply_refinement_filter = Mock(return_value=True)
                 task._leave_refinement = Mock(return_value=detail)
                 task._record_step = Mock()
-                task._confirm_refinement = Mock(return_value=True)
                 observations = iter((before, detail, maxed, after, detail, ready))
                 task._wait_equipment = Mock(
                     side_effect=lambda predicate, **_: next(
@@ -778,15 +776,15 @@ class EquipmentFlowTest(unittest.TestCase):
         task = self.task()
         scope = "1.0"
         with patch("src.tasks.equipment_daily.equipment_daily_cycle", return_value=scope):
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="a")
+            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="a")
             task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="a")
             self.assertFalse(equipment_ready_for_season_pass())
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="b")
+            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="b")
             self.assertFalse(equipment_ready_for_season_pass())
             task._record_step(DISMANTLE_STEP, scope, "done", {"skipped": True}, attempt="b")
             self.assertFalse(equipment_ready_for_season_pass())
             task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="c")
-            task._record_step(REFINE_STEP, scope, "done", {"remaining": [10, 20]}, attempt="c")
+            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="c")
             self.assertTrue(equipment_ready_for_season_pass())
 
     def test_pending_dismantle_requires_result_and_inventory_delta_before_refinement(self):
@@ -855,17 +853,11 @@ class EquipmentFlowTest(unittest.TestCase):
         self.assertEqual(2, task._dismantle_once.call_count)
         task._refine_once.assert_called_once()
 
-    def test_pending_refinement_reconciles_two_balances_before_opening_a_new_round(self):
-        from tests.helpers import FakeClock
-
-        evidence = {"remaining": [321581, 2820083]}
-        good = equipment_screen(REFINEMENT_RESULT_LABELS)
-        missing = equipment_screen(REFINEMENT_RESULT_LABELS[1:])
-        wrong = equipment_screen((("321,580", .815, .053), *REFINEMENT_RESULT_LABELS[1:]))
-        for cycle, views, expected in (
-            ("1.0", [good, wrong, missing, good], True), ("2.0", [wrong], False),
-        ):
-            with self.subTest(cycle=cycle):
+    def test_pending_refinement_is_closed_without_rereading_the_forge_page(self):
+        # 点击精炼后不再核对结果：上次留在「已点击待确认」的记录直接记为完成，
+        # 不再读精炼页、不重复点击；旧版带点击前余额的记录同样按已点击处理。
+        for evidence in ({"clicked": True}, {"before": [321581, 2820083]}):
+            with self.subTest(evidence=evidence):
                 task = self.task()
                 task._record_step(DISMANTLE_STEP, "1.0", "done")
                 task._record_step(REFINE_STEP, "1.0", "pending", evidence)
@@ -873,31 +865,17 @@ class EquipmentFlowTest(unittest.TestCase):
                     self.assertFalse(task.recover_daily_home())
                     leave.assert_not_called()
                 task._refine_once = Mock()
-                task._read_equipment = Mock(
-                    side_effect=iter(views) if expected else None, return_value=wrong)
-                task.ocr = Mock(return_value=[
-                    SimpleNamespace(name=text, x=x*1920-12, y=y*1080-8, width=24, height=16)
-                    for text, x, y in REFINEMENT_RESULT_LABELS[:2]
-                ])
-                clock = FakeClock()
-                task.sleep = clock.sleep
-                with (
-                    patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value=cycle),
-                    patch("src.tasks.EquipmentDailyTask.monotonic", clock),
+                task._read_equipment = Mock()
+                task.ocr = Mock()
+                with patch(
+                    "src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value="1.0"
                 ):
-                    self.assertEqual(expected, task.run())
+                    self.assertTrue(task.run())
                 record = run_history.default_store().stage("EquipmentDailyTask", REFINE_STEP)
-                self.assertEqual(("done" if expected else "pending", evidence),
-                                 (record["state"], record["evidence"]))
-                if expected:
-                    self.assertEqual(4, task._read_equipment.call_count)
-                    task.ocr.assert_called_once()
-                    self.assertIs(missing.frame, task.ocr.call_args.kwargs["frame"])
-                else:
-                    self.assertGreaterEqual(task._read_equipment.call_count, 2)
-                    task.ocr.assert_not_called()
-                task._open_inventory.assert_not_called()
+                self.assertEqual(("done", evidence), (record["state"], record["evidence"]))
                 task._refine_once.assert_not_called()
+                task._read_equipment.assert_not_called()
+                task.ocr.assert_not_called()
                 task.operate_click.assert_not_called()
 
     def test_equipment_round_resumes_only_the_unfinished_step(self):
