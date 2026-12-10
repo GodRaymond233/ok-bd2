@@ -887,7 +887,8 @@ class ActivityDailyTask(BaseBD2Task):
                 self.info_set("活动找关", f"{mode}{stage}关不可速战，继续找下一档")
         if challenge_15_cleared:
             return self._defer(
-                "挑战战斗15关已通关但未满三星（未解锁快速战斗），且其余 15/10/5 关均不可速战，请手动补齐挑战目标",
+                "挑战战斗15关已通关但未满三星（未解锁快速战斗），"
+                "且其余 15/10/5 关均不可速战，请手动补齐挑战目标",
                 step=QUICK_BATTLE_STEP,
             )
         return self._defer("挑战/普通 15、10、5 关均不可速战，未开启自动推关")

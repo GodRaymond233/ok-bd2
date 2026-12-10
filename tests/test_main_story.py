@@ -595,6 +595,45 @@ class WalkLoopTest(unittest.TestCase):
                 self.assertEqual(interactions, task.infos["推主线交互次数"])
                 self.assertEqual(int(not expected), task.alert.call_count)
 
+    def test_tracker_confirmation_resets_after_interaction_and_objective_change(self):
+        # 复现 issue #87 完整链路：先在 NPC 旁点追踪条确认 F -> 点 F 触发剧情 ->
+        # 剧情后目标更新但角色仍在原位、NPC 头上 F 坐标未变 -> 必须再次先点追踪条走开，
+        # 不能沿用旧 tracker_confirmed 直接误点 F。
+        target = walk.TRACKER_OBJECTIVE_POINT
+        phase = ["turn_in"]
+        task = WalkTask(
+            [(State.FIELD, "给少女送草药")],
+            **{"推主线自动交互": True, "推主线等待秒数": 5},
+        )
+        task.interact_score = 0.98
+        task.consumed = True
+        original_click = task._click_reference
+
+        def walk_state(*_):
+            if phase[0] == "turn_in":
+                return State.FIELD, "野外", "给少女送草药", True, None
+            if phase[0] == "loading":
+                phase[0] = "next_objective"
+                return State.CUTSCENE, "过场", "", False, None
+            return State.FIELD, "野外", "前往凯洛山", True, None
+
+        def click(x, y, after_sleep=0):
+            original_click(x, y, after_sleep)
+            if (x, y) == PROMPT_CLICK and phase[0] == "turn_in":
+                phase[0] = "loading"
+                task.interact_score = 0.98
+            elif (x, y) == target and phase[0] == "next_objective":
+                task.interact_score = -1
+
+        task._walk_state = walk_state
+        task._click_reference = click
+        self.assertTrue(task.run())
+        self.assertEqual(1, task.infos["推主线交互次数"])
+        self.assertEqual(1, task.clicks.count(PROMPT_CLICK))
+        self.assertGreaterEqual(task.clicks.count(target), 2)
+        self.assertEqual([target, PROMPT_CLICK, target], task.clicks[:3])
+        task.alert.assert_not_called()
+
     def test_defeat_retries_once_then_alerts(self):
         task = WalkTask([(State.VICTORY, "")])
         task._main_story_ocr.return_value = "mission failed"

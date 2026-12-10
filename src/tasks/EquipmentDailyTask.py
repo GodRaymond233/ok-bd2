@@ -392,8 +392,12 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _reconcile_submission(self, step, evidence):
         if step == REFINE_STEP:
-            # 精炼点击后不核对结果；旧记录仍带着点击前余额，同样视为已点击。
-            return evidence.get("clicked") is True or evidence.get("before") is not None
+            # 精炼点击后不核对结果；兼容旧版带点击前余额或预期剩余余额的记录，同样视为已点击。
+            return (
+                evidence.get("clicked") is True
+                or evidence.get("before") is not None
+                or evidence.get("remaining") is not None
+            )
         if evidence.get("mode") == ENHANCE_MODE:
             return self._confirm_enhancement(evidence)
         before = evidence.get("inventory")

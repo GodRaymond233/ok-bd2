@@ -786,6 +786,15 @@ class EquipmentFlowTest(unittest.TestCase):
             task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="c")
             task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="c")
             self.assertTrue(equipment_ready_for_season_pass())
+            # 兼容升级前同日旧格式记录（remaining / before）。
+            for legacy in ({"remaining": [100, 200]}, {"before": [130, 280]}):
+                with self.subTest(legacy=legacy):
+                    self.assertTrue(task._reconcile_submission(REFINE_STEP, legacy))
+                    task._record_step(
+                        DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="d",
+                    )
+                    task._record_step(REFINE_STEP, scope, "done", legacy, attempt="d")
+                    self.assertTrue(equipment_ready_for_season_pass())
 
     def test_pending_dismantle_requires_result_and_inventory_delta_before_refinement(self):
         task = self.task()

@@ -105,7 +105,7 @@ def equipment_ready_for_season_pass() -> bool:
         attempt
         and attempt == after.get("attempt")
         and before.get("inventory")
-        and after.get("clicked")
+        and (after.get("clicked") or after.get("remaining") or after.get("before"))
         and dismantle.get("time", float("inf")) < refine.get("time", 0)
     )
 

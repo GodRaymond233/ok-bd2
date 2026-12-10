@@ -684,6 +684,8 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                       and story_action is None):
                     # 野外之外的任何界面切换都是一次推进（走进战斗、开始结算…）。
                     last_progress_at = now
+                if state is not MainStoryWalkState.FIELD:
+                    tracker_confirmed = None
                 if state is not MainStoryWalkState.SKIP_CONFIRM:
                     skip_confirm_rounds = 0
                 if state not in (MainStoryWalkState.CUTSCENE, MainStoryWalkState.UNKNOWN):
@@ -700,6 +702,7 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                 last_objective = signature
                 last_progress_at = now
                 interact_failures = 0
+                tracker_confirmed = None
                 self.log_info(f"自动推主线：目标更新为「{objective_text}」。")
 
             # 画面在动只说明"游戏自己在走"，不算目标推进：否则一段循环动画
@@ -783,6 +786,7 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                         last_still_reported = 0
                         prompt_point = None
                         prompt_since = None
+                        tracker_confirmed = None
                         interact_failures = 0
                     else:
                         interact_failures += 1
