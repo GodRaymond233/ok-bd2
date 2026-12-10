@@ -882,6 +882,21 @@ class GlutalkTest(unittest.TestCase):
                 if fallback:
                     self.assertEqual({"det": False, "cls": False}, digit_ocr.call_args.kwargs)
 
+    def test_report_counters_recovers_quota_from_header_line_when_digit_crop_clips(self):
+        task = make_probe_task(仅探测模式=False)
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        task.ocr = Mock(return_value=[])
+        batch_ocr = Mock(
+            return_value=[[("？今日的剩余相遇 1 +3 ", 0.89), ("+3 + ×", 0.79)]],
+        )
+        task._executor = SimpleNamespace(ocr_lib=lambda: SimpleNamespace(ocr=batch_ocr))
+        remaining, unread = task._report_counters(
+            "GLU TALK 今日的剩余相遇 X 未读消息2", frame=frame,
+        )
+        self.assertEqual((4, 2), (remaining, unread))
+        self.assertEqual(1, batch_ocr.call_count)
+        self.assertEqual(2, len(batch_ocr.call_args.args[0]))
+
     def test_quota_and_confirmation_require_complete_counts(self):
         for raw, expected in (("０ ＋２", 2), ("3+3", 6), ("0 +", None),
                               ("0 + 36:18", None), ("0 36:18", 0)):
@@ -1126,6 +1141,70 @@ class GlutalkTest(unittest.TestCase):
         self.assertTrue(task._close_talk_window(max_attempts=2))
         self.assertEqual(2, task.operate_click.call_count)
         self.assertIn("关闭格鲁TALK未发送", task.info.get("输入恢复", ""))
+
+    def test_unreadable_quota_during_active_chat_does_not_abort(self):
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        send_ctrl = box("发送消息", int(0.56 * WIDTH), int(0.70 * HEIGHT))
+        reply1 = [send_ctrl, box("帮你挑衣服也挺有意思的", int(0.65 * WIDTH), int(0.75 * HEIGHT))]
+        waiting = [box("保健部 泰瑞丝", int(0.60 * WIDTH), int(0.35 * HEIGHT))]
+        reply2 = [send_ctrl, box("逛男装可能会有点无聊哦", int(0.65 * WIDTH), int(0.75 * HEIGHT))]
+        ended = [box("EP2. 对话结束", int(0.65 * WIDTH), int(0.75 * HEIGHT))]
+        reads = iter(
+            [
+                (frame, reply1, "GLU TALK 今日的剩余相遇 X 未读消息2 帮你挑衣服也挺有意思的"),
+                (frame, waiting, "GLU TALK 今日的剩余相遇 X 未读消息2 保健部 泰瑞丝"),
+                (frame, waiting, "GLU TALK 今日的剩余相遇 X 未读消息2 保健部 泰瑞丝"),
+                (frame, reply2, "GLU TALK 今日的剩余相遇 X 未读消息2 逛男装可能会有点无聊哦"),
+                (frame, waiting, "GLU TALK 今日的剩余相遇 X 未读消息2 保健部 泰瑞丝"),
+                (frame, waiting, "GLU TALK 今日的剩余相遇 X 未读消息2 保健部 泰瑞丝"),
+                (frame, ended, "GLU TALK 今日的剩余相遇 3 未读消息0 EP2. 对话结束"),
+            ]
+        )
+        task = make_probe_task(仅探测模式=False)
+        task._read = Mock(side_effect=lambda: next(reads))
+        task._read_remaining_encounters_crop = Mock(return_value=None)
+        task.operate_click = Mock(return_value=True)
+        task.scroll_client = Mock(
+            side_effect=AssertionError("should not scroll during active chat"),
+        )
+        task.sleep = Mock()
+        self.assertEqual("ended", task._advance_stage(1))
+        self.assertEqual(2, task.operate_click.call_count)
+        task.scroll_client.assert_not_called()
+
+    def test_unreadable_quota_when_idle_still_fails_after_three_frames(self):
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        idle_boxes = [box("未读消息0", int(0.30 * WIDTH), int(0.28 * HEIGHT))]
+        reads = iter(
+            [
+                (frame, idle_boxes, "GLU TALK 今日的剩余相遇 X 未读消息0"),
+                (frame, idle_boxes, "GLU TALK 今日的剩余相遇 X 未读消息0"),
+                (frame, idle_boxes, "GLU TALK 今日的剩余相遇 X 未读消息0"),
+            ]
+        )
+        task = make_probe_task(仅探测模式=False)
+        task._read = Mock(side_effect=lambda: next(reads))
+        task._read_remaining_encounters_crop = Mock(return_value=None)
+        task.operate_click = Mock(return_value=True)
+        task.sleep = Mock()
+        self.assertEqual("failed", task._advance_stage(1))
+        self.assertEqual("相遇次数未读清，无法确认本轮完成。", task.info.get("状态"))
+
+    def test_encounter_card_with_zero_remaining_ends_cleanly(self):
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        enc_boxes = [
+            box("今日的剩余相遇 0", int(0.65 * WIDTH), int(0.25 * HEIGHT)),
+            box("相遇事件 EP.07", int(0.66 * WIDTH), int(0.62 * HEIGHT)),
+            box("进行相遇事件", int(0.66 * WIDTH), int(0.75 * HEIGHT)),
+        ]
+        reads = iter([(frame, enc_boxes, "GLU TALK 今日的剩余相遇 0 未读消息2 进行相遇事件")])
+        task = make_probe_task(仅探测模式=False)
+        task._read = Mock(side_effect=lambda: next(reads))
+        task.operate_click = Mock(return_value=True)
+        task.sleep = Mock()
+        self.assertTrue(task._scan())
+        task.operate_click.assert_not_called()
+        self.assertEqual("今日剩余相遇 0，保留相遇入口并结束本轮。", task.info.get("状态"))
 
 
 if __name__ == "__main__":
