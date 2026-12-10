@@ -180,6 +180,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $required = @(
+            'ok/_ok_script_version.txt'
             'ocr_bundle/onnxocr/__init__.py'
             'ocr_bundle/onnxocr/LICENSE'
             'ocr_bundle/onnxocr/models/ppocrv6/small/det/det.onnx'
@@ -193,7 +194,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Cannot initialize verification for $hostName." }
             git -C $repo fetch --no-tags --depth=1 $url "refs/tags/$env:RELEASE_TAG"
             if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $env:RELEASE_TAG from $hostName." }
-            $files = @(git -C $repo ls-tree -r --name-only FETCH_HEAD -- ocr_bundle/onnxocr)
+            $files = @(git -C $repo ls-tree -r --name-only FETCH_HEAD -- ocr_bundle/onnxocr ok/_ok_script_version.txt)
             if ($LASTEXITCODE -ne 0) { throw "Cannot read the update tree from $hostName." }
             foreach ($path in $required) {
               if ($files -cnotcontains $path) { throw "$hostName $env:RELEASE_TAG is missing $path" }

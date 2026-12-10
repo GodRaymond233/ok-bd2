@@ -5,11 +5,13 @@ Keep that exact integer through selection, capture and GDI resource release.
 """
 
 import os
-from importlib import import_module, metadata
+from importlib import import_module, metadata, util
+from pathlib import Path
 from types import FunctionType
 
 _SUPPORTED_VERSION = "3.0.17"
 _PATCH_MARKER = "_ok_bd2_signed_hwnd_enabled"
+OK_SCRIPT_VERSION_FILE = "_ok_script_version.txt"
 
 
 def _replacements(window, manager, hwnd_window, bitblt_utils):
@@ -474,8 +476,23 @@ def _replacements(window, manager, hwnd_window, bitblt_utils):
     }
 
 
+def _resolve_ok_script_version() -> str | None:
+    spec = util.find_spec("ok")
+    if spec is not None and spec.origin:
+        marker = Path(spec.origin).parent / OK_SCRIPT_VERSION_FILE
+        try:
+            # PyAppify bundles the package without distribution metadata.
+            return marker.read_text("utf-8").strip()
+        except FileNotFoundError:
+            pass
+    try:
+        return metadata.version("ok-script")
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def enable_signed_hwnd_compat() -> None:
-    if os.name != "nt" or metadata.version("ok-script") != _SUPPORTED_VERSION:
+    if os.name != "nt" or _resolve_ok_script_version() != _SUPPORTED_VERSION:
         return
 
     def fail(target):

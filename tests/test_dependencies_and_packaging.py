@@ -277,9 +277,9 @@ class UpdatePayloadTest(unittest.TestCase):
         inline = self.release["inline_core_requirements"]
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "data/apps/ok-bd2/working"
-            (root / "src").mkdir(parents=True)
+            shutil.copytree(ROOT / "src", root / "src",
+                            ignore=shutil.ignore_patterns("__pycache__"))
             config = root / "src/config.py"
-            config.write_text('version = "release-tag-unset"\n', "utf-8")
             requirements = root / "requirements.txt"
             shutil.copyfile(ROOT / "requirements.txt", requirements)
 
@@ -297,7 +297,17 @@ class UpdatePayloadTest(unittest.TestCase):
             self.assertFalse(stale.exists())
             for entry in ("models/ppocrv5", "ocr_images_pdfs.py"):
                 self.assertFalse((stale.parents[1] / entry).exists())
-            self.assertEqual('version = "v99.0.1"\n', config.read_text("utf-8"))
+            self.assertIn('version = "v99.0.1"\n', config.read_text("utf-8"))
+            marker = root / "ok" / self.release["OK_SCRIPT_VERSION_FILE"]
+            self.assertEqual("3.0.17\n", marker.read_text("utf-8"))
+            payload_check = ["pwsh", "-NoProfile", "-File",
+                             str(ROOT / "scripts/check_update_payload.ps1"),
+                             "-Python", sys.executable]
+            checked = subprocess.run(payload_check, cwd=root, capture_output=True,
+                                     encoding="utf-8", timeout=60)
+            self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
+            self.assertIn("Inlined startup verified: ok-script 3.0.17, app v99.0.1",
+                          checked.stdout)
             bundle = root / dependency_guard.OCR_BUNDLE_DIR
             ocr = bundle / "onnxocr"
             prepared_list = deploy.read_bytes()

@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from importlib import import_module
@@ -360,6 +361,39 @@ class BitBltSignedHwndTest(SignedHwndDependencies, unittest.TestCase):
 
 
 class SignedHwndInstallationTest(unittest.TestCase):
+    def test_inlined_version_controls_installation_without_distribution_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marker = Path(folder) / compat.OK_SCRIPT_VERSION_FILE
+            for version in ("3.0.17", "3.0.18", None):
+                with self.subTest(version=version):
+                    if version is None:
+                        marker.unlink()
+                    else:
+                        marker.write_text(version + "\n", encoding="utf-8")
+                    modules, original = self.fake_modules()
+                    with (patch.object(compat.util, "find_spec", return_value=SimpleNamespace(
+                              origin=str(Path(folder) / "__init__.py"))),
+                          patch.object(compat.metadata, "version",
+                                       side_effect=compat.metadata.PackageNotFoundError("ok-script")),
+                          patch.object(compat, "os", SimpleNamespace(name="nt")),
+                          patch.object(compat, "import_module", side_effect=modules.__getitem__)):
+                        compat.enable_signed_hwnd_compat()
+                    window = modules["ok.util.window"]
+                    self.assertEqual(version == "3.0.17",
+                                     getattr(window, compat._PATCH_MARKER, False))
+                    self.assertEqual(version != "3.0.17", window.find_hwnd is original)
+
+            marker.write_text("3.0.18\n", encoding="utf-8")
+            with (patch.object(compat.util, "find_spec", return_value=SimpleNamespace(
+                      origin=str(Path(folder) / "__init__.py"))),
+                  patch.object(compat.metadata, "version",
+                               return_value="3.0.17") as metadata_version,
+                  patch.object(compat, "os", SimpleNamespace(name="nt")),
+                  patch.object(compat, "import_module") as importer):
+                compat.enable_signed_hwnd_compat()
+                metadata_version.assert_not_called()
+                importer.assert_not_called()
+
     def test_platform_and_version_gates_leave_original_objects_untouched(self):
         for platform, version in (("posix", "3.0.17"), ("nt", "3.0.14"), ("nt", "3.0.18")):
             with (self.subTest(platform=platform, version=version),

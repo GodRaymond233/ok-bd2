@@ -13,12 +13,14 @@ sys.path.insert(0, str(ROOT))
 
 from src.compat.backups import regular_tree  # noqa: E402
 from src.compat.dependency_guard import OCR_BUNDLE_DIR, OCR_MODEL_DIR, OCR_MODEL_FILES  # noqa: E402
+from src.compat.windows_hwnd import OK_SCRIPT_VERSION_FILE  # noqa: E402
 
 
 def inline_core_requirements(root, tag):
     from ok.update.inline_ok_requirements import remove_ok_requirements
 
     root = root.resolve()
+    ok_script_version = distribution("ok-script").version
     ocr_dist = distribution("onnxocr-ppocrv6")
     ocr_target = root / OCR_BUNDLE_DIR / "onnxocr"
     ocr_license = next(path for path in ocr_dist.files
@@ -44,6 +46,9 @@ def inline_core_requirements(root, tag):
         remove_ok_requirements(root, tag, {
             "onnxocr-ppocrv6": ocr_target.relative_to(root).as_posix(),
         })
+    (root / "ok" / OK_SCRIPT_VERSION_FILE).write_text(
+        f"{ok_script_version}\n", encoding="utf-8", newline="\n"
+    )
     # partial-sync-repo splits on LF and uses the remaining bytes as the path.
     deploy = root / "deploy.txt"
     entries = [line.strip() for line in deploy.read_text("utf-8").splitlines() if line.strip()]
