@@ -1000,6 +1000,74 @@ class PVPTaskTest(unittest.TestCase):
         self.assertFalse(task._ensure_menu_switch(BACKGROUND, False))
         self.assertEqual(3, task.operate_click.call_count)
 
+    def test_menu_switch_and_max_count_relocate_unsent_clicks_and_reject_uncertain_delivery(self):
+        # _select_max_battle_count: relocate after unsent interrupt, stop if MAX vanished,
+        # and propagate uncertain delivery without replaying.
+        task = pvp_task()
+        first_menu, second_menu, missing_menu = Mock(), Mock(), Mock()
+        first_menu.find.return_value = (object(), (.64, .59))
+        second_menu.find.return_value = (object(), (.65, .58))
+        missing_menu.find.return_value = (None, None)
+        task._read_battle_menu = Mock(side_effect=[first_menu, second_menu])
+        task.operate_click = Mock(side_effect=[InputTargetChanged(), True])
+        self.assertTrue(task._select_max_battle_count())
+        self.assertEqual(
+            [(.64, .59), (.65, .58)],
+            [c.args for c in task.operate_click.call_args_list],
+        )
+
+        task._read_battle_menu = Mock(side_effect=[first_menu, missing_menu])
+        task.operate_click = Mock(side_effect=[InputTargetChanged()])
+        self.assertFalse(task._select_max_battle_count())
+        self.assertEqual(1, task.operate_click.call_count)
+
+        uncertain = InputTargetChanged("delivery unknown")
+        uncertain.input_not_dispatched = False
+        task._read_battle_menu = Mock(return_value=first_menu)
+        task.operate_click = Mock(side_effect=[uncertain])
+        with self.assertRaises(InputTargetChanged):
+            task._select_max_battle_count()
+        self.assertEqual(1, task.operate_click.call_count)
+
+        # _ensure_menu_switch: relocate to fresh coords, skip clicking if already flipped,
+        # and propagate uncertain delivery without toggling twice.
+        task = pvp_task()
+        menu = Mock()
+        menu.background.side_effect = [
+            (False, (.67, .47)), (False, (.68, .48)), (True, (.68, .48)),
+        ]
+        task._read_battle_menu = Mock(return_value=menu)
+        task.operate_click = Mock(side_effect=[InputTargetChanged(), True])
+        self.assertTrue(task._ensure_menu_switch(BACKGROUND, True))
+        self.assertEqual(
+            [(.67, .47), (.68, .48)],
+            [c.args for c in task.operate_click.call_args_list],
+        )
+
+        menu = Mock()
+        menu.background.side_effect = [(False, (.67, .47)), (True, (.67, .47))]
+        task._read_battle_menu = Mock(return_value=menu)
+        task.operate_click = Mock(side_effect=[InputTargetChanged()])
+        self.assertTrue(task._ensure_menu_switch(BACKGROUND, True))
+        self.assertEqual(1, task.operate_click.call_count)
+
+        menu = Mock()
+        menu.background.side_effect = [(False, (.67, .47))]
+        task._read_battle_menu = Mock(return_value=menu)
+        task.operate_click = Mock(side_effect=[uncertain])
+        with self.assertRaises(InputTargetChanged):
+            task._ensure_menu_switch(BACKGROUND, True)
+        self.assertEqual(1, task.operate_click.call_count)
+
+    def test_open_battle_menu_logs_available_calibration_click(self):
+        task = pvp_task()
+        task.operate_click = Mock(return_value=None)
+        task._wait_for_ocr_patterns = Mock(return_value=(True, "自动战斗 鲜血鸡尾酒"))
+        self.assertTrue(task._open_battle_menu())
+        self.assertEqual("第1次图标校准点", task.info["PVP 自动战斗点击"])
+        task.operate_click = Mock(return_value=False)
+        self.assertFalse(task._click_screen_reference(*PVP_AUTO_BATTLE_CLICK_REFERENCE))
+
     def test_budget_and_start_need_one_confirmed_submission_frame(self):
         for reason in ("overspend", "changed balance", "missing OCR button", "wrong switches"):
             with self.subTest(reason=reason):
@@ -1354,6 +1422,69 @@ class PVPTaskTest(unittest.TestCase):
                 if stopped:
                     self.assertEqual(["PVP 后台完成图标", "取消停止后台战斗"], names)
                 self.assertLessEqual(names.count("关闭后台战报"), 3)
+
+    def test_background_stop_cancel_and_report_close_relocate_unsent_clicks(self):
+        # Stop dialog cancel: unsent interrupt re-reads frame and retries cancel cleanly.
+        for vanished_on_retry in (False, True):
+            with self.subTest(vanished_on_retry=vanished_on_retry):
+                task, clock, stage = self._background_harness(stopped=True)
+                record = run_history.read_stage(task, BACKGROUND_STAGE)
+                base_click = task.operate_click.side_effect
+                cancel_attempts = [0]
+
+                def flaky_cancel(*args, name=None, **kwargs):
+                    if name == "取消停止后台战斗":
+                        cancel_attempts[0] += 1
+                        if cancel_attempts[0] == 1:
+                            if vanished_on_retry:
+                                stage[0] = "clean"
+                            raise InputTargetChanged("mouse moved")
+                    return base_click(*args, name=name, **kwargs)
+
+                task.operate_click = Mock(side_effect=flaky_cancel)
+                with patch("src.tasks.PVPTask.monotonic", clock):
+                    self.assertEqual("aborted_stop_dialog", task._claim_background_result(record))
+                self.assertEqual(1 if vanished_on_retry else 2, cancel_attempts[0])
+
+        # Background report close: unsent interrupts do not burn the 3-click budget,
+        # while uncertain delivery propagates immediately.
+        task, clock, _ = self._background_harness(closes=True)
+        record = run_history.read_stage(task, BACKGROUND_STAGE)
+        base_click = task.operate_click.side_effect
+        close_attempts = [0]
+
+        def flaky_close(*args, name=None, **kwargs):
+            if name == "关闭后台战报":
+                close_attempts[0] += 1
+                if close_attempts[0] <= 2:
+                    raise InputTargetChanged("focus jitter")
+            return base_click(*args, name=name, **kwargs)
+
+        task.operate_click = Mock(side_effect=flaky_close)
+        with patch("src.tasks.PVPTask.monotonic", clock), \
+             patch("src.utils.home_confirmation._result_close_point", return_value=(.7, .3)):
+            self.assertEqual("verified", task._claim_background_result(record))
+        self.assertEqual(3, close_attempts[0])
+
+        task, clock, _ = self._background_harness(closes=True)
+        record = run_history.read_stage(task, BACKGROUND_STAGE)
+        base_click = task.operate_click.side_effect
+        uncertain = InputTargetChanged("delivery unknown")
+        uncertain.input_not_dispatched = False
+
+        def uncertain_close(*args, name=None, **kwargs):
+            if name == "关闭后台战报":
+                raise uncertain
+            return base_click(*args, name=name, **kwargs)
+
+        task.operate_click = Mock(side_effect=uncertain_close)
+        with patch("src.tasks.PVPTask.monotonic", clock), \
+             patch("src.utils.home_confirmation._result_close_point", return_value=(.7, .3)), \
+             self.assertRaises(InputTargetChanged):
+            task._claim_background_result(record)
+        close_calls = [c for c in task.operate_click.call_args_list
+                       if c.kwargs.get("name") == "关闭后台战报"]
+        self.assertEqual(1, len(close_calls))
 
     def test_background_running_and_unstable_completion_never_click_the_icon(self):
         task, _, _ = self._background_harness()
