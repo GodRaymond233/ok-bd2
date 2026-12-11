@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from src.tasks import run_history
+from src.utils.calibration import FHD_1080
 from src.utils.ocr_utils import normalize_ocr_text
 
 EQUIPMENT_DAILY_NAME = "装备分解与精炼"
@@ -60,6 +61,11 @@ GRID_COLUMNS = 8
 GRID_ROWS = 6
 EMPTY_CELL_MEAN = 45.0
 GEAR_BADGE_OFFSET = (0.02, 0.015)
+# Filtering returns the refinement list to its first complete row.
+REFINE_GRID_ORIGIN = (718 / FHD_1080.width, 144 / FHD_1080.height)
+REFINE_GRID_SIZE = (126 / FHD_1080.width, 126 / FHD_1080.height)
+BADGE_RING_MIN_PIXELS = 60
+BADGE_CENTER_WHITE_MIN_PIXELS = 40
 REFINE_SCORE_BOUNDS = ((0.875, 0.226, 0.935, 0.292), (0.738, 0.719, 0.803, 0.775))
 # Full-frame OCR can read the upper badge's purple left wing as a separate digit.
 REFINE_SCORE_TEXT_BOUNDS = ((0.896, 0.226, 0.912, 0.292), REFINE_SCORE_BOUNDS[1])
@@ -119,6 +125,10 @@ def refinement_value(label, readings):
     if len(values) > 1:
         raise RefinementConflict(f"{label}读数冲突：{values}")
     return values[0] if values else None
+
+
+def badge_score_numbers(screen, bounds=(0, 0, 1, 1)):
+    return {int(match[0]) for match, _ in screen.matches(r"[0-9]+", bounds)}
 
 
 class EquipmentScreen:
@@ -486,12 +496,55 @@ class EquipmentScreen:
     def gear_badge_reading(self, point):
         x, y = (coord + offset for coord, offset in zip(point, GEAR_BADGE_OFFSET, strict=True))
         bounds = (x - 0.010, y - 0.0185, x + 0.010, y + 0.0185)
-        scores = {int(m[0]) for m, _ in self.matches(r"[0-9]{1,2}", bounds)}
-        height, width = self.frame.shape[:2]
+        scores = badge_score_numbers(self, bounds)
+        # Downsample large captures before cropping; preserve native small-text detail.
+        frame = self.frame
+        if frame.shape[0] > FHD_1080.height:
+            frame = cv2.resize(frame, (FHD_1080.width, FHD_1080.height),
+                               interpolation=cv2.INTER_AREA)
+        height, width = frame.shape[:2]
         left, top, right, bottom = bounds
-        badge = self.frame[round(top * height):round(bottom * height),
-                           round(left * width):round(right * width)]
+        badge = frame[round(top * height):round(bottom * height),
+                      round(left * width):round(right * width)]
         return scores, cv2.resize(badge, (114, 120), interpolation=cv2.INTER_CUBIC)
+
+    def occupied_badge_cells(self):
+        """Read fixed refinement cells with a colored badge and central white text."""
+        cells, occupied = [], 0
+        if not self.equipment_grid_visible:
+            return cells, occupied
+        frame = cv2.resize(self.frame, (FHD_1080.width, FHD_1080.height),
+                           interpolation=cv2.INTER_AREA)
+        badge_view = EquipmentScreen(frame, []) if self.frame.shape[0] > FHD_1080.height else self
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        x0, y0 = REFINE_GRID_ORIGIN
+        dx, dy = REFINE_GRID_SIZE
+        yy, xx = np.ogrid[:38, :38]
+        radius = (yy - 19) ** 2 + (xx - 19) ** 2
+        ring = (radius >= 36) & (radius <= 324)
+        for row in range(GRID_ROWS):
+            for column in range(GRID_COLUMNS):
+                point = (x0 + (column + 0.5) * dx, y0 + (row + 0.5) * dy)
+                left = round((point[0] - 0.3 * dx) * FHD_1080.width)
+                right = round((point[0] + 0.3 * dx) * FHD_1080.width)
+                top = round((point[1] - 0.3 * dy) * FHD_1080.height)
+                bottom = round((point[1] + 0.3 * dy) * FHD_1080.height)
+                cell = gray[top:bottom, left:right]
+                if not cell.size or cell.mean() < EMPTY_CELL_MEAN:
+                    continue
+                occupied += 1
+                px = round((point[0] + GEAR_BADGE_OFFSET[0]) * FHD_1080.width)
+                py = round((point[1] + GEAR_BADGE_OFFSET[1]) * FHD_1080.height)
+                badge = frame[max(0, py - 19):py + 19, max(0, px - 19):px + 19]
+                if badge.shape[:2] != (38, 38):
+                    continue
+                high, low = badge.max(axis=2), badge.min(axis=2)
+                colored = ring & (high.astype(np.int16) - low >= 45) & (high >= 120)
+                white = badge[9:29, 7:31].min(axis=2) >= 180
+                if (np.count_nonzero(colored) >= BADGE_RING_MIN_PIXELS
+                        and np.count_nonzero(white) >= BADGE_CENTER_WHITE_MIN_PIXELS):
+                    cells.append((point, badge_view.gear_badge_reading(point)[1]))
+        return cells, occupied
 
     @property
     def detail_refine(self):

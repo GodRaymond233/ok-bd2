@@ -17,6 +17,9 @@ from src.tasks.equipment_daily import (
     DISMANTLE_SKIPPED,
     DISMANTLE_STEP,
     EQUIPMENT_DAILY_OWNER,
+    GEAR_BADGE_OFFSET,
+    REFINE_GRID_ORIGIN,
+    REFINE_GRID_SIZE,
     REFINE_MODE_KEY,
     REFINE_MODE_UNDER_17,
     REFINE_SKIPPED,
@@ -76,6 +79,29 @@ def equipment_boxes(labels):
 def equipment_screen(labels, *, fill=220):
     frame = np.full((1080, 1920, 3), fill, dtype=np.uint8)
     return EquipmentScreen(frame, equipment_boxes(labels))
+
+
+def refinement_grid(count, *, tone=100):
+    screen = equipment_screen((("装备105/500", .2, .05), ("一键分解", .89, .93)), fill=30)
+    screen.frame[970:1030, 1650:1850] = 220
+    yy, xx = np.ogrid[:38, :38]
+    radius = (yy - 19) ** 2 + (xx - 19) ** 2
+    for index in range(count):
+        x = REFINE_GRID_ORIGIN[0] + (index % 8 + .5) * REFINE_GRID_SIZE[0]
+        y = REFINE_GRID_ORIGIN[1] + (index // 8 + .5) * REFINE_GRID_SIZE[1]
+        px, py = round(x * 1920), round(y * 1080)
+        screen.frame[py-55:py+55, px-55:px+55] = tone
+        screen.frame[py-30:py, px-30:px] = 200
+        bx = round((x + GEAR_BADGE_OFFSET[0]) * 1920)
+        by = round((y + GEAR_BADGE_OFFSET[1]) * 1080)
+        badge = screen.frame[by-19:by+19, bx-19:bx+19]
+        badge[(radius >= 36) & (radius <= 324)] = (180, 100, 180)
+        badge[13:25, 14:24] = 240
+    return screen
+
+
+def badge_boxes(*numbers):
+    return [SimpleNamespace(name=text, x=40, y=40, width=20, height=20) for text in numbers]
 
 
 CHALLENGE, NORMAL = MODES
@@ -695,6 +721,7 @@ class EquipmentFlowTest(unittest.TestCase):
                     return SimpleNamespace(name=value, x=40, y=40, width=20, height=20)
 
                 task.ocr = Mock(side_effect=[[score(n) for n in upper], [score(lower)], [], []])
+                task._scan_scored_gear = Mock(wraps=task._scan_scored_gear)
 
                 def click(*_, name, **kwargs):
                     if name == "精炼一次":
@@ -714,6 +741,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 actions = [c.kwargs["name"] for c in task.operate_click.call_args_list]
                 self.assertEqual(int(accepted), actions.count("精炼一次"))
                 self.assertEqual(int(accepted), task._record_step.call_count)
+                task._scan_scored_gear.assert_not_called()
 
     def test_gear_detail_retry_rechecks_original_cell_and_preserves_submission_count(self):
         labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
@@ -758,6 +786,135 @@ class EquipmentFlowTest(unittest.TestCase):
                     self.assertTrue(click.kwargs["require_fresh_target"])
                 self.assertEqual(int(success), sum(c.kwargs["name"] == "精炼一次" for c in calls))
                 self.assertEqual(int(success), task._record_step.call_count)
+
+    def test_local_badge_scan_recovers_full_frame_misses_and_retries_one_click(self):
+        grid = refinement_grid(3)
+        self.assertEqual([], grid.scored_gear())
+        point = grid.occupied_badge_cells()[0][2][0]
+        detail = equipment_screen(EXCLUSIVE_DETAIL_LABELS)
+        forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("精炼80", .84, .93)))
+        for dropped in (False, True):
+            with self.subTest(dropped=dropped):
+                task = self.task()
+                task._apply_refinement_filter = Mock(return_value=True)
+                task._wait_equipment = Mock(side_effect=[grid, forge])
+                task._read_equipment = Mock(return_value=grid)
+                task._wait_gear_detail = Mock(side_effect=[None, detail] if dropped else [detail])
+                task.ocr = Mock(side_effect=[badge_boxes(n) for n in ("24", "21", "6", "6", "6")])
+                task._submit_equipment_click = Mock()
+                task._record_step = Mock()
+                with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle",
+                           return_value=CYCLE):
+                    self.assertTrue(task._refine_once(grid, CYCLE))
+                calls = task.operate_click.call_args_list
+                self.assertEqual(point, calls[0].args)
+                self.assertEqual(int(dropped), sum(
+                    c.kwargs["name"] == "重新查看原格装备" for c in calls))
+                self.assertEqual(3 + 2 * int(dropped), task.ocr.call_count)
+                task._submit_equipment_click.assert_called_once()
+                task._record_step.assert_called_once()
+
+    def test_local_badge_scan_rejects_ambiguous_scores_and_empty_cells(self):
+        grid = refinement_grid(8)
+        large = EquipmentScreen(np.repeat(np.repeat(grid.frame, 2, axis=0), 2, axis=1), [])
+        point = grid.occupied_badge_cells()[0][0][0]
+        np.testing.assert_array_equal(grid.gear_badge_reading(point)[1],
+                                      large.gear_badge_reading(point)[1])
+        task = self.task()
+        task.ocr = Mock(side_effect=[badge_boxes(*nums) for nums in (
+            ("24",), ("+6",), ("47",), ("21", "197"), ("21", "22"), ("2", "1"),
+            ("21", "21"), ("6",),
+        )])
+        found = task._scan_scored_gear(grid, 23, [])
+        self.assertEqual([6, 21], [score for score, _ in found])
+        self.assertEqual(8, task.ocr.call_count)
+        task.ocr = Mock(return_value=badge_boxes("6"))
+        task._scan_scored_gear(grid, 17, [found[0][1]])
+        self.assertEqual(7, task.ocr.call_count)
+        for fill in (30, 220):
+            task.ocr.reset_mock()
+            blank = equipment_screen((("装备105/500", .2, .05), ("一键分解", .89, .93)), fill=fill)
+            self.assertEqual([], task._scan_scored_gear(blank, 23, []))
+            task.ocr.assert_not_called()
+        task.ocr = Mock(return_value=badge_boxes("24"))
+        task._apply_refinement_filter = Mock(return_value=True)
+        task._wait_equipment = Mock(return_value=grid)
+        task._record_step = Mock()
+        self.assertIs(False, task._refine_once(grid, CYCLE))
+        task._record_step.assert_not_called()
+        task.operate_click.assert_not_called()
+
+    def test_local_scan_rechecks_list_and_allows_only_one_rescan(self):
+        grid, moved, moving = (refinement_grid(1, tone=tone) for tone in (100, 140, 180))
+        home = equipment_screen(())
+        changed_inventory = refinement_grid(1)
+        changed_inventory.labels[0] = ("装备104/500", .2, .05)
+        detail = equipment_screen(EXCLUSIVE_DETAIL_LABELS)
+        forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("精炼80", .84, .93)))
+        for fresh, accepted, scans in (
+            ([moved, moved], True, 2), ([moved, moving], False, 2),
+            ([home], False, 1), ([changed_inventory], False, 1),
+        ):
+            with self.subTest(accepted=accepted, scans=scans, last=fresh[-1].inventory):
+                task = self.task()
+                task._apply_refinement_filter = Mock(return_value=True)
+                task._wait_equipment = Mock(side_effect=[grid, forge])
+                task._read_equipment = Mock(side_effect=fresh)
+                task._wait_gear_detail = Mock(return_value=detail)
+                task.ocr = Mock(return_value=badge_boxes("6"))
+                task._submit_equipment_click = Mock()
+                with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle",
+                           return_value=CYCLE):
+                    self.assertIs(accepted, task._refine_once(grid, CYCLE))
+                self.assertEqual(scans, task.ocr.call_count)
+                if not accepted:
+                    task.operate_click.assert_not_called()
+                    task._submit_equipment_click.assert_not_called()
+
+    def test_local_retry_requires_agreement_with_all_full_and_local_digits(self):
+        grid = refinement_grid(1)
+        point = grid.occupied_badge_cells()[0][0][0]
+        original = grid.gear_retry_images(point)
+        bx, by = (p + offset for p, offset in zip(point, GEAR_BADGE_OFFSET))
+        for full, local, accepted in (
+            (("21",), ("21", "21"), True), (("21",), ("22",), False),
+            (("21",), ("21", "197"), False), (("21", "197"), ("21",), False),
+            ((), ("2", "1"), False),
+        ):
+            with self.subTest(full=full, local=local):
+                view = refinement_grid(1)
+                view.labels.extend((number, bx, by) for number in full)
+                task = self.task()
+                task._read_equipment = Mock(return_value=view)
+                task.ocr = Mock(return_value=badge_boxes(*local))
+                result = task._check_gear_retry(grid.inventory, point, 21, original,
+                                               require_local_badge=True)
+                self.assertIs(view if accepted else None, result)
+                self.assertEqual(2 if accepted else 1, task.ocr.call_count)
+                task.operate_click.assert_not_called()
+
+    def test_under_17_falls_back_to_untried_first_cell_after_local_candidate_rejected(self):
+        grid = refinement_grid(2)
+        first, second = [point for point, _ in grid.occupied_badge_cells()[0]]
+        rejected = equipment_screen((("设置自定义标记", .336, .449), ("X", .741, .300)))
+        detail = equipment_screen(EXCLUSIVE_DETAIL_LABELS)
+        forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("精炼80", .84, .93)))
+        task = self.task()
+        task.config[REFINE_MODE_KEY] = REFINE_MODE_UNDER_17
+        task._apply_refinement_filter = Mock(return_value=True)
+        task._wait_equipment = Mock(side_effect=[grid, forge])
+        task._wait_gear_detail = Mock(side_effect=[rejected, detail])
+        task._close_equipment_detail = Mock(return_value=grid)
+        task._read_equipment = Mock(return_value=grid)
+        task.ocr = Mock(side_effect=[badge_boxes(), badge_boxes("6"), badge_boxes()])
+        task._submit_equipment_click = Mock()
+        with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value=CYCLE):
+            self.assertTrue(task._refine_once(grid, CYCLE))
+        selected = [c.args for c in task.operate_click.call_args_list
+                    if c.kwargs["name"] == "查看筛选后的装备"]
+        self.assertEqual([second, grid.first_equipment_cell], selected)
+        self.assertTrue(task._same_gear_cell(first, [grid.first_equipment_cell]))
+        task._submit_equipment_click.assert_called_once()
 
     def test_first_cell_retry_requires_two_occupied_matching_frames(self):
         labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))

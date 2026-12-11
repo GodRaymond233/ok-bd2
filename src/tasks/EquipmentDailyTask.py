@@ -39,6 +39,7 @@ from src.tasks.equipment_daily import (
     SELECTION_BACK_POINT,
     EquipmentScreen,
     RefinementConflict,
+    badge_score_numbers,
     dismantle_check_point,
     dismantle_grade_points,
     equipment_daily_cycle,
@@ -868,6 +869,39 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         self.info_set(DISMANTLE_STEP, "分解结果退出或背包数量仍待确认")
         return None
 
+    @staticmethod
+    def _same_gear_cell(point, tried):
+        return any(abs(point[0] - x) < GRID_CELL_SIZE[0] / 2
+                   and abs(point[1] - y) < GRID_CELL_SIZE[1] / 2 for x, y in tried)
+
+    def _scan_scored_gear(self, screen, max_score, tried):
+        started = monotonic()
+        cells, occupied = screen.occupied_badge_cells()
+        found, rejected = [], 0
+        for point, badge in cells:
+            if self._same_gear_cell(point, tried):
+                continue
+            boxes = self.ocr(frame=badge, threshold=0.55, name="复扫装备分数徽章", log=False)
+            numbers = badge_score_numbers(EquipmentScreen(badge, boxes))
+            if len(numbers) == 1 and 6 <= (score := next(iter(numbers))) <= max_score:
+                found.append((score, point))
+            else:
+                rejected += 1
+        found.sort()
+        self.info_set("装备徽章复扫", f"占用{occupied}格，预筛{len(cells)}格，"
+                      f"有效{len(found)}格，拒绝{rejected}格，"
+                      f"耗时{(monotonic() - started) * 1000:.0f}ms，候选{found[:1]}")
+        return found
+
+    def _confirm_scanned_gear(self, filtered, point, original):
+        fresh = self._read_equipment()
+        confirmed = (fresh.equipment_grid_visible and fresh.dismantle_entry
+                     and fresh.inventory == filtered.inventory
+                     and np.abs(self._grid_sample(fresh.frame)
+                                - self._grid_sample(filtered.frame)).mean() < 0.7
+                     and fresh.same_gear_art(point, original))
+        return bool(confirmed), fresh
+
     def _refine_once(self, inventory, cycle, attempt=None):
         if getattr(inventory, "selection_page", None) is not None:
             inventory = self._leave_selection_page(inventory)
@@ -905,31 +939,48 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
 
         tried = []
         retry_available = True
+        rescan_available = True
         for _ in range(3):
-            candidates = [
-                (score, (x, y)) for score, (x, y) in filtered.scored_gear()
-                if score <= max_score and not any(
-                    abs(x - old_x) < GRID_CELL_SIZE[0] / 2
-                    and abs(y - old_y) < GRID_CELL_SIZE[1] / 2
-                    for old_x, old_y in tried
-                )
-            ]
-            if candidates:
-                score, gear_point = candidates[0]
-            elif under_17_only and not tried and filtered.first_equipment_cell:
-                score = None
-                gear_point = filtered.first_equipment_cell
-            else:
-                self.info_set(REFINE_STEP, f"筛选列表未识别到 6～{max_score} 分的可用装备")
-                return False
+            force_scan = False
+            while True:
+                candidates = [] if force_scan else [
+                    (score, point) for score, point in filtered.scored_gear()
+                    if score <= max_score and not self._same_gear_cell(point, tried)
+                ]
+                from_local_scan = not candidates
+                if from_local_scan:
+                    candidates = self._scan_scored_gear(filtered, max_score, tried)
+                if candidates:
+                    score, gear_point = candidates[0]
+                elif (under_17_only and filtered.first_equipment_cell
+                      and not self._same_gear_cell(filtered.first_equipment_cell, tried)):
+                    score, gear_point = None, filtered.first_equipment_cell
+                    from_local_scan = False
+                else:
+                    self.info_set(REFINE_STEP, f"筛选列表未识别到 6～{max_score} 分的可用装备")
+                    return False
+                original = filtered.gear_retry_images(gear_point)
+                if not from_local_scan:
+                    break
+                confirmed, fresh = self._confirm_scanned_gear(filtered, gear_point, original)
+                if confirmed:
+                    filtered = fresh
+                    break
+                if not (rescan_available and fresh.equipment_grid_visible
+                        and fresh.inventory == filtered.inventory):
+                    self.info_set(REFINE_STEP, "复扫后背包或网格仍在变化，未点击装备")
+                    return False
+                rescan_available = False
+                filtered = fresh
+                force_scan = True
             tried.append(gear_point)
-            original = filtered.gear_retry_images(gear_point)
             try:
                 self.operate_click(*gear_point, name="查看筛选后的装备", after_sleep=0.5,
                                    require_fresh_target=True)
                 detail = self._wait_gear_detail()
                 if detail is None and retry_available:
-                    view = self._check_gear_retry(filtered.inventory, gear_point, score, original)
+                    view = self._check_gear_retry(filtered.inventory, gear_point, score, original,
+                                                  require_local_badge=from_local_scan)
                     if view is None:
                         return False
                     if view.detail_refine:
@@ -993,7 +1044,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                                           timeout=1.0)
         return detail
 
-    def _check_gear_retry(self, inventory, point, score, original):
+    def _check_gear_retry(self, inventory, point, score, original, *, require_local_badge=False):
         for observation in range(2):
             if observation:
                 self.sleep(0.4)
@@ -1010,11 +1061,13 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     return None
             else:
                 scores, badge = view.gear_badge_reading(point)
-                if not scores:
-                    boxes = self.ocr(frame=badge, threshold=0.55, name="复核原格装备分数")
-                    scores = {int(m[0]) for m, _ in
-                              EquipmentScreen(badge, boxes).matches(r"[0-9]{1,2}", (0, 0, 1, 1))}
-                if scores != {score}:
+                local_scores = None
+                if require_local_badge or not scores:
+                    boxes = self.ocr(frame=badge, threshold=0.55,
+                                     name="复核原格装备分数", log=False)
+                    local_scores = badge_score_numbers(EquipmentScreen(badge, boxes))
+                if ((scores and scores != {score})
+                        or (local_scores is not None and local_scores != {score})):
                     self.info_set(REFINE_STEP, "原格装备分数未确认，未补点")
                     return None
         return view
