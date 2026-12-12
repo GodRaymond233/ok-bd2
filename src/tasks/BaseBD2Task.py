@@ -1430,6 +1430,7 @@ class BaseBD2Task(BaseTask):
 
     def _operate_pointer_action(
         self, action, *, block, restore_cursor, revalidate=None, on_retry=None,
+        relocate_on_interrupt=False,
     ):
         """Retry a single action only when the physical mouse event did not begin."""
         interaction = getattr(self.executor, "interaction", None)
@@ -1474,6 +1475,9 @@ class BaseBD2Task(BaseTask):
                     self.info_set("输入状态", "鼠标或焦点变化，等待稳定后重新核对目标")
                 interrupted = True
                 interaction.wait_for_pointer_settle(self._wait_for_input)
+                if relocate_on_interrupt:
+                    # 外层会重新取帧并计入本次中断。保留异常原计数，避免内外各扣一次。
+                    raise
 
     def operate_click(
         self,
@@ -1552,6 +1556,9 @@ class BaseBD2Task(BaseTask):
             restore_cursor=restore_cursor and not background_click,
             revalidate=reread_target if retry_target is not None else None,
             on_retry=refresh_context,
+            relocate_on_interrupt=(
+                relocating and require_fresh_target and retry_target is None and retry_guard is None
+            ),
         )
         try:
             click_log = self._click_log_message(

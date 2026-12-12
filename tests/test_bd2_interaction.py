@@ -524,6 +524,31 @@ class InputTest(unittest.TestCase):
         self.assertEqual([(10, 20), (30, 40)], [entry.args for entry in task.click.call_args_list])
         retry_target.assert_called_once()
 
+    def test_fresh_target_click_accounts_for_each_pointer_interruption_once(self):
+        interaction, _ = make_interaction()
+        interaction.target_context = Mock(return_value=(123, (0, 0, 100, 100), (0, 0, 100, 100)))
+        interaction.wait_for_pointer_settle = Mock()
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task._check_action_interval = Mock(return_value=True)
+        task.info_set = task.sleep = Mock()
+        for count in (3, MAX_UNSENT_RETRIES, MAX_UNSENT_RETRIES + 1):
+            interruptions = [PointerInputInterrupted() for _ in range(count)]
+            task.click = Mock(side_effect=[*interruptions, True])
+            points = iter(range(10, 20))
+
+            def locate():
+                return task.operate_click(next(points), 20, require_fresh_target=True)
+
+            if count > MAX_UNSENT_RETRIES:
+                with self.assertRaises(InputTargetChanged):
+                    retry_unsent_step(task, locate)
+            else:
+                self.assertTrue(retry_unsent_step(task, locate))
+            expected = min(count, MAX_UNSENT_RETRIES) + 1
+            self.assertEqual(list(range(10, 10 + expected)),
+                             [c.args[0] for c in task.click.call_args_list])
+
     def test_moving_pointer_settles_before_click_and_restores_final_position(self):
         interaction, _ = make_interaction()
         interaction._restore_cursor = BD2Interaction._restore_cursor.__get__(interaction)
