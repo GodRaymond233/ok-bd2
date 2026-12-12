@@ -304,8 +304,20 @@ COOKING_ICON = ActionIconSpec(
         "制作料理图标",
         "CookingIcoGE.png",
         scale_ratios=COOKING_ICON_SCALE_RATIOS,
+        relative_roi=tuple(
+            bound(roi[i] for roi in ACTION_SLOT_RELATIVE_ROIS.values())
+            for i, bound in enumerate((min, min, max, max))
+        ),
     ),
 )
+
+
+def in_action_slot(center, shape) -> bool:
+    x, y = center[0] / shape[1], center[1] / shape[0]
+    return any(left <= x <= right and top <= y <= bottom
+               for left, top, right, bottom in ACTION_SLOT_CENTER_RELATIVE_ROIS.values())
+
+
 ACTION_ICONS = (
     SEARCH_ICON,
     ABSORB_ICON,

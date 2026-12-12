@@ -7,17 +7,21 @@ from enum import Enum
 from pathlib import Path
 from time import monotonic
 
-from ok.task.exceptions import FinishedException, TaskDisabledException
-
-from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry
-from src.tasks.map_trade.action_icons import COOKING_ICON, SKILL_GROUP_CENTERS_REFERENCE
+from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry, retry_unsent_step
+from src.tasks.map_trade.action_icons import (
+    COOKING_ICON,
+    SKILL_GROUP_CENTERS_REFERENCE,
+    in_action_slot,
+)
 from src.tasks.map_trade.models import (
     COOKING_GROUPS,
     COOKING_RECIPE_TEMPLATES,
     MERCHANT_CARD_ID,
     MatchResult,
+    ScreenState,
     TemplateSpec,
 )
+from src.tasks.map_trade.navigator_constants import QUICK_SWITCH_BACK_TEMPLATE
 from src.tasks.map_trade.trader_constants import COOK_SUBMENU_TEMPLATE, split_items
 from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
@@ -78,7 +82,6 @@ COOKING_BACK_ROI = (
     215 / FHD_1080.width,
     95 / FHD_1080.height,
 )
-COOKING_BACK_POINT = (175 / FHD_1080.width, 50 / FHD_1080.height)
 
 COOKING_RECIPE_TEMPLATE_SCORE = 0.90
 COOKING_RECIPE_PIXEL_SCORE = 0.65
@@ -228,11 +231,11 @@ class CookingFlowMixin:
             return False
 
         self._cooking_opened = False
+        self._cooking_exit_blocked = False
         flow_success = False
         unavailable: list[str] = []
         absent: list[str] = []
         cooked: list[str] = []
-        cancelled = False
         try:
             if self._enter_cooking_list():
                 flow_success = True
@@ -251,13 +254,7 @@ class CookingFlowMixin:
                     self.task.log_warning(f"料理：{recipe} 未完成，停止后续料理。")
                     flow_success = False
                     break
-        except (TaskDisabledException, FinishedException):
-            cancelled = True
-            raise
         finally:
-            if self._cooking_opened and not cancelled:
-                exited = self._leave_cooking_to_q_sp6()
-                flow_success = flow_success and exited
             if unavailable:
                 self.task.log_info(
                     "料理：材料不足或按钮不可用，保留为下次重试："
@@ -272,6 +269,11 @@ class CookingFlowMixin:
                 self.task.log_info(f"料理：本次已完成 {'、'.join(cooked)}。")
             if not flow_success:
                 self._status("料理状态", "失败")
+        if not self._cooking_exit_blocked and (self._cooking_opened or
+                self.navigator.classify_trade() == ScreenState.COOKING):
+            if not self._leave_cooking_to_q_sp6():
+                self._status("料理状态", "退出失败")
+                return False
         return flow_success
 
     def _cook_recipe_batches(self, recipe: str) -> CookingRecipeOutcome:
@@ -310,6 +312,11 @@ class CookingFlowMixin:
     def _enter_cooking_list(self) -> bool:
         bought_in_current_shop = self._buy_completed_in_current_shop
         self._buy_completed_in_current_shop = False
+        if not bought_in_current_shop:
+            frame = self.vision.capture()
+            if self.navigator.classify_trade(frame) == ScreenState.COOKING:
+                self._cooking_opened = True
+                return self._cooking_list_snapshot(frame) is not None
         entered = (
             self.navigator.leave_discount_shop()
             if bought_in_current_shop
@@ -325,11 +332,21 @@ class CookingFlowMixin:
         self._status("料理状态", "切换技能组2")
         self.task.operate_click(*COOKING_SKILL_GROUP_POINT, after_sleep=0.0)
         self.task.sleep(COOKING_SKILL_GROUP_SWITCH_SETTLE_SECONDS)
-        if not self.vision.click_stable_template(
-            COOKING_ICON.template,
-            timeout=COOKING_ICON_CLICK_TIMEOUT,
-            after_sleep=0.0,
-        ):
+        end_at = monotonic() + COOKING_ICON_CLICK_TIMEOUT
+
+        def open_list():
+            frame = self.vision.capture()
+            state = self.navigator.classify_trade(frame)
+            if state == ScreenState.COOKING:
+                return self._cooking_list_snapshot(frame) is not None
+            if state != ScreenState.SANDBOX or monotonic() >= end_at:
+                return False
+            return self.vision.click_stable_template(
+                COOKING_ICON.template, timeout=end_at - monotonic(),
+                after_sleep=0.0, valid_center=in_action_slot,
+            )
+
+        if not retry_unsent_step(self.task, open_list) and self._cooking_list_snapshot() is None:
             self.task.log_warning("料理：技能组2中未稳定识别到制作料理技能。")
             return False
         self._cooking_opened = True
@@ -705,44 +722,64 @@ class CookingFlowMixin:
         detail = self._wait_for_cooking_detail(recipe, 2.0)
         if detail is None:
             return False
-        self._click_cooking_back(detail.frame, context=f"{recipe}详情")
-        return self._wait_for_cooking_list(COOKING_PAGE_TIMEOUT) is not None
+        return self._back_from_cooking_layer(detail, monotonic() + COOKING_PAGE_TIMEOUT,
+                                             detail=True)
 
     def _recover_cooking_list(self, timeout: float = COOKING_PAGE_TIMEOUT) -> bool:
         end_at = monotonic() + max(0.0, timeout)
+        if self._wait_for_cooking_list(min(1.0, max(0.0, timeout))) is not None:
+            return True
+        detail = self._cooking_controls_snapshot()
+        return detail is not None and self._back_from_cooking_layer(detail, end_at, detail=True)
+
+    def _back_from_cooking_layer(self, current, end_at, *, detail: bool) -> bool:
+        context = "料理详情" if detail else "料理列表"
+        observe = self._cooking_controls_snapshot if detail else self._cooking_list_snapshot
+
+        def arrived(timeout):
+            if detail:
+                return self._wait_for_cooking_list(timeout) is not None
+            return self.navigator.wait_for_q_sp6_sandbox(timeout, log_timeout=False)
+
         retry = UnsentInputRetry()
-        while True:
-            if self._wait_for_cooking_list(min(1.0, max(0.0, end_at - monotonic()))) is not None:
-                return True
-            if monotonic() >= end_at:
-                return False
-            detail = self._cooking_controls_snapshot()
-            if detail is None:
-                return False
+        sent = 0
+        while current is not None and monotonic() < end_at:
             try:
-                retry.call(self._click_cooking_back, detail.frame, context="料理详情恢复")
+                if retry.call(self._click_cooking_back, current.frame, context=context) is False:
+                    break
             except InputTargetChanged as error:
                 if not retry.allow(error):
                     raise
                 self.task.sleep(.3)
+                if arrived(0):
+                    return True
+                current = observe()
                 continue
-            return self._wait_for_cooking_list(max(0.0, end_at - monotonic())) is not None
+            sent += 1
+            remaining = max(0.0, end_at - monotonic())
+            if arrived(min(1.5, remaining) if sent == 1 else remaining):
+                return True
+            if sent == 2 or monotonic() >= end_at:
+                break
+            # 一旦离开本层，只等目的页，不再补按。
+            current = observe()
+            if current is not None:
+                self.task.sleep(COOKING_POLL_INTERVAL)
+                current = observe()
+            if current is None and arrived(max(0.0, end_at - monotonic())):
+                return True
+        self._cooking_exit_blocked = True
+        self.task.log_warning(f"料理：{context}返回未确认，已按 {sent} 次。")
         return False
 
-    def _click_cooking_back(self, frame, *, context: str) -> None:
-        back = self.vision.match(frame, COOKING_BACK_TEMPLATE)
-        if self.vision.passes(back, COOKING_BACK_TEMPLATE):
-            self._status(
-                "料理返回按钮",
-                (
-                    f"{context}: center={back.center}, match={back.score:.3f}, "
-                    f"pixel={back.pixel_score:.3f}, zncc={back.zncc_score:.3f}"
-                ),
-            )
-            self.vision.click_client(back.center, frame.shape, after_sleep=0.0)
-            return
-        self._status("料理返回按钮", f"{context}: 模板未通过，使用已标定相对点")
-        self.task.operate_click(*COOKING_BACK_POINT, after_sleep=0.0)
+    def _click_cooking_back(self, frame, *, context: str) -> bool:
+        for spec in (COOKING_BACK_TEMPLATE, QUICK_SWITCH_BACK_TEMPLATE):
+            back = self.vision.match(frame, spec)
+            if self.vision.passes(back, spec):
+                self._status("料理返回按钮", f"{context}: center={back.center}")
+                self.vision.click_client(back.center, frame.shape, after_sleep=0.0)
+                return True
+        return False
 
     def _leave_cooking_to_q_sp6(self) -> bool:
         if self.navigator.wait_for_q_sp6_sandbox(0.0, log_timeout=False):
@@ -754,8 +791,8 @@ class CookingFlowMixin:
         list_snapshot = self._wait_for_cooking_list(1.0)
         if list_snapshot is None:
             return False
-        self._click_cooking_back(list_snapshot.frame, context="料理列表")
-        if not self.navigator.wait_for_q_sp6_sandbox(COOKING_EXIT_TIMEOUT):
+        if not self._back_from_cooking_layer(list_snapshot, monotonic() + COOKING_EXIT_TIMEOUT,
+                                             detail=False):
             self.task.log_warning("料理：退出后未严格确认商人前的 Q_sp6 箱庭。")
             return False
         self._cooking_opened = False

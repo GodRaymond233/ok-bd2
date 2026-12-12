@@ -1211,6 +1211,38 @@ class ShopSelectionTest(unittest.TestCase):
 
 
 class TradeNavigationTest(unittest.TestCase):
+    def test_merchant_interruption_relocates_or_accepts_an_open_dialog(self):
+        for state in (ScreenState.SANDBOX, ScreenState.MERCHANT_DIALOG, ScreenState.UNKNOWN):
+            nav = create_trader().navigator
+            nav.vision.match = Mock(return_value=MatchResult(1, (100, 100), (20, 20)))
+            nav.vision.passes = Mock(return_value=True)
+            nav.classify_trade = Mock(side_effect=[ScreenState.SANDBOX, state])
+            nav.vision.click_client = Mock(side_effect=[InputTargetChanged("未发"), None])
+            if state == ScreenState.UNKNOWN:
+                with self.assertRaisesRegex(RuntimeError, "地标变化"):
+                    nav._click_merchant_interaction(3, after_sleep=0)
+            else:
+                self.assertTrue(nav._click_merchant_interaction(3, after_sleep=0))
+            self.assertEqual(
+                1 + int(state == ScreenState.SANDBOX), nav.vision.click_client.call_count
+            )
+
+    def test_only_trade_cleanup_exits_a_confirmed_merchant_dialog_once(self):
+        for initial, after, clicks, success in (
+            (ScreenState.SHOP, None, 0, True),
+            (ScreenState.MERCHANT_DIALOG, ScreenState.SANDBOX, 1, True),
+            (ScreenState.MERCHANT_DIALOG, ScreenState.MERCHANT_DIALOG, 1, False),
+            (ScreenState.MERCHANT_DIALOG, ScreenState.SHOP, 1, False),
+        ):
+            nav = create_trader().navigator
+            nav.classify_trade = Mock(side_effect=[initial, after])
+            nav.vision.match = Mock(return_value=MatchResult(1, (100, 100), (20, 20)))
+            nav.vision.passes = Mock(return_value=True)
+            nav.return_home = Mock(return_value=NavigationResult(True, ScreenState.HOME))
+            self.assertIs(nav.return_home_after_trade().success, success)
+            self.assertEqual(clicks, len(nav.task.clicks))
+            self.assertEqual(success, nav.return_home.called)
+
     def test_trade_card_retry_requires_an_unsent_click_or_confirmed_selector(self):
         task = SimpleNamespace(config={}, info_set=Mock(), sleep=Mock())
         nav = Navigator(task, SimpleNamespace())
@@ -1473,6 +1505,39 @@ class CookingTask:
 
 
 class CookingFlowTest(StageHistoryTestCase):
+    def test_cooking_icon_unsent_does_not_switch_group_again_or_click_an_open_list(self):
+        trader = create_trader()
+        trader.navigator.select_trade_card = Mock(return_value=SimpleNamespace(success=True))
+        trader.navigator.wait_for_q_sp6_sandbox = Mock(return_value=True)
+        trader.navigator.classify_trade = Mock(
+            side_effect=[ScreenState.HOME, ScreenState.SANDBOX, ScreenState.COOKING]
+        )
+        trader._cooking_list_snapshot = Mock(return_value=object())
+        trader._wait_for_cooking_list = Mock(return_value=object())
+        trader.vision.click_stable_template = Mock(side_effect=InputTargetChanged("未发"))
+        self.assertTrue(trader._enter_cooking_list())
+        self.assertEqual(1, len(trader.task.clicks))
+        trader.vision.click_stable_template.assert_called_once()
+
+    def test_cooking_back_only_repeats_on_two_fresh_reads_of_the_same_layer(self):
+        for reads, arrived, count in (
+            ([True, True], True, 2),
+            ([True, True], False, 2),
+            ([True, False], False, 1),
+            ([False], True, 1),
+        ):
+            trader = create_trader()
+            trader.task.log_warning = Mock()
+            current = SimpleNamespace(frame=object())
+            trader._cooking_list_snapshot = Mock(
+                side_effect=[current if v else None for v in reads]
+            )
+            trader._click_cooking_back = Mock(return_value=True)
+            trader.navigator.wait_for_q_sp6_sandbox = Mock(side_effect=[False, arrived])
+            result = trader._back_from_cooking_layer(current, float("inf"), detail=False)
+            self.assertIs(result, arrived)
+            self.assertEqual(count, trader._click_cooking_back.call_count)
+
     def test_recipe_priority_and_sale_whitelist_follow_the_selected_groups(self):
         trader = create_trader()
         recipes = trader._selected_cooking_recipes()

@@ -132,7 +132,7 @@ class MapAutomationTaskBase(BaseBD2Task):
             return "阈值必须是数字。"
         return None
 
-    def _run_phases(self, navigator, phases) -> bool:
+    def _run_phases(self, navigator, phases, *, return_home=None) -> bool:
         completed: list[str] = []
         failed: list[str] = []
         partial_warnings: list[str] = []
@@ -186,7 +186,7 @@ class MapAutomationTaskBase(BaseBD2Task):
             if not cancelled:
                 self.info_set("当前阶段", "返回章节主页")
                 try:
-                    returned = navigator.return_home()
+                    returned = (return_home or navigator.return_home)()
                 except (TaskDisabledException, FinishedException):
                     raise
                 except Exception as exc:
@@ -432,7 +432,9 @@ class MapTradeTask(MapAutomationTaskBase):
                 ("制作料理", "制作料理", trader.run_cooking),
                 ("卖", "卖", trader.run_sell),
             )
-            return self._run_phases(navigator, phases)
+            return self._run_phases(
+                navigator, phases, return_home=navigator.return_home_after_trade,
+            )
 
 
 class BD2MapTradeSellTestTask(BaseBD2Task):

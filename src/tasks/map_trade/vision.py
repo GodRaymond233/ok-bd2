@@ -1148,6 +1148,8 @@ class Vision:
         spec: TemplateSpec,
         timeout: float = 2.0,
         after_sleep: float = 0.8,
+        *,
+        valid_center=None,
     ) -> bool:
         """Click a template only after its center stabilizes across about one second."""
 
@@ -1155,20 +1157,25 @@ class Vision:
         while monotonic() <= end_at:
             frame = self.capture()
             result = self.match(frame, spec)
-            if not self.passes(result, spec):
+            if not self.passes(result, spec) or (
+                valid_center and not valid_center(result.center, frame.shape)
+            ):
                 self._status(spec.name, f"{result.score:.3f}/{result.pixel_score:.3f}")
                 self.task.sleep(0.35)
                 continue
 
             def sample_match():
-                sampled_frame = self.capture()
-                return self.match(sampled_frame, spec), sampled_frame.shape
+                nonlocal frame
+                frame = self.capture()
+                return self.match(frame, spec), frame.shape
 
             stabilized = stabilize_template_match(
                 result,
                 frame.shape,
                 sample_match=sample_match,
-                passes=lambda candidate: self.passes(candidate, spec),
+                passes=lambda candidate: self.passes(candidate, spec) and (
+                    not valid_center or valid_center(candidate.center, frame.shape)
+                ),
                 sleep=self.task.sleep,
                 on_sample=lambda candidate: self._status(
                     spec.name,
@@ -1179,6 +1186,10 @@ class Vision:
                 self._status(f"{spec.name}稳定识别", "未形成稳定位置")
                 return False
             consensus, frame_shape = stabilized
+            if monotonic() > end_at or (
+                valid_center and not valid_center(consensus.center, frame_shape)
+            ):
+                return False
             self._status(
                 f"{spec.name}稳定识别",
                 (

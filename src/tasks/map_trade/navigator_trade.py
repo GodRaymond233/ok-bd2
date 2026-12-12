@@ -140,10 +140,30 @@ class TradeNavigationMixin:
 
         end_at = monotonic() + max(0.0, timeout)
         last = MatchResult(-1.0, (0, 0), (0, 0))
+
+        def enter():
+            nonlocal last
+            current = self.vision.capture()
+            state = self.classify_trade(current)
+            if state == ScreenState.MERCHANT_DIALOG:
+                return True
+            last = self.vision.match(current, MERCHANT_CLICK_LOCATION_TEMPLATE)
+            if (state != ScreenState.SANDBOX or monotonic() > end_at
+                    or not self.vision.passes(last, MERCHANT_CLICK_LOCATION_TEMPLATE)):
+                # 已找到过地标，失去现场后不可再从切卡或自动寻路重入。
+                raise RuntimeError("商人交互前页面或地标变化，停止本次跑商")
+            self._status("商人交互点击位置", f"center={last.center}")
+            self.vision.click_client(last.center, current.shape, after_sleep=after_sleep)
+            return True
+
+        first = True
         while monotonic() <= end_at:
             frame = self.vision.capture()
             last = self.vision.match(frame, MERCHANT_CLICK_LOCATION_TEMPLATE)
             passed = self.vision.passes(last, MERCHANT_CLICK_LOCATION_TEMPLATE)
+            if first and not passed and self.classify_trade(frame) == ScreenState.MERCHANT_DIALOG:
+                return True
+            first = False
             self._status(
                 MERCHANT_CLICK_LOCATION_TEMPLATE.name,
                 (
@@ -152,17 +172,7 @@ class TradeNavigationMixin:
                 ),
             )
             if passed:
-                click_point = last.center
-                self._status(
-                    "商人交互点击位置",
-                    f"center=({click_point[0]},{click_point[1]})",
-                )
-                self.vision.click_client(
-                    click_point,
-                    frame.shape,
-                    after_sleep=after_sleep,
-                )
-                return True
+                return retry_unsent_step(self.task, enter)
             self.task.sleep(interval)
         if log_timeout:
             self.task.log_warning(
@@ -486,6 +496,18 @@ class TradeNavigationMixin:
         self._status("箱庭主页按钮", "当前帧已确认箱庭，使用标定主页按钮")
         self.task.operate_click(*CHAPTER_HOME_POINT, after_sleep=after_sleep)
         return True
+
+    def return_home_after_trade(self) -> NavigationResult:
+        frame = self.vision.capture()
+        if self.classify_trade(frame) == ScreenState.MERCHANT_DIALOG:
+            back = self.vision.match(frame, QUICK_SWITCH_BACK_TEMPLATE)
+            if not self.vision.passes(back, QUICK_SWITCH_BACK_TEMPLATE):
+                return NavigationResult(False, ScreenState.MERCHANT_DIALOG, "商人对话返回未定位")
+            self.vision.click_client(back.center, frame.shape, after_sleep=.5)
+            state = self.classify_trade()
+            if state not in (ScreenState.SANDBOX, ScreenState.HOME):
+                return NavigationResult(False, state, "商人对话退出后未确认箱庭或主页")
+        return self.return_home()
 
     def return_home(self) -> NavigationResult:
         battle_recovered = False
