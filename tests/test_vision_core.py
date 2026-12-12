@@ -167,6 +167,7 @@ class OcrUtilsTest(unittest.TestCase):
             (QuickSuppressionTask._ocr_text, {"name": "取消"}),
             (SquareGoddessTask._bd2_ocr_boxes, {"name": "取消"}),
             (SquareGoddessTask._observe_goddess_navigation, {}),
+            (TaskVisionMixin._ocr_labels, {"name": "取消"}),
             (TaskVisionMixin._ocr_text, {"name": "取消"}),
             (AutoLoginTask._login_page_ocr, {}),
             (AutoLoginTask._read_home_confirmation_signals, {"ocr_name": "登录主页"}),
@@ -190,6 +191,7 @@ class OcrUtilsTest(unittest.TestCase):
                     _crop_relative=crop_relative,
                 )
                 task._quick_vision = lambda: Vision(task)
+                task._ocr_labels = TaskVisionMixin._ocr_labels.__get__(task)
                 task._home_p95_threshold = lambda: 185.0
                 with self.assertRaises(TaskDisabledException):
                     method(task, frame, **kwargs)
