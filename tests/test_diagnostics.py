@@ -134,6 +134,15 @@ class DiagnosticLogEvidenceTest(unittest.TestCase):
                 self.assertEqual("task_last_frame", frame["source"])
                 self.assertEqual("游戏主页", frame["recognition"]["expected"])
                 self.assertTrue(frame["sha256"])
+                first.pop("occurred_at", None)
+                recorder.failures = [first, nested] + [dict(nested, run=str(i)) for i in range(5)]
+                recorder._persist()
+                self.assertEqual(5, len(recorder.failures))
+                for old in (first, nested):
+                    when = old.get("occurred_at", old["time"])
+                    self.assertIn(
+                        f"failure_evicted:Activity:{when}:{old['run']}", recorder.omissions
+                    )
             finally:
                 recorder.stop()
 

@@ -546,8 +546,9 @@ class RuntimeEvidence(logging.Filter):
             if len(self.failures) > 5:
                 self.omissions.append(f"failure_count_limit:{len(self.failures) - 5}")
                 for old in self.failures[:-5]:
+                    when = old.get("occurred_at") or old["time"]
                     self.omissions.append(
-                        f"failure_evicted:{old['task']}:{old['occurred_at']}:{old['run']}"
+                        f"failure_evicted:{old['task']}:{when}:{old['run']}"
                     )
                 self.failures = self.failures[-5:]
             self.path.parent.mkdir(parents=True, exist_ok=True)
