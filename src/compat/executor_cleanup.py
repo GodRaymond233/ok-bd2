@@ -6,8 +6,10 @@ and failed runs without treating them as completed daily work.
 
 import time
 
+from ok.child_session.client import AgentClient
 from ok.core.events import communicate
 from ok.core.notifications import alert_error, alert_info
+from ok.device.interaction_methods.child_session import ChildSessionInteraction
 from ok.task.exceptions import (
     CaptureException,
     FinishedException,
@@ -37,6 +39,21 @@ def _exit_after_task_message(task, result):
     return message, failed
 
 
+def _pin_child_game(executor):
+    interaction = getattr(executor, "interaction", None)
+    if not isinstance(interaction, ChildSessionInteraction):
+        return None
+    # A dedicated connection lets the agent restore Z-order even on host exit.
+    client = AgentClient(interaction.client.project_dir)
+    try:
+        if client.call("task_topmost").get("ok"):
+            return client
+    except Exception as error:
+        logger.warning(f"子桌面游戏置顶不可用，请检查分身代理版本: {error}")
+    client.close()
+    return None
+
+
 def _execute(self):
     from src.tasks.run_history import record_finished_task
 
@@ -61,6 +78,7 @@ def _execute(self):
         elif time.time() - self._last_frame_time > 0.2:
             self.reset_scene()
         returned = False
+        pin = None
         try:
             self._last_frame = self._frame
             if not is_trigger_task and defer_until_login(task):
@@ -71,6 +89,7 @@ def _execute(self):
             self.current_task = task
             if not is_trigger_task:
                 communicate.task.emit(task)
+                pin = _pin_child_game(self)
             self._prepare_task_for_run(is_trigger_task)
             if cycled or self._frame is None:
                 try:
@@ -176,6 +195,8 @@ def _execute(self):
             self.current_task = None
             communicate.task.emit(None)
         finally:
+            if pin is not None:
+                pin.close()
             self._finish_task(task, is_trigger_task)
     self.destroy()
 
