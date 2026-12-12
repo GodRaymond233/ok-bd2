@@ -7,6 +7,8 @@ from enum import Enum
 from pathlib import Path
 from time import monotonic
 
+from ok.task.exceptions import FinishedException, TaskDisabledException
+
 from src.interaction.BD2Interaction import InputTargetChanged, UnsentInputRetry, retry_unsent_step
 from src.tasks.map_trade.action_icons import (
     COOKING_ICON,
@@ -254,7 +256,15 @@ class CookingFlowMixin:
                     self.task.log_warning(f"料理：{recipe} 未完成，停止后续料理。")
                     flow_success = False
                     break
+        except (TaskDisabledException, FinishedException, InputTargetChanged):
+            self._cooking_exit_blocked = True
+            raise
         finally:
+            if not self._cooking_exit_blocked and (
+                self._cooking_opened or self.navigator.classify_trade() == ScreenState.COOKING
+            ):
+                if not self._leave_cooking_to_q_sp6():
+                    flow_success = False
             if unavailable:
                 self.task.log_info(
                     "料理：材料不足或按钮不可用，保留为下次重试："
@@ -269,11 +279,6 @@ class CookingFlowMixin:
                 self.task.log_info(f"料理：本次已完成 {'、'.join(cooked)}。")
             if not flow_success:
                 self._status("料理状态", "失败")
-        if not self._cooking_exit_blocked and (self._cooking_opened or
-                self.navigator.classify_trade() == ScreenState.COOKING):
-            if not self._leave_cooking_to_q_sp6():
-                self._status("料理状态", "退出失败")
-                return False
         return flow_success
 
     def _cook_recipe_batches(self, recipe: str) -> CookingRecipeOutcome:

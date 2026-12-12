@@ -18,6 +18,7 @@ import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.task.TaskExecutor import TaskExecutor
 
+from src.interaction.BD2Interaction import MAX_UNSENT_RETRIES, InputTargetChanged
 from src.tasks.BargainLevelTask import (
     BARGAIN_CONFIRM_POINT,
     BARGAIN_ENTRY_POINT,
@@ -1210,6 +1211,8 @@ class MapTradeSafetyTest(unittest.TestCase):
             def fail():
                 if boundary == "ordinary_error":
                     raise RuntimeError("料理识别失败")
+                if isinstance(boundary, InputTargetChanged):
+                    raise boundary
                 executor.current_task._enabled = False
                 getattr(task, "capture_frame" if boundary == "entry" else boundary)()
 
@@ -1267,6 +1270,11 @@ class MapTradeSafetyTest(unittest.TestCase):
             for method, boundary in cases
         ]
         scenarios.append((RuntimeError, "cooking", "ordinary_error"))
+        exhausted = InputTargetChanged("重定位次数耗尽")
+        exhausted.unsent_retries = MAX_UNSENT_RETRIES
+        uncertain = InputTargetChanged("投递不明")
+        uncertain.input_not_dispatched = False
+        scenarios.extend((InputTargetChanged, "cooking", exc) for exc in (exhausted, uncertain))
         for error, method, boundary in scenarios:
             with self.subTest(error=error, method=method, boundary=boundary):
                 task, executor, frame, clicks, cancel = self._cancellable_task(error)
@@ -1289,9 +1297,12 @@ class MapTradeSafetyTest(unittest.TestCase):
                         action()
                     self.assertEqual([False], clicks)
                 else:
-                    with self.assertRaises(error):
+                    with self.assertRaises(error) as caught:
                         task._run_phases(nav, (("导航", "启用", action),))
-                    self.assertIsNone(executor.current_task)
+                    if error is InputTargetChanged:
+                        self.assertIs(boundary, caught.exception)
+                    else:
+                        self.assertIsNone(executor.current_task)
                     self.assertEqual(
                         [False] if method == "_click_teleport_generation" else [], clicks
                     )

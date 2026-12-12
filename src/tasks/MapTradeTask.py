@@ -9,6 +9,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.util.file import get_relative_path
 
 from src.icons import TaskIcon as FluentIcon
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.cartridge_collection import CollectionRouteUnconfirmed
 from src.tasks.map_trade.calendar import parse_manual_calendar
@@ -169,7 +170,8 @@ class MapAutomationTaskBase(BaseBD2Task):
                             f"{self.task_log_name}：{name}失败，停止后续阶段。"
                         )
                         break
-                except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed):
+                except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed,
+                        InputTargetChanged):
                     raise
                 except Exception as exc:
                     failed.append(name)
@@ -179,7 +181,8 @@ class MapAutomationTaskBase(BaseBD2Task):
                         f"{self.task_log_name}：{name}异常，停止后续阶段。"
                     )
                     break
-        except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed):
+        except (TaskDisabledException, FinishedException, CollectionRouteUnconfirmed,
+                InputTargetChanged):
             cancelled = True
             raise
         finally:
@@ -187,7 +190,7 @@ class MapAutomationTaskBase(BaseBD2Task):
                 self.info_set("当前阶段", "返回章节主页")
                 try:
                     returned = (return_home or navigator.return_home)()
-                except (TaskDisabledException, FinishedException):
+                except (TaskDisabledException, FinishedException, InputTargetChanged):
                     raise
                 except Exception as exc:
                     failed.append("返回章节主页")
