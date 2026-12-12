@@ -46,7 +46,7 @@ class TaskAgent(agent_server.Agent):
         # The framework authenticates connections before dispatch to handle().
         if cmd == "task_topmost":
             return {"ok": self.topmost.start(threading.current_thread())}, None
-        if cmd in {"click", "mouse_down", "swipe", "scroll", "key_down", "send_key"}:
+        if cmd in {"click", "mouse_down", "swipe", "scroll"}:
             self.topmost.check()
         return super().handle(cmd, req)
 
