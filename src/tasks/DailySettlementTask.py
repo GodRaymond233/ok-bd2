@@ -11,7 +11,9 @@ from time import monotonic
 
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
+from src.compat.child_session import ChildSessionClickBlocked
 from src.icons import TaskIcon
+from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import quick_hunt_plan as plans
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
@@ -50,6 +52,7 @@ from src.tasks.settlement_costs import footer_costs
 from src.tasks.task_vision_mixin import TaskVisionMixin
 
 SETTLEMENT_NAME = "每日结算"
+DIFFICULTY_RETRIES = 5
 RICE_STRATEGY_DOUBLE = "双倍图优先"
 RICE_STRATEGIES = (
     RICE_STRATEGY_DOUBLE,
@@ -216,13 +219,19 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         return success
 
     def _run_settlement(self) -> bool:
-        view = self._enter_settlement()
-        if view is None:
-            return self._stop("点击每日结算入口后未确认页面")
         record = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
         self._rice_labels = {}
         self._scope = str(run_history.day_start_ts())
         phase = record.get("evidence", {}).get("phase", record.get("state"))
+        view = None
+        if record.get("scope") == self._scope and phase in ("submitted", "rewarded"):
+            current = self._read()
+            if current.reward_dismiss or current.settlement_page:
+                view = current
+        if view is None:
+            view = self._enter_settlement()
+        if view is None:
+            return self._stop("点击每日结算入口后未确认页面")
         if record and phase not in ("verified", "verified_soft", "done", "not_executed"):
             outcome = self._reconcile_settlement(record, view, recovering=True)
             if outcome != "retry":
@@ -347,7 +356,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 return True
             if not point:
                 return False
-            return self._click(point, after_sleep, name, fresh=fresh)
+            try:
+                return self._click(point, after_sleep, name, fresh=fresh)
+            except ChildSessionClickBlocked as error:
+                raise InputTargetChanged(str(error)) from error
 
         return self._guarded(step, name)
 
@@ -629,7 +641,23 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         cave = STONE_CAVES.get(stone_target(strategy, stock))
         if not cave:
             return self._plan_error("无法确定目标圣石")
-        identity = self._configure_modal(ROW_STONE, modal, cave)
+        # 读取库存需要打开弹窗。原属性和难度已匹配时取消退出，避免重复选关。
+        level = self.config.get(f"每日结算{ROW_STONE}难度", HIGHEST)
+        expected = (cave, "极难")
+        if level in (HIGHEST, "极难") and cave_identity(view.row_sublabel(ROW_STONE)) == expected:
+            if modal.modal_name != ROW_STONE or modal.paid:
+                return self._plan_error("未确认圣石设置，停止分配火把")
+            closed = self._close_settings(modal, False)
+            if not closed or not self._read_difficulty(
+                ROW_STONE,
+                lambda v: v.settlement_page
+                and cave_identity(v.row_sublabel(ROW_STONE)) == expected,
+                closed,
+            ):
+                return self._plan_error("未确认原圣石属性与极难，停止分配火把")
+            identity = expected
+        else:
+            identity = self._configure_modal(ROW_STONE, modal, cave)
         if not identity:
             return None
         _, level = identity
@@ -680,8 +708,25 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 view = self._read()
         return None, view
 
-    def _open_settings(self, row):
-        view = self._read()
+    def _read_difficulty(self, row, ready, view=None):
+        # 只重新取帧，不重放点击。
+        if view is None:
+            view = self._read()
+        for retry in range(DIFFICULTY_RETRIES + 1):
+            if view.paid or (view.modal_name and view.modal_name != row):
+                return None
+            if ready(view):
+                return view
+            if retry < DIFFICULTY_RETRIES:
+                self.info_set("每日结算难度识别", f"{row} 重试 {retry + 1}/{DIFFICULTY_RETRIES}")
+                self.sleep(0.35)
+                view = self._read()
+        return None
+
+    def _open_settings(self, row, view=None):
+        view = self._read_difficulty(row, lambda v: v.settlement_page and v.menu(row), view)
+        if not view:
+            return None
         if not self._click_located(
             view,
             lambda current: (current.menu(row)
@@ -729,7 +774,23 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         stage = self.config.get("每日结算狩猎场关卡", KEEP_STAGE) if row == ROW_HUNT else None
         if level == KEEP_DIFFICULTY and stage in (None, KEEP_STAGE):
             return True
-        modal = self._open_settings(row)
+        view = None
+        if level in (HIGHEST, "极难") and stage in (None, KEEP_STAGE):
+            def readable(v):
+                return (
+                    v.settlement_page
+                    and v.row_state(row) == "active"
+                    and len(re.findall(r"极难|困难|中游", v.row_sublabel(row))) == 1
+                )
+
+            view = self._read_difficulty(row, readable)
+            if view is None:
+                return self._stop(f"未能识别 {row} 当前难度，停止分配米饭")
+            if "极难" in view.row_sublabel(row):
+                self._rice_labels[row] = (None, "极难")
+                self.info_set("每日结算难度", f"{row} 已是极难，跳过设置")
+                return True
+        modal = self._open_settings(row, view)
         if not modal:
             return self._stop(f"未确认 {row} 设置，无法核对所选关卡与难度")
         identity = self._configure_modal(row, modal, stage)
@@ -785,8 +846,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             else (view.selected_tab() if configured == KEEP_DIFFICULTY else configured,)
         )
         for level in levels:
-            view = self._read()
-            if level not in STONE_DIFFICULTIES or view.modal_name != row or view.paid:
+            view = self._read_difficulty(
+                row, lambda v: v.modal_name == row and v.modal_buttons() and v.selected_tab()
+            )
+            if level not in STONE_DIFFICULTIES or not view:
                 break
             if view.selected_tab() != level:
                 def locate_tab(current):
@@ -798,8 +861,12 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
                 if not self._click_located(view, locate_tab, name=f"每日结算 {row} {level}"):
                     continue
-                view = self._read()
-                if view.modal_name != row or view.selected_tab() != level:
+                view = self._read_difficulty(
+                    row, lambda v: v.modal_name == row and v.selected_tab()
+                )
+                if not view:
+                    break
+                if view.selected_tab() != level:
                     continue
             selected = None
             if target:
@@ -836,11 +903,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 continue
             closed = self._close_settings(view, True, level=level, selected=selected)
             if closed:
-                for attempt in range(3):
+                for attempt in range(DIFFICULTY_RETRIES + 1):
                     text = clean_sublabel(closed.row_sublabel(row))
                     if level in text and (not selected or clean_sublabel(selected) in text):
                         return selected, level
-                    if attempt < 2:
+                    if attempt < DIFFICULTY_RETRIES:
                         self.sleep(.35)
                         closed = self._read()
                         if not closed.settlement_page or closed.paid:
@@ -1027,9 +1094,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return None
         if not view.reward_dismiss:
             return view, None, popups
+
+        # 避开底部任务栏预览浮窗，点击物品条下方空白。
         if not self._click_located(
-            view, lambda current: current.reward_dismiss if not current.paid else None,
-            name="每日结算 关闭奖励",
+            view, lambda v: (0.5, 0.67) if v.reward_dismiss and not v.paid else None,
+            name="每日结算 关闭奖励", fresh=True,
         ):
             after = self._read()
             if after.paid:
