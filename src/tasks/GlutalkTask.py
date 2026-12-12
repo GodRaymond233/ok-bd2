@@ -80,10 +80,8 @@ TALK_TEMPLATE = TemplateSpec(
     relative_roi=(0.45, 0.68, 1.0, 1.0),
 )
 
-# 2026-11-17 实机测得的另一种插图页：右侧中部的关闭「×」（OCR 读作 C，
-# 中心约 (0.924, 0.564)），只在没有左上返回条时使用。
-UNLOCK_CLOSE_POINT = (0.924, 0.564)
-
+# 仅在“获得好感度特效/心契之约”与“主界面设置”同时命中时使用。
+UNLOCK_BACK_POINT = (0.09, 0.046)
 UNLOCK_ATTEMPTS = 3
 LIST_SCROLL_POINT = (0.38, 0.56)
 LIST_SCROLL_MAX = 8
@@ -300,7 +298,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
 
     def _exit_unlock(self, frame, attempt):
         if not self._click_top_left_back(frame, attempt):
-            self.operate_click(*UNLOCK_CLOSE_POINT, name="格鲁TALK特效页关闭", after_sleep=0.3)
+            self.operate_click(*UNLOCK_BACK_POINT, name="格鲁TALK解锁页左上返回", after_sleep=0.3)
 
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
         """Close the GLU TALK overlay with bounded retries before home recovery."""
@@ -628,7 +626,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             action: TalkAction | None = None
 
             if view.page == "unlock":
-                # 特效插图可能隐藏返回条，右侧有关闭位。每次点击后重新判定页面。
+                # 返回条模板未命中时仍点左上箭头。每次点击后重新判定页面。
                 if unlock_attempts >= UNLOCK_ATTEMPTS:
                     self.info_set("状态", "解锁页多次尝试仍无法退出，停止。")
                     return "failed"

@@ -731,7 +731,8 @@ def dialogue_decision(
                     _norm(getattr(box, "name", "")) == title
                     and point is not None and _inside(point, (.35, .25, .80, .48))
                 ):
-                    return TalkAction("dismiss_reward", point, label)
+                    # 标题只用于识别。点击奖励卡片及说明文字右下方的空白。
+                    return TalkAction("dismiss_reward", (0.86, 0.78), label)
             return None
     if "是否要进行相遇事件" in normalized:
         point, evidence = encounter_confirmation_point(boxes, width, height)
