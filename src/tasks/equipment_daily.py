@@ -233,7 +233,12 @@ class EquipmentScreen:
 
     @property
     def enhance_entry(self):
-        if self.dismantle_entry:
+        if (self.equipment_grid_visible and self.dismantle_entry and self.selected_items is None
+                and not any(
+                    text in ("取消", "强化设置", "强化结果", "金额上限", "自动分解", "确认")
+                    or "请选择需要" in text or "已选择装备" in text
+                    for text, _, _ in self.labels
+                )):
             _, point = self.find(r"[一\-―]?键强化", (0.70, 0.89, 0.84, 0.98))
             if point and self._light_button(point):
                 return point

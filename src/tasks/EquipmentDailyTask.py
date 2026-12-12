@@ -55,6 +55,7 @@ from src.utils.vision_models import TemplateSpec
 # 分解弹窗的品质与选择不符时的重选次数与额外等待：列表回弹需要时间，
 # 每次失败后多等一会儿再点，越往后越久。
 DISMANTLE_SETTLE_WAITS = (0.5, 2.0, 4.0)
+ENHANCE_ENTRY_FAILED = object()
 
 
 class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
@@ -508,31 +509,89 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         expected = (before[0] - 1, before[1])
         return self._close_dismantle_result(expected_inventory=expected) is not None
 
-    def _select_enhancement(self, inventory, limit):
+    def _enter_enhancement(self, inventory, cycle):
+        deadline = monotonic() + 8.0
         first = inventory
+        last = None
+        stable = 0
+        changed = False
+        grid = self._grid_sample(inventory.frame)
 
-        def enter():
-            nonlocal first
-            view = first if first is not None else self._read_equipment()
-            first = None
-            if (
-                view.inventory != inventory.inventory
-                or not view.equipment_grid_visible
-                or view.active_category != inventory.active_category
-                or view.selected_items is not None
-                or view.enhance_row("强化设置")
-            ):
-                return False
-            entry = view.enhance_entry
-            if not entry:
-                return False
-            return self.operate_click(
-                *entry, name="进入一键强化", after_sleep=0.5, require_fresh_target=True,
+        def available():
+            store = run_history.default_store()
+            return equipment_daily_cycle() == cycle and all(
+                store.stage(EQUIPMENT_DAILY_OWNER, key).get("state") != "pending"
+                for key in (DISMANTLE_STEP, REFINE_STEP)
             )
 
-        if self.click_relocating_unsent(enter) is False:
+        def same_bag(view):
+            if (not view.enhance_entry or view.inventory != inventory.inventory
+                    or view.active_category != inventory.active_category
+                    or np.abs(self._grid_sample(view.frame) - grid).mean() >= .7):
+                return False
+            h, w = view.frame.shape[:2]
+            region = np.s_[round(.89*h):round(.98*h), round(.33*w):round(.95*w)]
+            if view.frame.shape != inventory.frame.shape:
+                return False
+            return np.mean(cv2.absdiff(view.frame[region], inventory.frame[region]) > 32) < .05
+
+        def ready(view):
+            nonlocal last, stable, changed
+            last = view
+            if view.enhance_selection_count == 0:
+                return True
+            if not same_bag(view):
+                changed = True
+            elif not changed:
+                stable += 1
+            return False
+
+        def enter():
+            nonlocal first, last
+            view = first if first is not None else self._read_equipment()
+            first = None
+            if not available() or monotonic() >= deadline:
+                return False
+            if last is not None:
+                last = view
+                if view.enhance_selection_count == 0:
+                    return view
+            if not same_bag(view):
+                return False
+            return self.operate_click(
+                *view.enhance_entry, name="进入一键强化",
+                after_sleep=0.5, require_fresh_target=True,
+            )
+
+        for attempt in range(2):
+            result = self.click_relocating_unsent(enter)
+            if result is False:
+                break
+            if isinstance(result, EquipmentScreen):
+                return result
+            remaining = deadline - monotonic()
+            screen = self._wait_equipment(ready, min(3.0, remaining) if not attempt else remaining)
+            if screen is not None:
+                return screen if available() else None
+            if changed or stable < 2:
+                # 慢切页仍可继续观察，任何歧义都会永久撤销本次补点资格。
+                if not attempt and last is not None:
+                    screen = self._wait_equipment(ready, deadline - monotonic())
+                    if screen is not None:
+                        return screen if available() else None
+                break
+        if last is None:
             return None
-        screen = self._wait_equipment(lambda s: s.enhance_selection_count == 0)
+        self._fail("一键强化入口未打开", frame=last.frame)
+        if not changed and stable >= 2 and same_bag(last) and available():
+            left = self._leave_equipment(guard=lambda view: available() and same_bag(view))
+            self.info_set("强化失败后退出背包", "成功" if left else "未确认")
+        return ENHANCE_ENTRY_FAILED
+
+    def _select_enhancement(self, inventory, limit, cycle=None):
+        screen = self._enter_enhancement(inventory, cycle or equipment_daily_cycle())
+        if screen is ENHANCE_ENTRY_FAILED or screen is None:
+            return screen
         selected = []
         previous_grid = None
         scrolls = 0
@@ -660,8 +719,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             return False
         if inventory.inventory[0] == 0:
             return DISMANTLE_SKIPPED
-        grades = self._select_enhancement(inventory, limit)
-        if grades is DISMANTLE_SKIPPED:
+        grades = self._select_enhancement(inventory, limit, cycle)
+        if grades is DISMANTLE_SKIPPED or grades is ENHANCE_ENTRY_FAILED:
             return grades
         if not grades or len(grades) > limit:
             return False
@@ -1072,8 +1131,10 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         self.operate_click(*screen.detail_close, name="关闭装备详情", after_sleep=0.6)
         return self._wait_equipment(lambda view: view.equipment_grid_visible)
 
-    def _leave_equipment(self):
+    def _leave_equipment(self, *, guard=None):
         screen = self._read_equipment()
+        if guard is not None and not guard(screen):
+            return False
         if screen.refinement_page:
             screen = self._leave_refinement(screen)
             if screen is None:
@@ -1103,10 +1164,12 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
     def recover_daily_home(self) -> bool:
         return not self._needs_reconciliation() and super().recover_daily_home()
 
-    def _fail(self, stage):
+    def _fail(self, stage, *, frame=None):
         # 失败时留一张现场图，方便下次按图校准（实机识别问题很难只靠日志定位）。
         try:
-            path = self.save_frame("equipment_daily_failed", self.capture_frame())
+            path = self.save_frame(
+                "equipment_daily_failed", self.capture_frame() if frame is None else frame,
+            )
             self.log_warning(f"装备日常失败截图：{path}")
         except Exception as exc:
             self.log_warning(f"装备日常失败截图保存失败：{exc}")
@@ -1179,6 +1242,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.info_set("状态", f"装备日常：{action}")
             inventory = self._open_inventory()
             outcome = perform(inventory, cycle, attempt) if inventory is not None else False
+            if outcome is ENHANCE_ENTRY_FAILED:
+                return False
             if not outcome:
                 if (step == DISMANTLE_STEP and not enhance and inventory is not None
                         and store.stage(EQUIPMENT_DAILY_OWNER, step).get("state") != "pending"):

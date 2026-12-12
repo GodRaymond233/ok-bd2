@@ -149,6 +149,56 @@ def activity_dialog(mode, stage, runs, cost, free, ap):
 
 
 class EquipmentFlowTest(unittest.TestCase):
+    def test_enhancement_entry_retries_only_an_unchanged_bag_before_any_selection(self):
+        from src.tasks.EquipmentDailyTask import ENHANCE_ENTRY_FAILED
+        from tests.helpers import FakeClock
+
+        labels = [("装备908/2000", .2, .05), ("一键强化", .78, .93), ("一键分解", .89, .93)]
+        bag = equipment_screen(labels)
+        selecting = equipment_screen([("请选择需要强化的装备。", .42, .92), ("0/30", .4, .96)])
+        for scenario, clicks, entered, cleanup in (
+            ("normal", 1, True, False), ("slow", 1, True, False), ("retry", 2, True, False),
+            ("stuck", 2, False, True), ("pending", 1, False, False), ("day", 1, False, False),
+            ("cancel", 1, False, False), ("changed", 1, False, False),
+            ("quote", 1, False, False), ("bar", 1, False, False),
+        ):
+            with self.subTest(scenario=scenario), isolated_stage_history(), patch(
+                "src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value=CYCLE,
+            ) as cycle:
+                task = self.task()
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                task.save_frame = Mock()
+                task._leave_equipment = Mock(return_value=False)
+                changed = equipment_screen(labels)
+                changed.frame[980:1050, 700:1300] = 10
+                other = {
+                    "cancel": equipment_screen([*labels, ("取消", .88, .93)]),
+                    "changed": equipment_screen([("装备907/2000", .2, .05), *labels[1:]]),
+                    "quote": equipment_screen([*labels, ("金额上限", .35, .6)]),
+                    "bar": changed,
+                }.get(scenario, bag)
+
+                def read():
+                    if scenario == "day":
+                        cycle.return_value = "2.0"
+                    if scenario == "pending":
+                        task._record_step(DISMANTLE_STEP, CYCLE, "pending", {})
+                    if (scenario == "normal" or (scenario == "slow" and clock() >= 2)
+                            or (scenario == "retry" and task.operate_click.call_count == 2)):
+                        return selecting
+                    return other
+
+                task._read_equipment = read
+                with patch("src.tasks.EquipmentDailyTask.monotonic", clock):
+                    result = task._enter_enhancement(bag, CYCLE)
+                self.assertIs(result, selecting if entered else ENHANCE_ENTRY_FAILED)
+                self.assertEqual(clicks, task.operate_click.call_count)
+                self.assertEqual(cleanup, task._leave_equipment.called)
+                self.assertLess(clock(), 8.5)
+                if not entered:
+                    self.assertIs(other.frame, task.save_frame.call_args.args[1])
+
     def test_enhancement_relocates_only_an_unsent_entry_on_the_same_inventory(self):
         def bag(count, x, *extra):
             return equipment_screen([(f"装备{count}/500", .2, .05), ("一键强化", x, .93),
