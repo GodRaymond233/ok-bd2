@@ -374,17 +374,20 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         hits = 0
         while True:
             frame = self.capture_frame()
-            text = self._ocr_text(frame, name="公会重复访问确认")
+            fields = self._ocr_labels(frame, "公会重复访问确认")
+            text = " ".join(fields)
+            labels = {normalize_ocr_text(label) for label in fields}
             normalized = normalize_ocr_text(text)
             # Membership and persistent page labels distinguish this from the home icon
             # and guild search/join screens. Chat connection text alone is not a blocker.
             member_page = (
                 self._keyword_match_count(text, GUILD_PAGE_KEYWORDS) >= 2
-                and "公会成员" in normalized and "退出" in normalized
+                and "公会成员" in normalized
+                and len(labels & {"退出", "解散"}) == 1
                 and not any(word in normalized for word in (
-                    "创建公会", "搜索公会", "申请加入", "重新登录", "服务器维护",
+                    "创建公会", "搜索公会", "申请加入", "重新登录", "服务器维护", "是否解散",
                 ))
-                and not any(normalize_ocr_text(part) in {"确认", "确定"} for part in text.split())
+                and not labels.intersection({"确认", "确定", "取消"})
             )
             hits = hits + 1 if member_page else 0
             if hits >= 2:

@@ -551,6 +551,31 @@ class MissionRewardFlowTest(unittest.TestCase):
 
 
 class SeasonPassViewTest(unittest.TestCase):
+    def test_home_pass_only_rescans_missing_entry_and_rechecks_page_after_interruption(self):
+        frame = pass_frame(254)
+        entry = boxes([("通行证", .864, .28)])
+        partial = boxes([("通行", .85, .28), ("证", .88, .28)])
+        title = boxes([("通行证", .16, .05)])
+        for full, local, ok, scans, clicks in (
+            (partial, entry, True, 1, 1), (entry, [], True, 0, 1),
+            (entry * 2, entry, False, 0, 0), ([], partial, False, 1, 0),
+            ([], entry * 2, False, 1, 0), (title + entry, [], True, 0, 0),
+        ):
+            task = object.__new__(MissionRewardTask)
+            task.sleep = task.info_set = Mock()
+            task._read_pass_view = Mock(side_effect=[
+                (RewardView(), full, frame), (RewardView("list"), [], frame),
+            ])
+            task._frame_confirms_home = Mock(return_value=True)
+            task._quick_vision = Mock()
+            scan = task._quick_vision.return_value.ocr_boxes
+            scan.return_value = local
+            task.operate_click = Mock(side_effect=InputTargetChanged())
+            self.assertIs(ok, task._open_pass_page())
+            self.assertEqual((scans, clicks), (scan.call_count, task.operate_click.call_count))
+            if clicks:
+                np.testing.assert_allclose(task.operate_click.call_args.args, (.864, .28))
+
     def test_each_card_requires_its_own_selected_border(self):
         selections = ((254, SPECIAL), (325, "bloodroyale赛季通行证"), (396, CHARACTER))
         for selected_top, name in selections:

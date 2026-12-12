@@ -9,6 +9,7 @@ from src.tasks.mission_rewards import (
     home_mission_entry,
     home_pass_entry,
     mission_reward_view,
+    pass_title_count,
     season_pass_view,
 )
 from src.tasks.settlement_sweep import sweep_reward_rows
@@ -240,20 +241,43 @@ class MissionRewardTask(MailboxTaskBase):
 
         return self.click_relocating_unsent(locate_and_click)
 
-    def _claim_season_passes(self):
-        view, boxes, frame = self._read_pass_view()
-        if view.state not in PASS_PAGE_STATES:
-            if not self._frame_confirms_home(frame, "通行证入口前主页确认"):
-                if not self.prepare_home("通行证入口前主页确认"):
-                    return self._fail("未确认主页或通行证页")
-                _, boxes, frame = self._read_pass_view()
-                if not self._frame_confirms_home(frame, "通行证入口点击前主页复核"):
-                    return self._fail("通行证入口点击前主页复核")
+    def _open_pass_page(self):
+        attempted = False
+
+        def locate():
+            nonlocal attempted
+            view, boxes, frame = self._read_pass_view()
+            if view.state in PASS_PAGE_STATES:
+                return True
             height, width = frame.shape[:2]
-            point = home_pass_entry(boxes, width, height)
+            if pass_title_count(boxes, width, height):
+                return True  # 标题先于卡片显示，等待入页确认，不能穿透遮罩点主页。
+            if view.state == "popup":
+                return self._fail("通行证入口被弹窗遮挡")
+            if not self._frame_confirms_home(frame, "通行证入口前主页确认"):
+                return None
+
+            def rescan(region):
+                return self._quick_vision().ocr_boxes(
+                    frame, "通行证入口", relative_roi=region, target_height=0,
+                    ocr_scale=3, minimum_threshold=.55, raise_on_error=True,
+                )
+
+            point = home_pass_entry(boxes, width, height, rescan=rescan)
             if point is None:
                 return self._fail("未找到唯一的通行证入口")
-            self.operate_click(*point, name="通行证入口", after_sleep=.8)
+            attempted = True
+            return self.operate_click(*point, name="通行证入口", after_sleep=.8,
+                                      require_fresh_target=True) is not False
+
+        result = self.click_relocating_unsent(locate)
+        if result is None and not attempted and self.prepare_home("通行证入口前主页确认"):
+            result = self.click_relocating_unsent(locate)
+        return result if result is not None else self._fail("未确认主页或通行证页")
+
+    def _claim_season_passes(self):
+        if not self._open_pass_page():
+            return False
         view = self._wait_pass_page()
         if view is None:
             return self._fail("进入通行证页")

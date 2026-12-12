@@ -144,12 +144,20 @@ def mission_reward_view(frame, boxes, disabled_template):
                       _point(buttons[0], width, height), tuple(tabs))
 
 
-def home_pass_entry(boxes, width, height):
+def home_pass_entry(boxes, width, height, *, rescan=None):
     """Find the pass shortcut on a confirmed home frame."""
+    region = (.78, .24, .91, .31)
     entries = [box for box in boxes
                if normalize_ocr_text(box.name, alnum_only=True) == "通行证"
-               and _in(box, width, height, (.78, .24, .91, .31))]
+               and _in(box, width, height, region)]
+    if not entries and rescan is not None:
+        return home_pass_entry(rescan(region), width, height)
     return _point(entries[0], width, height) if len(entries) == 1 else None
+
+
+def pass_title_count(boxes, width, height):
+    return sum(1 for box in boxes if _in(box, width, height, (.13, .015, .205, .08))
+               and normalize_ocr_text(box.name, alnum_only=True).endswith("通行证"))
 
 
 def _pass_card_selected(frame, label_y):
@@ -179,9 +187,7 @@ def season_pass_view(frame, boxes):
     if popup is not None:
         return popup
 
-    titles = [box for box, text in labels if text.endswith("通行证")
-              and _in(box, width, height, (.13, .015, .205, .08))]
-    if len(titles) != 1:
+    if pass_title_count(boxes, width, height) != 1:
         return RewardView()
     cards = [(box, text) for box, text in labels if text.endswith(("赛季通行证", "角色通行证"))
              and "指南" not in text and _in(box, width, height, (.165, .30, .276, .73))]

@@ -53,6 +53,10 @@ class DailyTaskHelperTest(StageHistoryTestCase):
             (True, "我的小屋 公会 抽抽乐", False, False),
             (False, "", True, False),
             (False, member, True, True),
+            (False, member.replace("退出", "解散"), True, True),
+            (False, member.replace("退出", "不要解散公会"), True, False),
+            (False, member.replace("退出", "解散 是否解散公会 确定"), True, False),
+            (False, member + " 解散", True, False),
             (False, member + " 确认", True, False),
             (False, "搜索公会 公会商店 公告事项 申请加入", True, False),
         ):
@@ -78,6 +82,7 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                         reject_template_on_home=True,
                     )
                 self.assertEqual(("target", True) if template else ("none", False), (state, hit))
+                task._ocr_labels = Mock(return_value=text.split())
                 with patch("src.tasks.DailyTask.monotonic", side_effect=[0, 0, 4]):
                     self.assertEqual(visited, task._wait_for_existing_guild_visit())
 

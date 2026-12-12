@@ -344,6 +344,9 @@ class TaskVisionMixin:
         )
 
     def _ocr_text(self, frame, name: str) -> str:
+        return " ".join(self._ocr_labels(frame, name))
+
+    def _ocr_labels(self, frame, name: str) -> list[str]:
         try:
             boxes = self.ocr(
                 frame=frame,
@@ -356,9 +359,9 @@ class TaskVisionMixin:
             raise
         except Exception as exc:
             self.info_set(f"{name} OCR 错误", str(exc))
-            return ""
+            return []
 
-        return " ".join(box.name for box in boxes if getattr(box, "name", ""))
+        return [box.name for box in boxes if getattr(box, "name", "")]
 
     @staticmethod
     def _keyword_match_count(text: str, keywords: list[str]) -> int:
