@@ -917,7 +917,11 @@ class PVPTask(BaseBD2Task):
                 hints = sum(label in text for label in (
                     BATTLE_GAMEPLAY_CATEGORY_LABEL, LIFE_GAMEPLAY_CATEGORY_LABEL, "查看战场奖励",
                 ))
-                if layout is None and hints:
+                # 全图可能漏掉整排页签，放行背景奖牌或点击特殊页之前再查面板区域。
+                ready_to_accept = (hub_candidate_at is not None
+                                   and now - hub_candidate_at >= PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS)
+                ready_to_press = action_name is not None and action_name == candidate
+                if layout is None and (hints or ready_to_accept or ready_to_press):
                     layout = self.quick_switch_panel().observe(
                         frame, BATTLE_GAMEPLAY_CATEGORY_LABEL,
                     )
@@ -940,6 +944,8 @@ class PVPTask(BaseBD2Task):
                     )
                     self.sleep(interval)
                     continue
+                if monotonic() > end_at:
+                    break
             if action_name or has_rank_overlay:
                 hub_candidate_at = None
                 stable_page = candidate == action_name and action_name is not None

@@ -537,6 +537,7 @@ class PVPTaskTest(unittest.TestCase):
     def test_cart_panel_blocks_background_medals_without_guessing_current_cartridge(self):
         for sequence, success in (
             ("panel", False), ("pinned", False), ("panel hidden panel", False),
+            ("local_only", False),
             ("panel changed loading panel", False), ("panel panel hidden", True),
         ):
             with self.subTest(sequence=sequence):
@@ -558,7 +559,7 @@ class PVPTaskTest(unittest.TestCase):
                     return states[min(len(states) - 1, int(clock() * 2))]
 
                 def layout(*_):
-                    if state() in ("hidden", "loading"):
+                    if state() in ("hidden", "loading", "local_only"):
                         return None
                     if state() == "pinned":
                         return SimpleNamespace(**{**vars(initial), "pinned_slots": (1,)})
@@ -566,6 +567,9 @@ class PVPTaskTest(unittest.TestCase):
                         return SimpleNamespace(**{**vars(initial), "row": Mock(y=.82)})
                     return initial
 
+                task.quick_switch_panel.return_value.observe.side_effect = (
+                    lambda *_: initial if state() == "local_only" else None
+                )
                 task._passes = lambda _, spec: spec is PVP_MEDALS_TEMPLATE or state() == "loading"
                 with patch("src.tasks.PVPTask.monotonic", clock), patch(
                     "src.tasks.PVPTask.read_layout", side_effect=layout,
@@ -586,6 +590,8 @@ class PVPTaskTest(unittest.TestCase):
                 task.log_info = Mock()
                 task._save_flow_diagnostic = Mock()
                 task.capture_frame = lambda: np.zeros((1080, 1920, 3), dtype=np.uint8)
+                task.quick_switch_panel = Mock()
+                task.quick_switch_panel.return_value.observe.return_value = None
                 rank_page = [
                     SimpleNamespace(name="段位下滑", x=820, y=700, width=180, height=50),
                     SimpleNamespace(name="确认", x=930, y=990, width=60, height=30),
