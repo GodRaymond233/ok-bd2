@@ -206,6 +206,7 @@ class DailyBatchTaskTest(unittest.TestCase):
                 pvp.background_pvp_pending.side_effect = lambda: pending
                 pvp.wait_background_pvp.side_effect = wait
                 rewards = _ChildTask("rewards", calls)
+                rewards.finish_gameplay_at_home = mock.Mock(return_value=True)
                 close = SimpleNamespace(config={AFTER_DAILY_KEY: True}, run=mock.Mock())
                 task, _ = self.make_task(
                     {PVPTask: pvp, MissionRewardTask: rewards, CloseGameTask: close},
@@ -219,6 +220,82 @@ class DailyBatchTaskTest(unittest.TestCase):
                 with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
                     task._maybe_shutdown_after_daily(["领取每日及每周奖励"])
                 self.assertEqual(finished, shutdown.called)
+
+    def test_late_power_action_requires_verified_report_and_successful_reward_return(self):
+        from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
+        from src.tasks.MissionRewardTask import MissionRewardTask
+
+        for case in ("close", "shutdown", "retired", "claim_failed", "home_failed",
+                     "first_home_failed", "queued"):
+            with self.subTest(case=case):
+                pvp = mock.Mock()
+                pvp.background_pvp_pending.return_value = True
+                pvp.wait_background_pvp.return_value = False
+                pvp.background_pvp_verified.return_value = case != "retired"
+                rewards = _ChildTask("奖励", [])
+                rewards.info = {}
+                rewards.info_set = rewards.info.__setitem__
+                rewards.run = mock.Mock(side_effect=[True, case != "claim_failed"])
+                close = SimpleNamespace(config={AFTER_DAILY_KEY: True}, run=mock.Mock())
+                task, _ = self.make_task(
+                    {PVPTask: pvp, MissionRewardTask: rewards, CloseGameTask: close},
+                    (DailyBatchChild("领奖", MissionRewardTask),),
+                    {"完成日常后自动关机": case == "shutdown"},
+                )
+
+                def return_home():
+                    pvp.background_pvp_pending.return_value = False
+                    if case == "queued":
+                        task.executor.onetime_task_queue = [object()]
+                    return case != ("first_home_failed" if rewards.run.call_count == 1
+                                    else "home_failed")
+
+                rewards.finish_gameplay_at_home = return_home
+                with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
+                    self.assertEqual(case not in ("claim_failed", "home_failed",
+                                                  "first_home_failed"), task.run())
+                pvp.wait_background_pvp.assert_called_once()
+                if case.endswith("home_failed"):
+                    self.assertIn("未确认返回主页", rewards.info["状态"])
+                rechecked = case not in ("retired", "first_home_failed")
+                self.assertEqual(1 + int(rechecked), rewards.run.call_count)
+                self.assertEqual(case == "close", close.run.called)
+                self.assertEqual(case == "shutdown", shutdown.called)
+
+    def test_incomplete_run_recovers_home_even_if_rewards_are_skipped(self):
+        from src.tasks.MissionRewardTask import MissionRewardTask
+        from src.tasks.pvp_background import BACKGROUND_STAGE
+
+        for case in ("enabled", "off", "backoff", "unavailable"):
+            with self.subTest(case=case):
+                pvp = object.__new__(PVPTask)
+                pvp._poll_background_frame = mock.Mock(side_effect=["unavailable", "missing"])
+                run_history.save_stage(pvp, BACKGROUND_STAGE, "pending",
+                                       scope=str(run_history.day_start_ts()),
+                                       evidence={"phase": "running", "count": 40})
+
+                def recover(_):
+                    if case == "unavailable":
+                        return False
+                    pvp.note_background_result(40)
+                    return True
+
+                pvp.prepare_home = mock.Mock(side_effect=recover)
+                rewards = _ChildTask("每日及每周奖励", [])
+                rewards.run = mock.Mock(return_value=True)
+                rewards.recheck_in_batch = True
+                if case == "backoff":
+                    run_history.default_store().record_task_done(rewards, ok=False)
+                    scheduler.default_store().delay_after_run(rewards.name, ok=False)
+                task, _ = self.make_task(
+                    {PVPTask: pvp, MissionRewardTask: rewards},
+                    (DailyBatchChild("领奖", MissionRewardTask),),
+                    {"领奖": case in ("enabled", "backoff")},
+                )
+                self.assertTrue(task.run(RUN_MODE_INCOMPLETE))
+                pvp.prepare_home.assert_called_once()
+                self.assertEqual(case == "unavailable", pvp.background_pvp_pending())
+                self.assertEqual(int(case == "enabled"), rewards.run.call_count)
 
     def test_rewards_continue_during_pvp_and_recheck_once_only_after_verification(self):
         from src.tasks.MissionRewardTask import MissionRewardTask

@@ -384,6 +384,60 @@ msgstr "Wait for background battles when run individually"
 msgid "后台 PVP 最长等待分钟"
 msgstr "Background battle timeout (minutes)"
 
+msgid "普通日常先领当前奖励。启用自动关游戏或关机时，领奖前或收尾最多等待一次，超时后若仍未核验战斗或补领失败，会保留游戏运行。单独运行及切换卡带也使用此上限。"
+msgstr "Daily runs claim available rewards right away. Before closing the game or shutting down, wait once for the battle report. The game stays open if verification or the reward recheck fails. This limit also applies to standalone runs and cartridge switches."
+
+msgid "待核验"
+msgstr "Unverified"
+
+msgid "战报待核验"
+msgstr "Report pending"
+
+msgid "场次未读清"
+msgstr "Count unknown"
+
+msgid "进行中（次数未读清）"
+msgstr "Running (count unknown)"
+
+msgid "上次 {progress}"
+msgstr "Last {progress}"
+
+msgid "{label} · 约{eta}"
+msgstr "{label} · ~{eta}"
+
+msgid "等待后台 PVP"
+msgstr "Waiting for background PvP"
+
+msgid "检查后台 PVP 战报"
+msgstr "Checking the background PvP report"
+
+msgid "等待后台 PVP · {progress} · 已等 {elapsed}"
+msgstr "Waiting for background PvP · {progress} · {elapsed} elapsed"
+
+msgid "此前的后台战斗仍待核验"
+msgstr "A previous background battle still needs verification"
+
+msgid "后台 PVP · {progress}"
+msgstr "Background PvP · {progress}"
+
+msgid "后台 PVP · {progress} · 下次日常复查战报"
+msgstr "Background PvP · {progress} · Report checked on the next daily run"
+
+msgid "复查后台战报和已勾选的奖励"
+msgstr "Check the battle report and selected rewards again"
+
+msgid "未完成步骤：{steps}"
+msgstr "Unfinished steps: {steps}"
+
+msgid "每日及每周奖励"
+msgstr "Daily and weekly rewards"
+
+msgid "领取每日及每周奖励"
+msgstr "Claim daily and weekly rewards"
+
+msgid "镜中之战待核验，「仅运行未完成」会复查战报。"
+msgstr "Mirror Wars is pending. Run unfinished will check the report again."
+
 msgid "救赎之塔挑战玩法直达"
 msgstr "Enter Tower of Salvation from Challenges"
 

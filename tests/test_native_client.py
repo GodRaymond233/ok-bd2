@@ -772,12 +772,27 @@ class NativeWidgetsTest(unittest.TestCase):
             self.assertIn("等待后台 PVP", tab.run_state.text())
             self.assertEqual("待核验", row.pill.text())
             self.assertIn("3:25", tab.status.text())
+            self.assertIn("复查战报", tab.substeps.preview.text())
+            self.assertIn("复查后台战报", tab.remaining.toolTip())
+            self.assertIn("30/40", tab.substeps._background_row.description_label.text())
+            self.assertFalse(summary["items"][0]["done"])
             batch.info = {"当前子任务": "每日结算"}
             tab.refresh()
             self.assertIn("后台 PVP · 上次 30/40", tab.run_state.text())
             executor.current_task = None
+            self.enterContext(patch.object(tab, "isVisible", return_value=True))
+            with (Path.cwd() / "i18n/en_US/LC_MESSAGES/ok.mo").open("rb") as stream:
+                translate = GNUTranslations(stream).gettext
+            with patch("src.ui.text.og", SimpleNamespace(app=SimpleNamespace(tr=translate))):
+                summary.update(today_summary(executor, store, observed + 2))
+                tab.refresh()
+                self.assertIn("Last 30/40 · ~3:23", row.subtitle_label.text())
+                self.assertIn("Background PvP", tab.run_state.text())
+                self.assertLessEqual(tab.timer.interval(), 2250)
             summary.update(today_summary(executor, store, observed + 210))
+            summary["refresh"] = {"daily": time.time() + 600}
             tab.refresh()
+            self.assertGreater(tab.timer.interval(), 590000)
             self.assertIn("待核验", tab.run_state.text())
             self.assertNotIn("已全部完成", tab.run_state.text())
 
@@ -1061,6 +1076,11 @@ class NativeWidgetsTest(unittest.TestCase):
         banner.refresh()
         self.assertEqual(("2/2", "每周跑图"), (banner.step.text(), banner.summary.text()))
         self.assertFalse(banner.isHidden())
+        batch.info["后台等待"] = "等待后台 PVP · 30/40"
+        banner.refresh()
+        self.assertEqual("", banner.step.text())
+        self.assertEqual(batch.info["后台等待"], banner.summary.text())
+        del batch.info["后台等待"]
         executor.paused = True
         evidence.failure_notifier({**rec, "run": "four", "time": time.time()})
         self.assertEqual("已暂停 · 每周跑图", banner.summary.text())

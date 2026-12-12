@@ -7,6 +7,7 @@ from math import ceil, isfinite
 from time import time
 from typing import Literal
 
+from src.ui.text import tr
 from src.utils.ocr_utils import normalize_ocr_text
 
 BACKGROUND_STAGE = "后台自动战斗"
@@ -35,20 +36,23 @@ def background_progress(record: dict, now: float | None = None) -> tuple[str, in
     return progress, max(0, ceil((count - done) * SECONDS_PER_BATTLE - (now - anchor)))
 
 
-def background_summary(record: dict, now: float | None = None) -> str:
+def background_summary(record: dict, now: float | None = None) -> tuple[str, int | None]:
+    """Return the localized status and seconds left on a live countdown."""
     if record.get("state") != "pending":
-        return ""
+        return "", None
     progress, seconds = background_progress(record, now)
     if seconds == 0 or record.get("evidence", {}).get("phase") != "running":
-        return "战报待核验"
-    label = f"上次 {progress}" if progress else "场次未读清"
-    eta = f" · 约{seconds // 60}:{seconds % 60:02d}" if seconds else ""
-    return label + eta
+        return tr("战报待核验"), None
+    label = tr("上次 {progress}").format(progress=progress) if progress else tr("场次未读清")
+    if seconds:
+        eta = f"{seconds // 60}:{seconds % 60:02d}"
+        label = tr("{label} · 约{eta}").format(label=label, eta=eta)
+    return label, seconds
 
 
 @dataclass(frozen=True)
 class BackgroundIndicator:
-    status: Literal["running", "completed"]
+    status: Literal["running", "completed", "unclear"]
     done: int | None
     total: int | None
     text: str
@@ -171,4 +175,4 @@ def format_background_progress(indicator, expected_total=None) -> str:
         return f"已完成 {total}/{total}" if total else "已完成"
     if indicator.total is not None:
         return f"{indicator.done}/{indicator.total}"
-    return "进行中（次数未读清）"
+    return tr("进行中（次数未读清）")

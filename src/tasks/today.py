@@ -362,6 +362,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
         follow_last = None
         follow_done = False
         background = ""
+        background_eta = None
         if child.follow_up:
             follow = executor.get_task_by_class(child.follow_up.task_class)
             follow_name = str(getattr(follow, "name", child.follow_up.config_key))
@@ -374,7 +375,11 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 record_class = child.follow_up.task_class.__name__
             done = done and follow_done
             if child.follow_up.task_class.__name__ == "PVPTask":
-                background = background_summary(store.stage("PVPTask", BACKGROUND_STAGE), now)
+                background, background_eta = background_summary(
+                    store.stage("PVPTask", BACKGROUND_STAGE), now,
+                )
+                if background:
+                    done = False
             if not done:
                 completion = None
         substeps = _child_substeps(
@@ -384,7 +389,8 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
         if background:
             for step in substeps:
                 if step["id"] == "follow_up" and step["state"] != "failed":
-                    step.update(state="background", finished=None, will_run=False)
+                    step.update(state="background", detail=background, finished=None,
+                                will_run=False)
         last = None
         if record is not None:
             last = {
@@ -408,6 +414,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 "last": last,
                 "substeps": substeps,
                 "background_pvp": background,
+                "background_eta": background_eta,
             }
         )
     return items

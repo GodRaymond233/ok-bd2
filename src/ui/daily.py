@@ -73,6 +73,7 @@ SKIP_REASONS = {
     "settlement": "赛季结算期间，本次跳过",
     "cocktail": "鲜血鸡尾酒不足，本次跳过战斗",
     "cartridge": "后台 PVP 尚未确认完成，本次跳过切卡",
+    "background": "此前的后台战斗仍待核验",
     "not_due": "失败后等待重试",
 }
 COMPLETION = {"week": "本周已完成", "quota": "今日额度已用完"}
@@ -206,6 +207,7 @@ class SubstepPanel(QWidget):
         super().__init__(parent)
         self._signature = None
         self._group = None
+        self._background_row = None
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(8)
@@ -235,7 +237,8 @@ class SubstepPanel(QWidget):
         signature = (
             tuple(
                 (
-                    s["id"], s["label"], s["state"], s.get("detail", ""),
+                    s["id"], s["label"], s["state"],
+                    "" if s["state"] == "background" else s.get("detail", ""),
                     s.get("finished"), s.get("will_run"), s.get("task_name"),
                 )
                 for s in resolved
@@ -243,7 +246,10 @@ class SubstepPanel(QWidget):
             bool(enabled),
             bool(busy),
         )
+        background = next((s for s in resolved if s["state"] == "background"), None)
         if signature == self._signature:
+            if background and self._background_row is not None:
+                self._background_row.description_label.setText(background["detail"])
             self.show()
             return
         self._signature = signature
@@ -260,7 +266,7 @@ class SubstepPanel(QWidget):
             if step.get("finished"):
                 desc_parts.append(tr("今日 {clock}").format(clock=_clock(step["finished"])))
             if step.get("detail"):
-                desc_parts.append(tr(step["detail"]))
+                desc_parts.append(step["detail"] if state == "background" else tr(step["detail"]))
             description = " · ".join(desc_parts)
 
             control = QWidget(group)
@@ -280,7 +286,10 @@ class SubstepPanel(QWidget):
                 run_btn.clicked.connect(partial(self.run_requested.emit, task_name))
                 ctrl_layout.addWidget(run_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-            group.add_row(SettingRow(tr(step["label"]), description or None, control, parent=group))
+            row = SettingRow(tr(step["label"]), description or None, control, parent=group)
+            group.add_row(row)
+            if state == "background":
+                self._background_row = row
 
         self._group = group
         self._layout.insertWidget(0, group)
@@ -289,6 +298,8 @@ class SubstepPanel(QWidget):
         done_steps = [tr(s["label"]) for s in resolved if s["state"] == "done"]
         if not enabled:
             self.preview.setText(tr("当前未勾选加入一键日常；可使用右侧按钮单独运行。"))
+        elif background:
+            self.preview.setText(tr("镜中之战待核验，「仅运行未完成」会复查战报。"))
         elif will_run and done_steps:
             self.preview.setText(
                 tr("「仅运行未完成」将跳过已完成步骤，仅执行：{steps}").format(
@@ -305,6 +316,7 @@ class SubstepPanel(QWidget):
         self.show()
 
     def _clear_group(self):
+        self._background_row = None
         if self._group is not None:
             self._layout.removeWidget(self._group)
             self._group.hide()
@@ -447,7 +459,9 @@ class DailyRow(QPushButton):
                 pill_text = f"{done_count}/{len(dot_states)}"
         self.set_pill(pill_text, tone)
         self.set_subtitle(subtitle or (tr(self._description) if self._description else ""))
-        tip = f"{tr(self.name)} · {tr(label)}" + (f" · {tr(reason)}" if reason else "")
+        tip = f"{tr(self.name)} · {tr(label)}"
+        if reason:
+            tip += " · " + (reason if label == "待核验" else tr(reason))
         if len(active_steps) > 1:
             parts = []
             for step, st in zip(active_steps, dot_states):
@@ -1049,7 +1063,9 @@ class DailyTab(CustomTab):
         last = item.get("last") or {}
         if label == "执行中":
             return self._running_status(task)
-        if label in ("失败", "待核验") and reason:
+        if label == "待核验":
+            return reason
+        if label == "失败" and reason:
             return tr(reason)
         if (label == "已完成" and last.get("ok")
                 and last.get("finished", 0) >= task_day_start_ts(item.get("name", ""))):
@@ -1068,7 +1084,7 @@ class DailyTab(CustomTab):
         batch_task = find_batch(self.executor)
         states = daily_states(summary, self.executor.current_task, batch_task)
         enabled = [item for item in items if item["enabled"]]
-        done = sum(item["done"] and not item.get("background_pvp") for item in enabled)
+        done = sum(item["done"] for item in enabled)
         background = next((i["background_pvp"] for i in items if i.get("background_pvp")), "")
         busy = self.busy()
 
@@ -1144,7 +1160,7 @@ class DailyTab(CustomTab):
         if self.isVisible():
             # An idle client can cross the Beijing daily or weekly reset without a task event.
             delay = max(1, min(summary["refresh"].values()) - time.time())
-            if busy or background:
+            if busy or any(item.get("background_eta") for item in items):
                 delay = min(delay, 2)
             self.timer.start(int(delay * 1000) + 250)
 
@@ -1155,9 +1171,9 @@ class DailyTab(CustomTab):
             name = next((item["name"] for item in items if states[item["key"]][0] == "执行中"), "")
             waiting = task_info_snapshot(current).get("后台等待")
             paused = bool(getattr(self.executor, "paused", False))
-            detail = waiting or tr(name)
+            detail = waiting or (tr(name) if name else "")
             if background and not waiting and name:
-                detail += f" · 后台 PVP · {background}"
+                detail += " · " + tr("后台 PVP · {progress}").format(progress=background)
             text = tr("已暂停" if paused else "执行中") + (f" · {detail}" if detail else "")
             tone = "warning" if paused else "accent"
         elif self.starting():
@@ -1170,7 +1186,8 @@ class DailyTab(CustomTab):
         elif batch and not batch["enabled"]:
             text = tr("一键日常已停用 · 在「一键完成日常」的设置中开启")
         elif background:
-            text, tone = f"后台 PVP · {background} · 下次日常复查战报和奖励", "warning"
+            text = tr("后台 PVP · {progress} · 下次日常复查战报").format(progress=background)
+            tone = "warning"
         elif enabled and done == len(enabled):
             text, tone = tr("今日已全部完成"), "success"
         pending_steps = []
@@ -1184,7 +1201,12 @@ class DailyTab(CustomTab):
                 )
             elif not item["done"]:
                 pending_steps.append(tr(item["name"]))
-        if pending_steps:
+        if background:
+            tip = tr("复查后台战报和已勾选的奖励")
+            if pending_steps:
+                tip += "\n" + tr("未完成步骤：{steps}").format(steps="、".join(pending_steps))
+            self.remaining.setToolTip(tip)
+        elif pending_steps:
             joined = "、".join(pending_steps)
             self.remaining.setToolTip(
                 tr("跳过今日已完成步骤，仅执行：{steps}").format(steps=joined)
@@ -1262,7 +1284,7 @@ class DailyTab(CustomTab):
                 target_tab = self._active_tab_key
             else:
                 needs_attention = any(
-                    step.get("state") in ("failed", "running")
+                    step.get("state") in ("failed", "running", "background")
                     or (active_name and active_name in (step.get("label"), step.get("task_name")))
                     for step in substeps
                 )
@@ -1306,7 +1328,7 @@ class DailyTab(CustomTab):
         if label == "执行中":
             return cls._running_status(task), "accent"
         if label == "待核验":
-            return f"后台 PVP · {item['background_pvp']}", "warning"
+            return tr("后台 PVP · {progress}").format(progress=item["background_pvp"]), "warning"
         if label == "已完成":
             text = tr(COMPLETION.get(item["completion"], "今日已完成"))
             if (last.get("ok")

@@ -7,6 +7,7 @@ from ok.ui.qt.kit import Button, Dialog, Label, StatusDot, theme
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout
 
+from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.run_history import day_start_ts
 from src.tasks.today import find_batch, today_summary
 from src.ui.daily import DailyTab, ElidedLabel
@@ -175,6 +176,11 @@ class FailureBanner(QFrame):
         self.tally.setText(" · ".join(
             f"{tr(name)} {labels.count(name)}" for name in ("已完成", "跳过") if name in labels
         ))
+        if running is batch and batch is not None:
+            waiting = task_info_snapshot(batch).get("后台等待")
+            if waiting:
+                self.step.clear()
+                return waiting
         for label in ("执行中", "待执行"):
             if label in labels:
                 index = labels.index(label)
@@ -191,7 +197,7 @@ class FailureBanner(QFrame):
     def refresh(self):
         records = self.state.unresolved()
         self.record = records[-1] if records else None
-        running = og.executor.current_task
+        running = getattr(og.executor, "current_task", None)
         batch = find_batch(og.executor)
         active = running is not None and running is batch
         on_daily_page = self.host.stack.currentWidget() is self.daily

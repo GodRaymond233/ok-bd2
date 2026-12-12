@@ -33,15 +33,18 @@ from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_FALLBACK_POINT,
     BACKGROUND_INDICATOR_ROI,
     BACKGROUND_STAGE,
+    BackgroundIndicator,
     background_progress,
     can_claim_background,
     format_background_progress,
     is_mirror_wars_repeat_result,
     parse_background_indicator,
+    recent_cartridge_state,
     stop_auto_battle_cancel_point,
 )
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, START_BUTTON, BattleMenu, is_pvp_formation
 from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
+from src.ui.text import tr
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080, HD_720, QHD_1440
 from src.utils.cartridge_quick_switch import (
@@ -114,7 +117,9 @@ PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS = 3.5
 PVP_CLICK_VERIFY_ATTEMPTS = 3
 QUICK_ROUTE = "快速切换卡带"
 CHALLENGE_ROUTE = "挑战玩法直达"
+BACKGROUND_PENDING_REASON = "此前的后台战斗仍待核验"
 _BACKGROUND_LOCK = RLock()
+_MISSING_HOME_FRAMES = 3
 # A real promotion flow shows the confirm text while the page is still fading
 # in. Waiting for a fresh frame avoids clicking a stale/transient OCR result.
 PVP_RANK_CONFIRM_SETTLE_SECONDS = 1.5
@@ -122,6 +127,18 @@ PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS = 2.0
 HOME_GACHA_OCR_ROI = HOME_GACHA_OCR_REFERENCE_ROI
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
+
+
+def _background_day(record):
+    """Only a real Beijing reset anchor can identify an earlier free allowance."""
+    try:
+        cycle = float(record["scope"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    today = run_history.day_start_ts()
+    if 0 < cycle <= today and (today - cycle) % 86400 == 0:
+        return cycle
+    return None
 
 
 class PVPTask(BaseBD2Task):
@@ -249,7 +266,7 @@ class PVPTask(BaseBD2Task):
                 "PVP 后台模式": "仅用免费鸡尾酒，开战回到主页后继续一键日常。",
                 "后台 PVP 最长等待分钟": (
                     "普通日常先领当前奖励。启用自动关游戏或关机时，领奖前或收尾最多等待一次，"
-                    "超时保留游戏运行。单独运行及切换卡带需要等待时也使用此上限。"
+                    "超时后若仍未核验战斗或补领失败，会保留游戏运行。单独运行及切换卡带也使用此上限。"
                 ),
                 "等待后台完成再结束": "单独运行时等待后台战斗结果。",
                 "PVP 结算基准等待分钟": "1 倍自动战斗结算最长等待时间，实际等待为该值除以倍率。",
@@ -279,9 +296,19 @@ class PVPTask(BaseBD2Task):
             self.log_info("镜中之战已禁用。")
             return True
 
-        observed = self.poll_background_pvp()
+        observed = self.poll_background_pvp(reconcile=True)
         record = run_history.read_stage(self, BACKGROUND_STAGE)
+        today = run_history.day_start_ts()
+        self.info_set("日常周期", today)
         if record.get("state") == "pending":
+            cycle = _background_day(record)
+            if (cycle != today or observed != "running"
+                    or record["evidence"].get("phase") != "running"):
+                if cycle is None or not self._should_wait_for_background():
+                    self.info_set("PVP 跳过原因", BACKGROUND_PENDING_REASON)
+                    self.info_set("状态", "此前的后台战斗仍待核验，今日暂不开战。")
+                    return True
+                self.info_set("日常周期", cycle)
             return self._finish_background_run()
         if observed == "running":
             self.info_set("状态", "游戏内已有后台战斗，本次不重复开战。")
@@ -289,8 +316,7 @@ class PVPTask(BaseBD2Task):
         if observed == "pending":
             self.info_set("状态", "后台战报尚未核验，本次不重复开战。")
             return False
-        if (record.get("scope") == str(run_history.day_start_ts())
-                and record["evidence"].get("phase") in ("done", "verified", "balance_verified")):
+        if _background_day(record) == today and self.background_pvp_verified():
             self.info_set("状态", "今日后台镜中之战已完成。")
             return True
         if self._skip_weekly_settlement():
@@ -441,6 +467,11 @@ class PVPTask(BaseBD2Task):
     def background_pvp_pending(self) -> bool:
         return run_history.read_stage(self, BACKGROUND_STAGE).get("state") == "pending"
 
+    def background_pvp_verified(self) -> bool:
+        record = run_history.read_stage(self, BACKGROUND_STAGE)
+        return (record.get("state") == "done"
+                and record["evidence"].get("phase") in ("done", "verified", "balance_verified"))
+
     def _save_background(self, record, phase, **evidence):
         with _BACKGROUND_LOCK:
             current = run_history.read_stage(self, BACKGROUND_STAGE)
@@ -453,33 +484,68 @@ class PVPTask(BaseBD2Task):
 
     def note_background_result(self, count) -> None:
         record = run_history.read_stage(self, BACKGROUND_STAGE)
-        if (record.get("state") == "pending" and type(count) is int and count > 0
-                and count == record["evidence"].get("count")):
-            self._save_background(record, "verified")
+        if record.get("state") == "pending":
+            matched = type(count) is int and count > 0 and count == record["evidence"].get("count")
+            self._save_background(record, "verified" if matched else "partial", result_count=count)
 
     def _observe_background_balance(self, record):
-        if record.get("evidence", {}).get("phase") == "partial":
+        evidence = record["evidence"]
+        before = evidence.get("balance")
+        count, multiplier = evidence.get("count"), evidence.get("multiplier")
+        if (evidence.get("phase") not in ("armed", "running")
+                or not all(type(n) is int and n > 0 for n in (before, count, multiplier))
+                or count * multiplier > before
+                or _background_day(record) != run_history.day_start_ts()):
             return True
-        if record["scope"] != str(run_history.day_start_ts()):
-            # Refresh can replenish cocktails. Only a result or the lobby indicator is evidence.
-            return self.prepare_home("PVP 后台核对")
         row = open_challenge_row(self, "镜中之战")
         if not return_from_challenge(self):
             return False
-        if row and record["scope"] == str(run_history.day_start_ts()):
-            evidence = record["evidence"]
-            before = evidence["balance"]
-            if (type(before) is int
-                    and row.balance == before - evidence["count"] * evidence["multiplier"]):
-                self._save_background(record, "balance_verified")
+        if (row and row.balance == before - count * multiplier
+                and _background_day(record) == run_history.day_start_ts()):
+            self._save_background(record, "balance_verified")
         return True
 
+    def _reconcile_missing_background(self, record):
+        # A reset replenishes free cocktails. Archive the old evidence without
+        # claiming victory or using the new balance to verify yesterday's run.
+        cycle = _background_day(record)
+        if cycle is not None and cycle < run_history.day_start_ts():
+            with _BACKGROUND_LOCK:
+                run_history.default_store().retire_stages(
+                    run_history.stage_owner(self), {BACKGROUND_STAGE: record},
+                    "跨日后连续确认主页无后台战斗，保留旧战斗记录，重新核对今日免费额度",
+                )
+            self.log_info("后台镜中之战旧记录已归档，上一周期的结果未确认。")
+            return "retired"
+        if not self._observe_background_balance(record):
+            return "unavailable"
+        return "done" if self.background_pvp_verified() else "pending"
+
     def _read_background_indicator(self, frame):
-        boxes = self._quick_vision().ocr_boxes(
-            frame, "PVP 后台进度", relative_roi=BACKGROUND_INDICATOR_ROI, ocr_scale=2,
-        )
-        text = " ".join(str(box.name) for box in boxes if getattr(box, "name", ""))
-        indicator = parse_background_indicator(text)
+        vision = self._quick_vision()
+        try:
+            boxes = vision.ocr_boxes(
+                frame, "PVP 后台进度", relative_roi=BACKGROUND_INDICATOR_ROI,
+                ocr_scale=2, raise_on_error=True,
+            )
+            text = " ".join(str(box.name) for box in boxes if getattr(box, "name", ""))
+            indicator = parse_background_indicator(text)
+            if indicator is None and self.background_pvp_pending():
+                # A clipped badge or the recent cartridge can veto a missing-icon
+                # observation. Neither authorizes a click or a completed battle.
+                lower = vision.ocr_boxes(
+                    frame, "主页后台战斗", relative_roi=(.70, .82, .99, .99),
+                    ocr_scale=2, raise_on_error=True,
+                )
+                state = recent_cartridge_state(lower, frame.shape[1], frame.shape[0])
+                if (state.bg_running or state.bg_completed
+                        or re.search(r"自动|战斗|完成|结束|\d+\s*/\s*\d+|\d{4,}", text)):
+                    return BackgroundIndicator("unclear", None, None, text), None
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            self.log_warning(f"PVP 后台进度无法核验：{exc}")
+            return BackgroundIndicator("unclear", None, None, ""), None
         targets = [box for box in boxes if parse_background_indicator(str(box.name))]
         if len(targets) == 1:
             box = targets[0]
@@ -493,26 +559,50 @@ class PVPTask(BaseBD2Task):
         self._check_home_center = True
         return self._read_home_confirmation_signals(frame, "PVP 后台巡检")[0]
 
-    def poll_background_pvp(self, *, allow_claim=True):
+    def poll_background_pvp(self, *, allow_claim=True, reconcile=False):
+        """At explicit rechecks, recover home once and verify a missing icon on fresh frames."""
+        state = self._poll_background_frame(allow_claim)
+        if not reconcile or not allow_claim or not self.background_pvp_pending():
+            return state
+        if state == "unavailable":
+            if not self.prepare_home("PVP 后台战报复查"):
+                return state
+            state = self._poll_background_frame(True)
+        if state != "missing":
+            return state
+        record = run_history.read_stage(self, BACKGROUND_STAGE)
+        if record.get("state") != "pending":
+            return "done" if self.background_pvp_verified() else state
+        for _ in range(_MISSING_HOME_FRAMES - 1):
+            self.sleep(.4)
+            state = self._poll_background_frame(True)
+            if state != "missing":
+                return state
+        return self._reconcile_missing_background(record)
+
+    def _poll_background_frame(self, allow_claim):
         frame = self.capture_frame()
         if frame is None or not self._background_home(frame):
             return "unavailable"
         indicator, _ = self._read_background_indicator(frame)
         if indicator is None:
             return "missing"
+        if indicator.status == "unclear":
+            return "pending"
         record = run_history.read_stage(self, BACKGROUND_STAGE)
         pending = record.get("state") == "pending"
         expected = record.get("evidence", {}).get("count")
         if pending and indicator.total not in (None, expected):
-            self.info_set("PVP 后台进度", "进行中（次数未读清）")
+            self.info_set("PVP 后台进度", tr("进行中（次数未读清）"))
             return "running"
         self.info_set("PVP 后台进度", format_background_progress(indicator, expected))
         if indicator.status == "running":
             # Re-reading the same counter must not restart the estimate for this battle.
             evidence = record.get("evidence", {})
-            if pending and (evidence.get("phase") != "running"
-                            or evidence.get("done_count") != indicator.done
-                            or evidence.get("observed_total") != indicator.total):
+            if pending and evidence.get("phase") != "partial" and (
+                evidence.get("phase") == "armed" or
+                indicator.done is not None and evidence.get("done_count") != indicator.done
+            ):
                 self._save_background(record, "running", done_count=indicator.done,
                                       observed_total=indicator.total)
             return "running"
@@ -612,11 +702,14 @@ class PVPTask(BaseBD2Task):
             self._save_background(record, "verified", result_count=count, summary=summary)
         return "verified"
 
+    def _should_wait_for_background(self):
+        return (not getattr(self, "_daily_batch_active", False)
+                and self.config.get("等待后台完成再结束", True))
+
     def _finish_background_run(self):
         pending = self.background_pvp_pending()
         self.info_set("状态", "PVP 后台进行中" if pending else "后台战斗已完成")
-        if (getattr(self, "_daily_batch_active", False)
-                or not self.config.get("等待后台完成再结束", True)):
+        if not self._should_wait_for_background():
             return True
         return self.wait_background_pvp()
 
@@ -638,14 +731,17 @@ class PVPTask(BaseBD2Task):
             progress = self.info.get("PVP 后台进度") if state == "running" else None
             if on_progress:
                 elapsed = int(monotonic() - started)
-                on_progress(f"等待后台 PVP · {progress or '待核验'} · "
-                            f"已等 {elapsed // 60}:{elapsed % 60:02d}")
+                on_progress(tr("等待后台 PVP · {progress} · 已等 {elapsed}").format(
+                    progress=progress or tr("待核验"),
+                    elapsed=f"{elapsed // 60}:{elapsed % 60:02d}",
+                ))
             missing_frames = missing_frames + 1 if state == "missing" else 0
-            if missing_frames >= 3:
-                if not self._observe_background_balance(record):
-                    return False
-                if self.background_pvp_pending():
-                    self.info_set("状态", "后台 PVP 图标消失且余额未吻合，可能已中断")
+            if missing_frames >= _MISSING_HOME_FRAMES:
+                outcome = self._reconcile_missing_background(record)
+                if outcome != "done":
+                    message = ("上一周期的战斗记录已归档，结果未确认。" if outcome == "retired"
+                               else "后台 PVP 图标消失且余额未吻合，可能已中断")
+                    self.info_set("状态", message)
                     return False
             elif state == "running":
                 self.info_set("状态", f"PVP 后台进行中 {self.info.get('PVP 后台进度', '')}")
@@ -665,6 +761,9 @@ class PVPTask(BaseBD2Task):
                 if observed and estimate and estimate > 60 and progress == observed:
                     interval = 30
             self.sleep(min(interval, remaining))
+        if not self.background_pvp_verified():
+            self.info_set("状态", "后台 PVP 未确认完成")
+            return False
         self.info_set("状态", "后台战斗已完成")
         return True
 
@@ -1040,8 +1139,10 @@ class PVPTask(BaseBD2Task):
                 with _BACKGROUND_LOCK:
                     if self.background_pvp_pending():
                         return "failed", multiplier
+                    cycle = run_history.day_start_ts()
+                    self.info_set("日常周期", cycle)
                     run_history.save_stage(self, BACKGROUND_STAGE, "pending",
-                                           scope=str(run_history.day_start_ts()),
+                                           scope=str(cycle),
                                            evidence={"phase": "armed", "count": count,
                                                      "multiplier": multiplier, "balance": balance,
                                                      "started": time()})

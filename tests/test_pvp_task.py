@@ -982,6 +982,8 @@ class PVPTaskTest(unittest.TestCase):
         restarted._ensure_pvp_hub.assert_not_called()
         restarted.note_background_result(2)
         self.assertTrue(restarted.background_pvp_pending())
+        record = run_history.read_stage(restarted, BACKGROUND_STAGE)
+        self.assertEqual("partial", record["evidence"]["phase"])
         restarted.note_background_result(1)
         self.assertTrue(restarted.wait_background_pvp(max_wait=0))
         self.assertTrue(restarted.run())
@@ -1135,10 +1137,14 @@ class PVPTaskTest(unittest.TestCase):
         self.assertEqual(1, task.operate_click.call_count)
 
     def test_balance_reconciliation_requires_exact_delta_even_after_restart(self):
-        task = pvp_task()
         for age, remaining, phase in (
             (5, 30, "balance_verified"), (1000, 39, "running"), (901, 40, "running"),
         ):
+            task = pvp_task()
+            del task.poll_background_pvp
+            task._daily_batch_active = True
+            task._poll_background_frame = Mock(return_value="missing")
+            task._ensure_pvp_hub = Mock()
             evidence = dict(phase="running", count=2, multiplier=5, balance=40, started=2000-age)
             run_history.save_stage(task, BACKGROUND_STAGE, "pending",
                                    scope=str(run_history.day_start_ts()), evidence=evidence)
@@ -1146,9 +1152,49 @@ class PVPTaskTest(unittest.TestCase):
             with patch("src.tasks.PVPTask.open_challenge_row", return_value=row), \
                  patch("src.tasks.PVPTask.return_from_challenge", return_value=True), \
                  patch("src.tasks.PVPTask.time", return_value=2000):
-                task._observe_background_balance(run_history.read_stage(task, BACKGROUND_STAGE))
+                self.assertTrue(task.run())
+            self.assertEqual(3, task._poll_background_frame.call_count)
+            task._ensure_pvp_hub.assert_not_called()
             record = run_history.read_stage(task, BACKGROUND_STAGE)
             self.assertEqual(phase, record["evidence"]["phase"])
+            self.assertEqual(remaining == 30, task.background_pvp_verified())
+
+    def test_previous_day_requires_stable_missing_icon_before_new_free_battle(self):
+        today = run_history.day_start_ts()
+        old = str(today - 86400)
+        for scope, frames, start in (
+            (old, ["missing"] * 3, True),
+            (old, ["missing", "missing", "running"], False),
+            (old, ["missing", "unavailable"], False),
+            (old, ["pending"], False),
+            (str(today + 86400), ["missing"] * 3, False),
+            ("unknown", ["missing"] * 3, False),
+        ):
+            with self.subTest(scope=scope, frames=frames):
+                task = auto_battle_harness(**{"PVP 后台模式": True, "竞技场战斗倍数": 1})
+                del task.poll_background_pvp
+                task._daily_batch_active = True
+                task._poll_background_frame = Mock(side_effect=frames)
+                task._ensure_pvp_hub = Mock(return_value=True)
+                task._open_battle_menu = Mock(return_value=True)
+                task._confirm_free_ap_balance = Mock(return_value=40)
+                task._start_auto_battle = task._submit_auto_battle
+                task.prepare_home = Mock(return_value=True)
+                run_history.save_stage(task, BACKGROUND_STAGE, "pending", scope=scope,
+                                       evidence={"phase": "running", "count": 40,
+                                                 "multiplier": 1, "balance": 40})
+                previous = run_history.read_stage(task, BACKGROUND_STAGE)
+                self.assertTrue(task.run())
+                self.assertEqual(start, task._ensure_pvp_hub.called)
+                self.assertEqual(int(start), task.operate_click.call_count)
+                current = run_history.read_stage(task, BACKGROUND_STAGE)
+                if start:
+                    self.assertEqual(str(today), current["scope"])
+                    self.assertEqual("running", current["evidence"]["phase"])
+                    task._confirm_free_ap_balance.assert_called_once()
+                else:
+                    self.assertEqual(previous, current)
+                    self.assertIn("待核验", task.info["PVP 跳过原因"])
 
     def test_background_indicator_uses_valid_actual_counts_and_completion_words(self):
         for text, expected in (
@@ -1263,6 +1309,13 @@ class PVPTaskTest(unittest.TestCase):
 
     def test_background_running_and_unstable_completion_never_click_the_icon(self):
         task, _, _ = self._background_harness()
+        for readings in ([boxes("12740"), []], [[], [box("自动战斗中", .88, .92)]],
+                         [RuntimeError("OCR unavailable")]):
+            with self.subTest(readings=readings):
+                task._quick_vision().ocr_boxes.side_effect = readings
+                self.assertEqual("pending", task.poll_background_pvp(reconcile=True))
+                self.assertTrue(task.background_pvp_pending())
+                task.operate_click.assert_not_called()
         running = parse_background_indicator("自动战斗 17/40")
         task._read_background_indicator = Mock(return_value=(running, (.24, .18)))
         self.assertEqual("running", task.poll_background_pvp())
@@ -1297,7 +1350,7 @@ class PVPTaskTest(unittest.TestCase):
         task.operate_click.assert_not_called()
         record = run_history.read_stage(task, BACKGROUND_STAGE)
         self.assertEqual(("39/40", 21), background_progress(record, record["time"]))
-        self.assertIn("待核验", background_summary(record, record["time"] + 22))
+        self.assertEqual(("战报待核验", None), background_summary(record, record["time"] + 22))
         record["evidence"]["multiplier"] = 2
         self.assertEqual(("39/40", None), background_progress(record, record["time"]))
 

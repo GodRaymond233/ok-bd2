@@ -22,11 +22,12 @@ from src.tasks.EquipmentDailyTask import EquipmentDailyTask
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.MissionRewardTask import MissionRewardTask
-from src.tasks.PVPTask import CHALLENGE_ROUTE, PVPTask
+from src.tasks.PVPTask import BACKGROUND_PENDING_REASON, CHALLENGE_ROUTE, PVPTask
 from src.tasks.task_notifications import (
     log_task_completion,
     suppress_task_completion_notifications,
 )
+from src.ui.text import tr
 from src.utils.activity_screen import ACTIVITY_DAILY_NAME, ACTIVITY_DESCRIPTION
 
 RUN_MODE_ALL = "all"
@@ -171,10 +172,8 @@ class DailyBatchTask(BaseTask):
     def skip_reasons(self) -> dict[str, dict]:
         """Why each child of the current or last run was skipped, by config key.
 
-        ``reason`` is ``off`` (not taking part), ``stopped`` (an earlier child failed and
-        stopped the batch), ``done`` (completed this cycle), ``settlement`` (the weekly
-        PVP closure), ``cocktail`` (battle skipped) or ``not_due`` (failure back-off). Kept in
-        memory until the next run.
+        The UI distinguishes unverified background battles from depleted cocktails,
+        seasonal settlement and ordinary scheduling skips until the next run.
         """
         # dict() copies in one step, so the executor thread adding a reason mid-copy
         # cannot break the API thread's iteration.
@@ -367,7 +366,9 @@ class DailyBatchTask(BaseTask):
                 with suppress_task_completion_notifications(task):
                     if is_rewards:
                         rewards_ran = True
-                        child_result = self._run_rewards(task, pvp, child.config_key)
+                        child_result, rechecked = self._run_rewards(task, pvp, child.config_key)
+                        if rechecked:
+                            wait_failed = False
                     else:
                         child_result = bool(task.run())
                     child_finished = time.time()
@@ -379,9 +380,11 @@ class DailyBatchTask(BaseTask):
                         child_result = None
                         skip_reason = cartridge_skip or activity_skip or cocktail_skip or "赛季结算"
                         skipped.append(child.config_key)
+                        battle_pending = cocktail_skip == BACKGROUND_PENDING_REASON
                         self._skip_reasons[group.config_key] = {
                             "reason": ("cartridge" if cartridge_skip else
                                        "activity" if activity_skip else
+                                       "background" if battle_pending else
                                        "cocktail" if cocktail_skip else "settlement"),
                             "minutes": None,
                         }
@@ -401,8 +404,7 @@ class DailyBatchTask(BaseTask):
                 if not stop_remaining and not is_rewards:
                     at_home = self._finish_child_at_home(task)
                     if at_home and pvp is not None and pvp.background_pvp_pending():
-                        self._check_battle(pvp)
-                        checked_at_home = True
+                        checked_at_home = self._check_battle(pvp, quick=True)
                     if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
                         settled_for_run.append(child.config_key)
             except (TaskDisabledException, FinishedException):
@@ -434,7 +436,8 @@ class DailyBatchTask(BaseTask):
                         self.log_error(
                             f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
                         )
-                    if child_result is not None or skip_reason and info.get("活动跳过原因"):
+                    if (child_result is not None or skip_reason == BACKGROUND_PENDING_REASON
+                            or skip_reason and info.get("活动跳过原因")):
                         self._delay_child_schedule(
                             schedule_store, str(task.name), bool(child_result))
                 self.executor.reset_scene(check_enabled=False)
@@ -455,6 +458,8 @@ class DailyBatchTask(BaseTask):
             self.info_set("状态", "后台 PVP 仍待核验，下次日常复查战报和新增奖励。")
         elif wait_failed:
             self.info_set("状态", "后台 PVP 等待未成功，本轮保留游戏运行。")
+        elif any(s.get("reason") == "background" for s in self._skip_reasons.values()):
+            self.info_set("状态", "本轮跳过镜中之战，下次日常复查。")
         elif any(s.get("reason") == "activity" for s in self._skip_reasons.values()):
             self.info_set("状态", "其他日常已完成，每日活动未完成，等待复查。")
         else:
@@ -473,36 +478,43 @@ class DailyBatchTask(BaseTask):
             and not getattr(self.executor, "onetime_task_queue", ())
         )
 
-    def _check_battle(self, pvp, *, wait=False):
+    def _check_battle(self, pvp, *, wait=False, quick=False):
         self.info_set("当前子任务", "-")
-        self.info_set("后台等待", "等待后台 PVP" if wait else "检查后台 PVP 战报")
+        self.info_set("后台等待", tr("等待后台 PVP") if wait else tr("检查后台 PVP 战报"))
         try:
             if not wait:
-                return pvp.poll_background_pvp(allow_claim=True) == "done"
+                state = pvp.poll_background_pvp(allow_claim=True, reconcile=not quick)
+                return state in ("done", "running")
             return pvp.wait_background_pvp(
                 on_progress=lambda text: self.info_set("后台等待", text), adaptive=True,
             )
         finally:
             self.info_set("后台等待", "")
 
-    def _run_rewards(self, task, pvp, key):
+    def _run_rewards(self, task, pvp, key) -> tuple[bool, bool]:
+        """Return reward success and whether a late report and its rewards were verified."""
         pending = pvp is not None and pvp.background_pvp_pending()
         if not task.run():
-            return False
+            return False, False
         at_home = self._finish_child_at_home(task)
-        if not pending or not at_home:
-            return True
+        if not at_home and (pending or self._power_requested()):
+            task.info_set("状态", "领奖后未确认返回主页。")
+            return False, False
+        if not pending:
+            return True, False
         # Home recovery itself may have closed and verified the report.
         if pvp.background_pvp_pending():
             self._check_battle(pvp)
-        if pvp.background_pvp_pending():
-            return True
+        if pvp.background_pvp_pending() or not pvp.background_pvp_verified():
+            return True, False
         self.info_set("当前子任务", key)
         self.log_info("后台 PVP 已完成，复查任务和通行证奖励。")
         if not task.run(after_pvp=True):
-            return False
-        self._finish_child_at_home(task)
-        return True
+            return False, False
+        if not self._finish_child_at_home(task):
+            task.info_set("状态", "补领奖励后未确认返回主页。")
+            return False, False
+        return True, True
 
     @staticmethod
     def _finish_child_at_home(task) -> bool:
