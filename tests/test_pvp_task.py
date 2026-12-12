@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import cv2
 import numpy as np
@@ -514,7 +514,7 @@ class PVPTaskTest(unittest.TestCase):
         ))
 
     def test_slot_one_requires_battle_category_and_confirmed_hub(self):
-        slot = call("战斗玩法游戏卡带", 1)
+        slot = call("战斗玩法游戏卡带", 1, before_click=ANY)
         for highlighted, hub, ok, clicks in (
             (False, False, False, []),
             (True, False, False, [slot]),
@@ -533,6 +533,48 @@ class PVPTaskTest(unittest.TestCase):
                 self.assertEqual(clicks, selected_slots)
                 self.assertEqual(int(highlighted), task._wait_for_pvp_hub_after_cart.call_count)
                 self.assertEqual(int(ok), task._clear_pvp_hub_notice_if_present.call_count)
+
+    def test_cart_panel_blocks_background_medals_without_guessing_current_cartridge(self):
+        for sequence, success in (
+            ("panel", False), ("pinned", False), ("panel hidden panel", False),
+            ("panel changed loading panel", False), ("panel panel hidden", True),
+        ):
+            with self.subTest(sequence=sequence):
+                task = pvp_task()
+                clock = FakeClock()
+                task.sleep = clock.sleep
+                task.operate_click = Mock()
+                task.capture_frame = lambda: np.zeros((90, 160, 3), np.uint8)
+                task._pvp_special_page_ocr_boxes = Mock(return_value=[])
+                task._match = Mock(return_value=SimpleNamespace(score=.99))
+                task.quick_switch_panel = Mock()
+                task.quick_switch_panel.return_value.confirms.return_value = True
+                initial = SimpleNamespace(
+                    selected="战斗玩法游戏卡带", pinned_slots=(), row=Mock(y=.77),
+                )
+                states = sequence.split()
+
+                def state():
+                    return states[min(len(states) - 1, int(clock() * 2))]
+
+                def layout(*_):
+                    if state() in ("hidden", "loading"):
+                        return None
+                    if state() == "pinned":
+                        return SimpleNamespace(**{**vars(initial), "pinned_slots": (1,)})
+                    if state() == "changed":
+                        return SimpleNamespace(**{**vars(initial), "row": Mock(y=.82)})
+                    return initial
+
+                task._passes = lambda _, spec: spec is PVP_MEDALS_TEMPLATE or state() == "loading"
+                with patch("src.tasks.PVPTask.monotonic", clock), patch(
+                    "src.tasks.PVPTask.read_layout", side_effect=layout,
+                ):
+                    result = task._wait_for_pvp_hub_after_cart(4, initial_panel=initial)
+                    self.assertIs(result, success)
+                task.operate_click.assert_not_called()
+                task.quick_switch_panel.return_value.fixed_slot.assert_not_called()
+                self.assertLessEqual(clock(), 4.5)
 
     def test_pvp_entry_retries_same_page_once_and_observes_late_close(self):
         from src.interaction.BD2Interaction import InputTargetChanged

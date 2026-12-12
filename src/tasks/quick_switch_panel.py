@@ -121,7 +121,7 @@ class QuickSwitchPanel:
                 return False
             self.task.sleep(0.25)
 
-    def fixed_slot(self, label, number):
+    def fixed_slot(self, label, number, *, before_click=None):
         self.task.sleep(FIXED_CARTRIDGE_SLOT_PRE_CLICK_DELAY_SECONDS)
 
         def locate():
@@ -134,6 +134,8 @@ class QuickSwitchPanel:
                 return False
             height, width = frame.shape[:2]
             x, y = layout.row.slot(number)
+            if before_click is not None:
+                before_click(frame, layout)
             self.vision.click_client((round(x * width), round(y * height)), frame.shape)
             return True
 

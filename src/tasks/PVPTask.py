@@ -50,7 +50,9 @@ from src.utils.calibration import FHD_1080, HD_720, QHD_1440
 from src.utils.cartridge_quick_switch import (
     BATTLE_GAMEPLAY_CATEGORY_LABEL,
     GAMEPLAY_CATEGORY_HIGHLIGHT_MIN_RATIO,
+    LIFE_GAMEPLAY_CATEGORY_LABEL,
     QUICK_SWITCH_SEARCH_REGIONS,
+    read_layout,
 )
 from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
@@ -811,11 +813,21 @@ class PVPTask(BaseBD2Task):
             return False
 
         self.info_set("当前阶段", "选择 PVP 卡带1号位")
-        if not self.quick_switch_panel().fixed_slot(BATTLE_GAMEPLAY_CATEGORY_LABEL, 1):
+        before = None
+
+        def record_panel(frame, layout):
+            nonlocal before
+            before = layout
+            self._log_cart_panel("点击前", layout, self._match(frame, PVP_MEDALS_TEMPLATE).score)
+
+        if not self.quick_switch_panel().fixed_slot(
+            BATTLE_GAMEPLAY_CATEGORY_LABEL, 1, before_click=record_panel,
+        ):
             return False
 
         if self._wait_for_pvp_hub_after_cart(
             timeout=float(self.config.get("PVP 入场等待秒数", 30.0)),
+            initial_panel=before,
         ):
             self._clear_pvp_hub_notice_if_present()
             return True
@@ -840,10 +852,19 @@ class PVPTask(BaseBD2Task):
         self,
         timeout: float,
         interval: float = 0.5,
+        initial_panel=None,
     ) -> bool:
         return self._wait_for_pvp_hub_clearing_overlays(
             timeout, phase="PVP 入场", diagnostic="pvp_hub_entry_failed", interval=interval,
+            from_cart=True, initial_panel=initial_panel,
         )
+
+    def _log_cart_panel(self, phase, layout, score):
+        slot = layout.row.slot(1) if layout else None
+        self.info_set("PVP 快切复核", (
+            f"{phase} 类别={layout.selected if layout else '-'} "
+            f"置顶={layout.pinned_slots if layout else '-'} 1号位={slot} 奖牌={score:.3f}"
+        ))
 
     def _wait_for_pvp_hub_clearing_overlays(
         self,
@@ -853,6 +874,8 @@ class PVPTask(BaseBD2Task):
         diagnostic: str,
         interval: float = 0.5,
         entry_ready=None,
+        from_cart=False,
+        initial_panel=None,
     ) -> bool:
         """Clear paired special-page controls before accepting a stable PVP hub."""
         end_at = monotonic() + max(0.0, timeout)
@@ -864,6 +887,8 @@ class PVPTask(BaseBD2Task):
         last_text = ""
         last_hub_score = -1.0
         hub_candidate_at: float | None = None
+        same_panel_reads = 0
+        panel_visible = False
         self.info_set(
             f"{phase}特殊页面模式",
             "赛季奖励、魔兽奖励及升降级",
@@ -887,6 +912,34 @@ class PVPTask(BaseBD2Task):
             has_rank_overlay = any(
                 title in self._normalize_text(text) for title in RANK_OVERLAY_TITLES
             )
+            if from_cart:
+                layout = read_layout(frame, boxes)
+                hints = sum(label in text for label in (
+                    BATTLE_GAMEPLAY_CATEGORY_LABEL, LIFE_GAMEPLAY_CATEGORY_LABEL, "查看战场奖励",
+                ))
+                if layout is None and hints:
+                    layout = self.quick_switch_panel().observe(
+                        frame, BATTLE_GAMEPLAY_CATEGORY_LABEL,
+                    )
+                panel_visible = layout is not None or hints >= 2
+                loading = self._passes(self._match(frame, LOADING_TEMPLATE), LOADING_TEMPLATE)
+                if (not layout or not initial_panel or loading or has_rank_overlay or action_name
+                        or layout.pinned_slots
+                        or abs(layout.row.y - initial_panel.row.y) > .012
+                        or not self.quick_switch_panel().confirms(
+                            layout, BATTLE_GAMEPLAY_CATEGORY_LABEL,
+                        )):
+                    initial_panel = None
+                else:
+                    same_panel_reads += 1
+                if panel_visible or loading:
+                    candidate = hub_candidate_at = None
+                    last_hub_score = self._match(frame, PVP_MEDALS_TEMPLATE).score
+                    self._log_cart_panel(
+                        "加载中" if loading else "面板仍在", layout, last_hub_score,
+                    )
+                    self.sleep(interval)
+                    continue
             if action_name or has_rank_overlay:
                 hub_candidate_at = None
                 stable_page = candidate == action_name and action_name is not None
@@ -928,7 +981,8 @@ class PVPTask(BaseBD2Task):
                         presses[action_name] = presses.get(action_name, 0) + 1
                         pressed_at[action_name] = now
                         action_count += 1
-                        end_at = max(end_at, monotonic() + max(0.0, timeout))
+                        if not from_cart:
+                            end_at = max(end_at, monotonic() + max(0.0, timeout))
                         candidate = None
                         continue
                 # The hub artwork can remain visible behind these overlays. Never
@@ -963,6 +1017,12 @@ class PVPTask(BaseBD2Task):
 
         self.info_set(f"{phase}特殊页面 OCR", last_text or "-")
         self.info_set("PVP 箱庭", f"{last_hub_score:.3f}")
+        if panel_visible:
+            # 面板上的黄色三角无法证明当前卡带身份，不能据此重选或返回。
+            self.log_info(
+                f"镜中之战：快切面板未收起，初始布局连续 {same_panel_reads} 帧。"
+                "无法确认当前卡带，已停止，请收起面板后重试。"
+            )
         self.log_info(
             f"镜中之战：{phase}未确认 PVP 箱庭，"
             f"hub={last_hub_score:.3f}, special_page_ocr={last_text or '-'}, "
