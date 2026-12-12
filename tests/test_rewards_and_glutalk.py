@@ -1205,6 +1205,19 @@ class GlutalkTest(unittest.TestCase):
         task.operate_click.assert_called_once()
         self.assertEqual((.09, .046), task.operate_click.call_args.args)
 
+    def test_unlock_rechecks_the_illustration_close_button_after_back(self):
+        task = make_probe_task()
+        task._click_top_left_back = Mock(return_value=False)
+        task.operate_click = Mock()
+        frame = np.zeros((1000, 1000, 3), np.uint8)
+        close = box("C", 914, 554, 20, 20)
+        back = (.09, .046)
+        for attempt, boxes, target in (
+            (1, [close], back), (2, [close], (.924, .564)), (3, [close], back),
+            (2, [box("X", 710, 210)], back), (2, [close, close], back),
+        ):
+            task._exit_unlock(frame, boxes, attempt)
+            self.assertEqual(target, task.operate_click.call_args.args)
 
     def test_glutalk_scrolls_left_list_when_unread_badge_is_offscreen(self):
         from src.tasks.GlutalkTask import LIST_SCROLL_POINT

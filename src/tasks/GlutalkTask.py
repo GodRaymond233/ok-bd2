@@ -51,6 +51,7 @@ from src.tasks.glutalk_vision import (
     reply_button_point,
     reply_message_state,
     unavailable_contact,
+    unlock_close_point,
     unread_badge_point,
     unread_count,
 )
@@ -296,9 +297,15 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
     def return_home_after_run(self):
         return self.waits_for_login
 
-    def _exit_unlock(self, frame, attempt):
-        if not self._click_top_left_back(frame, attempt):
-            self.operate_click(*UNLOCK_BACK_POINT, name="格鲁TALK解锁页左上返回", after_sleep=0.3)
+    def _exit_unlock(self, frame, boxes, attempt):
+        if self._click_top_left_back(frame, attempt):
+            return
+        height, width = frame.shape[:2]
+        close = unlock_close_point(boxes, width, height) if attempt == 2 else None
+        self.operate_click(
+            *(close or UNLOCK_BACK_POINT), require_fresh_target=True, after_sleep=0.3,
+            name="格鲁TALK插图关闭" if close else "格鲁TALK解锁页左上返回",
+        )
 
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
         """Close the GLU TALK overlay with bounded retries before home recovery."""
@@ -320,7 +327,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 return False
             if page == "unlock":
                 try:
-                    unsent_retry.call(self._exit_unlock, frame, attempts[page] + 1)
+                    unsent_retry.call(self._exit_unlock, frame, boxes, attempts[page] + 1)
                 except InputTargetChanged as error:
                     if not unsent_retry.allow(error):
                         raise
@@ -626,12 +633,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             action: TalkAction | None = None
 
             if view.page == "unlock":
-                # 返回条模板未命中时仍点左上箭头。每次点击后重新判定页面。
+                # 每次点击后重新判定页面，避免把插图关闭动作带入下一页。
                 if unlock_attempts >= UNLOCK_ATTEMPTS:
                     self.info_set("状态", "解锁页多次尝试仍无法退出，停止。")
                     return "failed"
                 try:
-                    unsent_retry.call(self._exit_unlock, frame, unlock_attempts + 1)
+                    unsent_retry.call(self._exit_unlock, frame, boxes, unlock_attempts + 1)
                 except InputTargetChanged as error:
                     if not unsent_retry.allow(error):
                         raise
