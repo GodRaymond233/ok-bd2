@@ -27,19 +27,18 @@
 请仅从以下官方渠道获取安装包：
 
 - [GitHub Releases](https://github.com/GodRaymond233/ok-bd2/releases)
-- [README.md](README.md#安装指南) 中公布的官方网盘链接
+- [安装指南](https://godraymond233.github.io/ok-bd2/getting-started/#download) 中列出的备用网盘，下载后请与同版本 Release 核对
 
 请勿运行来源不明的二次打包版本。
 
-### 2. 为什么可能触发安全软件提示？
+### 2. 核对文件
 
-`ok-bd2` 使用 PyAppify / NSIS 打包，并在运行时执行窗口截图与鼠标模拟操作，这类行为特征容易被 Windows Defender 或部分第三方杀毒软件误判为风险程序。
+使用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 计算安装包摘要，与 GitHub 同版本、同名附件的 SHA-256 比较。三个安装包各有自己的摘要。摘要不符或来源不明时请停止安装。
 
-- 本项目全部构建与发布流水线均公开在 [.github/workflows/build.yml](.github/workflows/build.yml) 中，可随时审计。
-- 正式发布的安装包支持通过开源代码签名（SignPath）与构建产物校验进行核验；如有疑虑，你也可以按照 [README.md](README.md#方式二从源码运行) 直接从源码运行。
+PyAppify / NSIS 安装包和运行时的窗口截图、鼠标操作可能触发安全软件提示。请保留告警内容并核对来源，不要直接关闭防护。可查阅[构建流程](.github/workflows/build.yml)或按[贡献指南](CONTRIBUTING.md)从源码运行。
 
 ## 隐私与数据边界
 
-- **游戏交互边界**：`ok-bd2` 仅通过截图识别界面并模拟鼠标操作，不读取或修改游戏内存，不修改游戏文件。
-- **问题报告脱敏**：程序内置的“生成问题报告”功能会限制日志与压缩包体积，并自动脱敏本机路径、邮箱与常见凭据，**不会导出原始配置文件、环境变量、进程列表、用户名或机器名**。
-- **截图自查提醒**：报告中附带的游戏故障截图仍可能包含游戏内昵称、UID 或聊天画面，请在发送到公开渠道或群聊前自行检查确认。
+- 核心任务使用截图识别和鼠标操作，不读写游戏内存。可选的 [002 语音补丁](https://godraymond233.github.io/ok-bd2/getting-started/#voice) 需单独确认，会写入游戏目录并通过第三方插件在游戏进程内改变语音选择逻辑。
+- 安装版默认开启[匿名版本与活跃统计](https://godraymond233.github.io/ok-bd2/troubleshooting/#privacy)，包含随机标识符。可在「设置 → 应用」中关闭。源码运行默认不上报。
+- 在「问题报告 → 记录现场」中生成的诊断 ZIP 保存在本机，由你决定是否发送。程序会对日志中的路径、邮箱和常见凭据做脱敏。请自行检查描述和每张截图中的昵称、UID、聊天记录及其他隐私。关闭「附带此刻画面」后，包内仍可能保留故障截图。

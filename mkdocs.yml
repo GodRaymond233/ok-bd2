@@ -1,5 +1,5 @@
 site_name: ok-bd2
-site_description: BrownDust II Windows PC 自动化辅助工具
+site_description: 棕色尘埃 2 Windows 自动化助手的安装、游戏设置、日常任务和故障排查指南。
 site_url: https://godraymond233.github.io/ok-bd2/
 repo_url: https://github.com/GodRaymond233/ok-bd2
 repo_name: GodRaymond233/ok-bd2
@@ -7,11 +7,16 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  custom_dir: docs/overrides
   language: zh
+  logo: images/icon.png
+  favicon: images/icon.png
   icon:
     repo: fontawesome/brands/github
   features:
     - content.action.edit
+    - content.code.copy
+    - navigation.tabs
     - navigation.footer
     - navigation.indexes
     - navigation.sections
@@ -21,38 +26,45 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
-      accent: indigo
+      primary: deep purple
+      accent: deep purple
       toggle:
         icon: material/brightness-7
         name: 切换到深色模式
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: indigo
+      primary: deep purple
+      accent: deep purple
       toggle:
         icon: material/brightness-4
         name: 切换到浅色模式
 
 nav:
-  - 首页: index.md
-  - 使用指南:
-      - 快速狩猎: guides/quick-hunt.md
-      - 每日跑商: guides/trade.md
-      - 每周跑图: guides/collection.md
+  - 开始使用:
+      - index.md
+      - 安装与第一次运行: getting-started.md
+  - 任务指南:
+      - tasks.md
+      - 每日结算与镜中之战: guides/daily-settlement.md
+      - 快速狩猎与刷取方案: guides/quick-hunt.md
       - 装备分解与精炼: guides/equipment-daily.md
+      - 每周跑图: guides/collection.md
+      - 每日跑商: guides/trade.md
       - 每日及每周奖励: guides/mission-rewards.md
       - 推主线与快速探索: guides/main-story.md
+  - 常见问题与反馈: troubleshooting.md
+  - 更新记录: changelog.md
   - 开发说明:
       - 项目架构: architecture.md
       - 发布检查清单: release-checklist.md
       - PyAppify 发布流程: pyappify-release-flow.md
       - 发布配置指南: release-setup-guide.zh-CN.md
-  - ok-script 首页: https://ok-script.com/
+  - 下载最新版: https://github.com/GodRaymond233/ok-bd2/releases/latest
 
 markdown_extensions:
   - admonition
   - attr_list
+  - tables
   - md_in_html
   - pymdownx.details
   - pymdownx.superfences
@@ -60,6 +72,7 @@ markdown_extensions:
 exclude_docs: |
   /archive/
   /handoff/
+  /overrides/
   /upstream-test-status.md
   /code-quality-optimization-plan.md
 

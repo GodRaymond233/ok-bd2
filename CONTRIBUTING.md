@@ -19,7 +19,7 @@ git clone https://github.com/GodRaymond233/ok-bd2.git
 cd ok-bd2
 
 # 方式一：使用 uv 创建并同步开发环境（推荐）
-uv sync
+uv sync --locked
 
 # 方式二：使用 venv + 导出的开发依赖文件
 python -m venv .venv
@@ -60,7 +60,7 @@ python scripts/install_dependencies.py requirements-dev.txt
 
 ## 4. 本地测试与质量门禁
 
-修改过程中可只运行直接受影响的测试模块，最终提交前请执行完整门禁：
+修改过程中只运行直接受影响的测试。代码、资源、测试、依赖或工作流变更完成后，运行一次完整门禁。
 
 ```powershell
 # 开发过程中快速验证单个测试模块
@@ -73,16 +73,17 @@ python scripts/install_dependencies.py requirements-dev.txt
 .\scripts\run_checks.ps1 -Mode Release
 ```
 
-如修改了 `docs/` 或 `mkdocs.yml`，请顺手确认文档严格构建通过：
+仅改文档时，检查差异和链接即可。修改 `docs/` 或 `mkdocs.yml` 时，用与 [Pages 工作流](.github/workflows/docs.yml) 一致的依赖严格构建。下列命令使用临时工具环境，不改变项目依赖。
 
 ```powershell
-python -m mkdocs build --strict
+git diff --check
+uvx --with "mkdocs-material>=9.5,<10" mkdocs build --strict
 ```
 
 ## 5. Issue 提交与分诊规范
 
 1. **优先使用表单模板**：提交 Bug 或功能建议时，请使用仓库内置的 [Bug 报告](https://github.com/GodRaymond233/ok-bd2/issues/new?template=bug_report.yml) 或 [功能建议](https://github.com/GodRaymond233/ok-bd2/issues/new?template=feature_request.yml) 表单，标题尽量简明写清「模块 + 现象」（例如 `[Bug]: 跑商界面无法识别砍价按钮`）。
-2. **附带问题报告**：遇到任务报错或识别异常时，优先在侧栏 **问题报告** 页点击 **记录现场**，在 Issue 中填写 `RPT-*` 编号并附上脱敏 ZIP。
+2. 遇到任务报错或识别异常时，在 **问题报告 → 记录现场** 填写现象，点击 **生成诊断 ZIP**。在 Issue 中提供 `RPT-*` 编号，分享前检查包内的文字和截图。无法启动程序时可直接提交报错信息。
 3. **分诊与生命周期**：
    - 缺少复现步骤、分辨率或问题报告的 Issue 会标记 `status: needs-info`；若超过 **14 天**未补充关键信息，维护者会礼貌关闭（补充信息后可随时重开）。
    - 重复提交的 Issue 会关联主 Issue 并标记 `duplicate` 后关闭；已随新版本解决的需求或缺陷会在对应版本发布后关联关闭。
@@ -122,13 +123,13 @@ python -m mkdocs build --strict
    git config core.hooksPath .githooks
    ```
 4. **验证举证**：
-   - 必须通过 CI 门禁（`.\scripts\run_checks.ps1 -Mode Final`；如涉及 `desktop/` 需同步通过前端与壳层检查）。
+   - 按第 4 节运行对应检查并确保 CI 通过。涉及 Qt 界面的修改请说明验证过的窗口尺寸和主题。
    - 涉及模板匹配、OCR 或坐标逻辑的 PR，请在 PR 描述中说明验证所用的分辨率、原图回放或单测覆盖情况。
 5. **合入方式**：外部 PR 默认采用 **Squash and merge** 合入 `main`，最终提交信息以规范化后的 PR 标题为准，贡献者无需为中间过程提交反复手工 rebase。
 
 ## 7. Label 体系说明
 
-仓库使用三组核心标签协助分类与分诊：
+仓库使用四组核心标签协助分类与分诊。
 
 | 维度 | 标签 | 含义 |
 |---|---|---|

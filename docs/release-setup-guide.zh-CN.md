@@ -1,7 +1,6 @@
 # ok-bd2 发布配置指南
 
-这份配置只需要做一次。配置完成后，推送 `v0.1.0` 这类 tag，GitHub
-Actions 会自动生成 PyAppify 安装包，并同步 `ok-bd2-update` 更新仓库。
+以下是首次配置更新仓库和构建权限的步骤。日常发版请从[发布检查清单](release-checklist.md)开始。
 
 ## 1. 创建 GitHub 更新仓库
 
@@ -94,28 +93,6 @@ src/config.py
 README.md
 ```
 
-## 7. 发布
+## 7. 验证发布结果
 
-提交并推送主仓库后，创建一个正式版本 tag：
-
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-发布完成后，Release 页面应出现这些文件：
-
-```text
-ok-bd2-win32-China-setup-<版本>.exe
-ok-bd2-win32-online-setup-<版本>.exe
-ok-bd2-win32-Global-setup-<版本>.exe
-```
-
-安装 `ok-bd2-win32-China-setup-<版本>.exe` 后，本机目录会类似：
-
-```text
-C:\Users\<你>\AppData\Local\ok-bd2
-```
-
-双击 `ok-bd2.exe` 时，先出现白色 PyAppify 更新窗口；更新完成后再出现黑色
-`ok-script` 主界面。
+按[发布检查清单](release-checklist.md)核对两个更新仓库的标签、构建结果和五个附件。安装后启动 `ok-bd2.exe`，确认 PyAppify 能完成更新并打开 Qt 主界面。打包模式和同步范围见 [PyAppify 发布流程](pyappify-release-flow.md)。

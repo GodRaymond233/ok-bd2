@@ -22,8 +22,9 @@ PR 标题请遵循格式：<type>(<scope>): <简明描述>（支持中/英文）
 
 <!-- 说明本地运行过的测试、检查命令、原图回放或实机验证情况（分辨率 / 游戏场景）。 -->
 
-- [ ] Python 门禁：`.\scripts\run_checks.ps1 -Mode Final`
-- [ ] 桌面端检查（如涉及 `desktop/`）：`npm run check` & `npm test`
+- [ ] 涉及代码、测试、依赖、资源或工作流时，已运行 `.\scripts\run_checks.ps1 -Mode Final`
+- [ ] 涉及 Qt 界面时，已说明验证过的窗口尺寸和主题
+- [ ] 涉及文档站时，已运行 `mkdocs build --strict` 并核对链接
 - [ ] 实机或原图回放验证（如涉及识图、OCR、坐标或游戏交互）
 
 ## 提交前自查 / Checklist

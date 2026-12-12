@@ -6,15 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈！提交前请先查阅 [在线文档](https://godraymond233.github.io/ok-bd2/) 确认基础设置。
-        遇到运行异常时，强烈建议先在侧栏 **问题报告** 页点击 **记录现场**，将生成的 `RPT-*` 报告编号与脱敏 ZIP 一并附上，能极大加快排查速度。
+        遇到识别或移动问题，请先检查[游戏设置](https://godraymond233.github.io/ok-bd2/getting-started/#checklist)。游戏文本仅支持 **简体中文**，移动方式请选择 **点击地面移动**。
+        任务出错时，打开 **问题报告 → 记录现场**，填写现象并点击 **生成诊断 ZIP**。分享前请[检查截图和文字](https://godraymond233.github.io/ok-bd2/troubleshooting/#report)。程序无法启动时，直接提供报错信息即可。
 
   - type: input
     id: version
     attributes:
       label: ok-bd2 版本 / Version
-      description: 可在程序窗口标题、设置页或安装包文件名中查看（例如 v2.1.3）
-      placeholder: "v2.1.3"
+      description: 可在程序窗口标题、设置页或安装包文件名中查看
+      placeholder: "v3.0.3"
     validations:
       required: true
 
@@ -43,6 +43,7 @@ body:
         - 1366x768
         - 1280x720
         - 其他分辨率
+        - 不适用（例如安装失败）
     validations:
       required: true
 
@@ -50,7 +51,7 @@ body:
     id: task_name
     attributes:
       label: 出错的任务或页面 / Task or Page
-      placeholder: "例如：自动登录 / 快速狩猎 / 每日跑商 / 每周跑图 / 自动 PVP"
+      placeholder: "例如：自动登录 / 每日结算 / 每日跑商 / 每周跑图 / 镜中之战"
     validations:
       required: true
 
@@ -58,7 +59,7 @@ body:
     id: report_id
     attributes:
       label: 问题报告编号（如有）/ Report ID (Optional)
-      description: 通过程序内“生成问题报告”生成的编号（格式如 RPT-2026xxxx-xxxxxx），可将对应的脱敏 ZIP 直接拖入下方描述框上传
+      description: 生成诊断 ZIP 后的 RPT 编号。附件会公开展示，请先检查包内所有截图和文字。
       placeholder: "RPT-..."
     validations:
       required: false
@@ -78,11 +79,13 @@ body:
   - type: checkboxes
     id: preflight
     attributes:
-      label: 运行前检查确认 / Pre-flight Checklist
+      label: 运行前检查（按适用项勾选）/ Pre-flight Checklist
       options:
+        - label: 游戏文本已设为简体中文，移动方式已选「点击地面移动」
+          required: false
         - label: 游戏已设置为 16:9 分辨率与 FHD 画质，且未开启显卡滤镜、锐化或悬浮窗叠加层
-          required: true
+          required: false
         - label: 运行期间游戏窗口未最小化、未拖出屏幕外，且系统未锁屏/息屏
-          required: true
+          required: false
         - label: 我已确认上传的截图或附件中不包含个人敏感账号信息
           required: false
