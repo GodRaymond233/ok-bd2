@@ -1175,6 +1175,30 @@ class GlutalkTest(unittest.TestCase):
         action = dialogue_decision(text, boxes, WIDTH, HEIGHT)
         self.assertIsNotNone(action)
         self.assertEqual("dismiss_reward", action.kind)
+        self.assertEqual((.86, .78), action.point)
+
+    def test_affection_reward_uses_lower_right_only_with_title_evidence(self):
+        text = "获得好感度奖励 获得保健部泰瑞丝的好感度奖励。"
+        title = box("获得好感度奖励", 1297, 387)
+        action = dialogue_decision(text, [title], 1920, 1080)
+        self.assertEqual((.86, .78), action.point)
+        self.assertIsNone(dialogue_decision(text, [], 1920, 1080))
+
+    def test_unlock_without_template_uses_top_left_back(self):
+        task = make_probe_task()
+        task._click_top_left_back = Mock(return_value=False)
+        task.operate_click = Mock()
+        clock = FakeClock()
+        task.sleep = clock.sleep
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task._read = Mock(side_effect=[
+            (frame, [], "获得好感度特效！ 主界面设置"), (frame, [], "主页"),
+        ])
+        with patch("src.tasks.GlutalkTask.monotonic", clock):
+            self.assertTrue(task._close_talk_window(max_attempts=2))
+        task.operate_click.assert_called_once()
+        self.assertEqual((.09, .046), task.operate_click.call_args.args)
+
 
     def test_glutalk_scrolls_left_list_when_unread_badge_is_offscreen(self):
         from src.tasks.GlutalkTask import LIST_SCROLL_POINT
