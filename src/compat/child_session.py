@@ -19,6 +19,10 @@ class ChildSessionInputStopped(TaskDisabledException):
     """Uncertain input stops the enclosing task and its batch run."""
 
 
+class ChildSessionClickBlocked(ChildSessionInputStopped):
+    """Agent Input.click refused the target before pressing the mouse."""
+
+
 def request_once(self, cmd, **kwargs):
     failure = ChildSessionInputStopped if cmd in MOUSE_ACTIONS else ChildSessionDeliveryUnknown
     with self._lock:
@@ -48,6 +52,10 @@ def request_once(self, cmd, **kwargs):
 
         if reply.get("error"):
             self.last_error = reply["error"]
+            if cmd == "click" and str(self.last_error).startswith(
+                "game window is not in front (foreground: "
+            ):
+                raise ChildSessionClickBlocked(self.last_error)
             # The agent can report a failure after changing state. In particular,
             # the framework's interaction methods swallow AgentError.
             if cmd not in READ_ONLY:
