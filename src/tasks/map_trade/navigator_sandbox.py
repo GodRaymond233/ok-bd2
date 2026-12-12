@@ -437,6 +437,7 @@ class SandboxNavigationMixin:
     def _click_sandbox_teleport_interaction(
         self,
         timeout: float = SANDBOX_INTERACTION_PROBE_TIMEOUT,
+        *, require_idle: bool = False,
     ) -> bool:
         """Click the portal interaction prompt when the character is already nearby."""
 
@@ -455,6 +456,8 @@ class SandboxNavigationMixin:
                 ),
             )
             if passed:
+                if require_idle and self._portal_walk_observation(frame)[0] != "idle":
+                    return False
                 self.vision.click_client(
                     last.center,
                     frame.shape,
@@ -738,7 +741,15 @@ class SandboxNavigationMixin:
             if not closed.success:
                 return closed
         # 交互按钮可能在行走结束前出现；先等移动停止，避免传送后仍沿旧路线行走。
-        walk_state = self._wait_auto_move_finished(max(0.0, walk_end_at - monotonic()))
+        walk_state = self._wait_auto_move_finished(
+            max(0.0, walk_end_at - monotonic()), returning_to_portal=True,
+        )
+        if walk_state == "portal":
+            return self._wait_for_sandbox_map_open(
+                "回阵途中已打开传送页", expected_mode=MapPageMode.DIRECT_TELEPORT,
+            )
+        if walk_state == "timeout":
+            return self._recover_portal_walk()
         if walk_state != "done":
             return NavigationResult(
                 False, ScreenState.UNKNOWN,
@@ -755,6 +766,95 @@ class SandboxNavigationMixin:
                 "徒步回退后仍未识别到传送阵交互按钮",
             )
         return self._confirm_portal_interaction("徒步回退交互")
+
+    def _portal_walk_observation(self, frame):
+        if self._black_frame(frame) or self._field_battle_visible(frame):
+            return "blocked", None
+        mode = self._detect_map_page_mode(frame).mode
+        if mode == MapPageMode.DIRECT_TELEPORT:
+            return "portal", None
+        if mode != MapPageMode.UNKNOWN:
+            return "blocked", None
+        text = self._walk_text(frame)
+        if (text is None or self._walk_caught(text)
+                or any(word in text for word in (*CONSUMABLE_INVENTORY_FULL_KEYWORDS,
+                    *AUTO_MOVE_QUESTION_KEYWORDS, "确认", "取消", "逃跑", "胜利", "失败"))):
+            return "blocked", None
+        banner = normalize_text(self.vision.simplify(self.vision.ocr_text(
+            frame, "回阵移动目标", relative_roi=(.39, .805, .61, .877),
+            target_height=0, ocr_scale=2, raise_on_error=True,
+        )))
+        state = self.classify(frame)
+        if state not in (ScreenState.SANDBOX, ScreenState.UNKNOWN):
+            return "blocked", None
+        if "移动中" not in text and not banner and state == ScreenState.SANDBOX:
+            return "idle", None
+        if (banner != "自动移动中魔法阵"
+                or not self.vision.passes(self.vision.match(frame, HAND_TEMPLATE), HAND_TEMPLATE)):
+            return "blocked", None
+        boxes = self.vision.ocr_boxes(
+            frame, "回阵停止按钮", relative_roi=(.43, .88, .57, .95),
+            target_height=0, ocr_scale=2, raise_on_error=True,
+        )
+        if len(boxes) == 1 and str(boxes[0].name).lower() in ("x", "×"):
+            center = self._ocr_box_center(boxes[0])
+            if center is not None:
+                return "at_portal", center
+        return "blocked", None
+
+    @staticmethod
+    def _portal_scene_changed(previous, frame):
+        if previous.shape != frame.shape:
+            return True
+        # 场景或小地图仍大幅变化时否决取消；静止本身不能证明已到阵上。
+        h, w = frame.shape[:2]
+        for left, top, right, bottom in ((.22, .25, .78, .70), (.018, .06, .15, .27)):
+            roi = np.s_[int(top*h):int(bottom*h), int(left*w):int(right*w), :3]
+            diff = cv2.absdiff(previous[roi], frame[roi])
+            if np.mean(diff > 24) > .22:
+                return True
+        return False
+
+    def _recover_portal_walk(self) -> NavigationResult:
+        def fail(reason):
+            return NavigationResult(False, ScreenState.UNKNOWN,
+                                    f"回阵自动移动超时，{reason}", retryable=False)
+
+        end_at = monotonic() + 8.0
+        previous = None
+        cancelled = False
+        idle = 0
+        while monotonic() < end_at:
+            frame = self.vision.capture()
+            state, center = self._portal_walk_observation(frame)
+            if state == "portal":
+                return self._wait_for_sandbox_map_open(
+                    "回阵已打开传送页", expected_mode=MapPageMode.DIRECT_TELEPORT,
+                )
+            if state == "blocked":
+                return fail("未确认魔法阵、交互手势和停止控件或有遮挡")
+            if state == "idle":
+                previous = None
+                idle += 1
+                if idle >= AUTO_MOVE_IDLE_READS:
+                    if not self._click_sandbox_teleport_interaction(
+                            timeout=SANDBOX_NAVIGATION_CONFIRM_TIMEOUT, require_idle=True):
+                        return fail("停步后未重新确认传送阵交互")
+                    opened = self._confirm_portal_interaction("回阵停步交互", retry=False)
+                    return opened if opened.success else fail(opened.message)
+            else:
+                if idle:
+                    return fail("停步后再次移动")
+                if not cancelled and previous is not None:
+                    if self._portal_scene_changed(previous, frame) or monotonic() >= end_at:
+                        return fail("场景仍有位移或复核超时")
+                    self._status("导航状态", "已到魔法阵，停止残留自动移动")
+                    self.vision.click_client(center, frame.shape, after_sleep=.8)
+                    cancelled = True
+                    end_at = monotonic() + 6.0
+                previous = frame.copy()
+            self.task.sleep(.3)
+        return fail("取消后未确认两帧空闲" if cancelled else "无法确认已到阵上")
 
     def _select_sandbox_teleport_walk(self, walk_end_at: float) -> bool | NavigationResult:
         """Select a fresh route; False requests replanning after a confirmed retreat."""
@@ -1172,6 +1272,7 @@ class SandboxNavigationMixin:
             return walked
         return NavigationResult(
             False, walked.state, f"{failure}；徒步恢复：{walked.message}",
+            retryable=walked.retryable,
         )
 
 
@@ -1374,14 +1475,14 @@ class SandboxNavigationMixin:
             )
         return NavigationResult(False, state, "生成弹窗取消后未确认箱庭或地图")
 
-    def _confirm_portal_interaction(self, trigger_name: str) -> NavigationResult:
+    def _confirm_portal_interaction(self, trigger_name: str, *, retry=True) -> NavigationResult:
         """每次交互都确认直传页，只在恢复箱庭后重试当前手势。"""
         for attempt in range(PORTAL_INTERACTION_ATTEMPTS):
             opened = self._wait_for_sandbox_map_open(
                 trigger_name, expected_mode=MapPageMode.DIRECT_TELEPORT,
                 detect_skill_failure=False,
             )
-            if opened.success:
+            if opened.success or not retry:
                 return opened
             ready = self._restore_navigation_field()
             if not ready.success:
@@ -2527,7 +2628,7 @@ class SandboxNavigationMixin:
         """"自动移动中" shows: the game is walking the character somewhere."""
         return self._walk_flags(frame)[0]
 
-    def _wait_auto_move_finished(self, timeout: float) -> str:
+    def _wait_auto_move_finished(self, timeout: float, *, returning_to_portal=False) -> str:
         """等待可自动续走的路线结束，背包满时关闭提示并停止任务。
 
         被驱逐后游戏会重新加载并继续移动；横幅、加载和巡逻提示均消失后再确认停止。
@@ -2571,11 +2672,18 @@ class SandboxNavigationMixin:
                     idle = 0
                     if self._field_battle_visible(frame):
                         self._retreat_from_field_battle(frame, end_at=end_at)
+                    elif (
+                        returning_to_portal
+                        and self._detect_map_page_mode(frame).mode == MapPageMode.DIRECT_TELEPORT
+                    ):
+                        return "portal"
                     else:
                         self._leave_walk_battle_result(frame)
             self.task.sleep(0.5)
         if result == "timeout":
             self._status("导航状态", f"自动移动{timeout:.0f}秒仍未结束，停止本次徒步")
+            if returning_to_portal:
+                return result
         self._cancel_walk(settle_timeout=SANDBOX_NAVIGATION_CONFIRM_TIMEOUT)
         return result
 
@@ -2745,7 +2853,7 @@ class SandboxNavigationMixin:
             opened = self._walk_to_circle_neighbour(card)
             if opened is None:
                 opened = self._walk_to_sandbox_teleport_interaction()
-            if opened.success:
+            if opened.success or not opened.retryable:
                 return opened
             failures.append(f"本图回阵：{opened.message}")
         town_first = card is not None and (
@@ -2775,7 +2883,7 @@ class SandboxNavigationMixin:
             opened = self._walk_to_circle_neighbour(card)
             if opened is None:
                 opened = self._open_hunting_ground_portal()
-            if opened.success:
+            if opened.success or not opened.retryable:
                 return opened
             failures.append(f"{entry}：{opened.message}")
         ready = self._restore_navigation_field()
@@ -2815,7 +2923,7 @@ class SandboxNavigationMixin:
             return walked
         return NavigationResult(
             False, walked.state, f"{opened.message}；{walked.message}",
-            map_page_mode=walked.map_page_mode,
+            map_page_mode=walked.map_page_mode, retryable=walked.retryable,
         )
 
 

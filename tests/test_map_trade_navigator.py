@@ -1842,6 +1842,37 @@ class NavigationRecoveryTest(unittest.TestCase):
 
 
 class CollectionTravelTest(unittest.TestCase):
+    def test_portal_recovery_needs_two_still_frames_then_two_idle_frames(self):
+        for sequence, changed, clicks, hand, success in (
+            ("portal", False, 0, 0, True),
+            ("idle idle", False, 0, 1, True),
+            ("at_portal blocked", False, 0, 0, False),
+            ("at_portal at_portal", True, 0, 0, False),
+            ("at_portal at_portal", False, 1, 0, False),
+            ("at_portal at_portal idle blocked", False, 1, 0, False),
+            ("at_portal at_portal idle idle", False, 1, 1, True),
+        ):
+            with self.subTest(sequence=sequence, changed=changed):
+                clock = FakeClock()
+                frame = np.full((90, 160, 3), 140, np.uint8)
+                nav = frame_navigator(frame, clock, click_client=Mock())
+                if changed:
+                    nav.vision.capture = Mock(side_effect=[frame, frame // 2])
+                states = iter(sequence.split())
+                nav._portal_walk_observation = lambda _: (next(states, "at_portal"), (80, 82))
+                nav._click_sandbox_teleport_interaction = Mock(return_value=True)
+                nav._wait_for_sandbox_map_open = Mock(
+                    return_value=NavigationResult(True, ScreenState.AREA_MAP)
+                )
+                with patch(NAV_CLOCK, clock):
+                    result = nav._recover_portal_walk()
+                self.assertIs(success, result.success)
+                self.assertEqual(clicks, nav.vision.click_client.call_count)
+                self.assertEqual(hand, nav._click_sandbox_teleport_interaction.call_count)
+                self.assertEqual(int(success), nav._wait_for_sandbox_map_open.call_count)
+                if not success:
+                    self.assertFalse(result.retryable)
+
     def test_portal_walk_counts_distinct_patrol_catches_and_cancels_after_reload(self):
         for scenario, timeout, message in (
             ("success", 45, ""),
@@ -1887,6 +1918,7 @@ class CollectionTravelTest(unittest.TestCase):
                 nav._select_sandbox_teleport_walk = Mock(return_value=True)
                 nav._sandbox_navigation_page_has_keyword = Mock(return_value=False)
                 nav._field_battle_visible = Mock(return_value=False)
+                nav._detect_map_page_mode = Mock(return_value=MapPageDetection(MapPageMode.UNKNOWN))
                 nav._click_sandbox_teleport_interaction = Mock(return_value=True)
                 nav._confirm_portal_interaction = Mock(
                     return_value=NavigationResult(True, ScreenState.AREA_MAP)
@@ -1905,7 +1937,9 @@ class CollectionTravelTest(unittest.TestCase):
                 if message:
                     self.assertIn(message, result.message)
                     nav._click_sandbox_teleport_interaction.assert_not_called()
-                    nav.vision.click_client.assert_called_once()
+                    self.assertEqual(
+                        int(scenario == "patrol limit"), nav.vision.click_client.call_count
+                    )
                     self.assertLess(clock(), 8)
                 else:
                     nav._click_sandbox_teleport_interaction.assert_called_once()

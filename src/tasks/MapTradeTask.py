@@ -424,6 +424,10 @@ class MapTradeTask(MapAutomationTaskBase):
 
         vision = Vision(self)
         navigator = Navigator(self, vision)
+        if "自动移动中魔法阵" in (navigator._walk_text(vision.capture()) or ""):
+            self.log_warning("跑商：仍在自动移动到魔法阵，请先停止移动并返回主页。")
+            self._save_diagnostic("trade_previous_walk")
+            return False
         with ProgressStore() as progress:
             progress.load()
             trader = Trader(self, vision, navigator, progress)
