@@ -58,4 +58,9 @@ def request_once(self, cmd, **kwargs):
 
 
 def enable_child_session_delivery_guard():
+    from pathlib import Path
+
+    from ok.child_session import host
+
+    host.agent_script = lambda: str(Path(__file__).resolve().with_name("agent.py"))
     AgentClient.request = request_once
