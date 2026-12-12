@@ -1896,6 +1896,25 @@ class ActivityFlowTest(unittest.TestCase):
         task.operate_click.assert_not_called()
         task.back.assert_not_called()
 
+    def test_confirmed_quick_battle_never_reopens_after_failed_home_return(self):
+        task = self.task()
+        evidence = {"mode": CHALLENGE, "stage": 15, "before": 5, "amount": 5, "after": 0}
+        run_history.save_stage(task, QUICK_BATTLE_STEP, "done", scope=CYCLE, evidence=evidence)
+        task._fight = Mock()
+        task._read_activity = Mock()
+        task.recover_daily_home.side_effect = [False, True]
+        with patch("src.tasks.ActivityDailyTask.capture_failure_frame") as capture:
+            self.assertFalse(task.run())
+            task.log_warning.assert_any_call("速战已完成，返回主页未确认")
+            self.assertEqual(0, capture.call_args.kwargs["recognition"]["after"])
+            self.assertTrue(capture.call_args.kwargs["terminal"])
+            self.assertTrue(task.run())
+            capture.assert_called_once()
+        self.assertEqual("done", run_history.read_stage(task, QUICK_BATTLE_STEP)["state"])
+        task._read_activity.assert_not_called()
+        task._fight.assert_not_called()
+        task.operate_click.assert_not_called()
+
     def test_unsent_quick_battle_retires_pending_spend(self):
         with isolated_stage_history():
             task = self.task()

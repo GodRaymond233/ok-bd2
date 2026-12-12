@@ -148,6 +148,21 @@ class SceneFixedHomePointTest(unittest.TestCase):
 
 
 class ReturnHomeTest(unittest.TestCase):
+    def test_activity_exit_rejects_a_different_list_and_waits_for_home_without_more_clicks(self):
+        unknown = (False, False)
+        for home in (False, True):
+            task, clicks = self._task([unknown, unknown, (home, False)])
+            task.config["自动返回主页最大步数"] = 4
+            action = ("退出活动挑战战斗列表", (.087, .046))
+            task._activity_return_control = Mock(
+                side_effect=[action, action, ("退出活动普通战斗列表", (.087, .046))]
+            )
+            task._activity_exit_trace = {}
+            self.assertIs(home, task.auto_return_main_home())
+            self.assertEqual([action[1]], clicks)
+            self.assertEqual("活动主页", task._activity_exit_trace["expected"])
+            self.assertEqual(home, task._activity_exit_trace["home"])
+
     def _task(self, home_results, *, house_match=None, scene_points=None):
         task = home_task()
         task.config.update(

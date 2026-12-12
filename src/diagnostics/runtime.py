@@ -146,11 +146,16 @@ def task_stopped():
         run["stopped"] = True
 
 
-def capture_failure_frame(task, reason, frame=None, *, lossless=False, recognition=None):
+def capture_failure_frame(
+    task, reason, frame=None, *, lossless=False, recognition=None, terminal=False,
+):
     """Freeze evidence before recovery, without requesting another game frame."""
     run = _run.get()
     if _recorder is None or run is None or run["object"] is not task:
         return False
+    if terminal:
+        # 任务已经结束，只取本次运行最后一次取帧，不能借用其他任务更新的执行器画面。
+        run["terminal_frame"] = True
     _recorder.capture_frame(run, reason, frame, lossless=lossless, recognition=recognition)
     return True
 
@@ -262,7 +267,7 @@ class RuntimeEvidence(logging.Filter):
         if outcome in ("failed", "exception"):
             # A task can already have filled both slots with the actual failure frames.
             frames = run.get("frames", ())
-            if not run.get("child_failed") and not (
+            if not run.get("child_failed") and not run.get("terminal_frame") and not (
                 len(frames) >= FAILURE_FRAME_COUNT and
                 all(f.get("source") == "provided_frame" and f.get("data") for f in frames)
             ):
@@ -288,7 +293,13 @@ class RuntimeEvidence(logging.Filter):
                 for key, value in list(recognition.items())[:16]
             }
         try:
-            if frame is None:
+            if frame is None and run.get("terminal_frame"):
+                frame, frame_time = run.get("last_frame", (None, 0))
+                evidence["source"] = "task_last_frame"
+                evidence["frame_age_seconds"] = max(0, now - frame_time) if frame_time else None
+                if frame is None:
+                    evidence["omission"] = "task_frame_unavailable"
+            elif frame is None:
                 evidence["source"] = "executor_frame"
                 executor = getattr(run["object"], "_executor", None)
                 frame = executor.nullable_frame() if executor is not None else None
@@ -327,8 +338,12 @@ class RuntimeEvidence(logging.Filter):
             if previous is not None:
                 frames[previous] = evidence
                 return
-        if evidence.get("sha256") and any(f.get("sha256") == evidence["sha256"] for f in frames):
-            return
+        if evidence.get("sha256"):
+            for index, previous in enumerate(frames):
+                if previous.get("sha256") == evidence["sha256"]:
+                    if run.get("terminal_frame"):
+                        frames[index] = evidence
+                    return
         if len(frames) >= FAILURE_FRAME_COUNT:
             # Preserve the first recovery checkpoint and the latest failure state.
             frames[-1] = evidence
@@ -530,6 +545,10 @@ class RuntimeEvidence(logging.Filter):
                 self.omissions = list(dict.fromkeys(self.omissions + ["trace_event_limit"]))
             if len(self.failures) > 5:
                 self.omissions.append(f"failure_count_limit:{len(self.failures) - 5}")
+                for old in self.failures[:-5]:
+                    self.omissions.append(
+                        f"failure_evicted:{old['task']}:{old['occurred_at']}:{old['run']}"
+                    )
                 self.failures = self.failures[-5:]
             self.path.parent.mkdir(parents=True, exist_ok=True)
             payload = {

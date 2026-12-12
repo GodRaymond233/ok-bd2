@@ -99,6 +99,44 @@ class _DeviceManagerStub:
 
 
 class DiagnosticLogEvidenceTest(unittest.TestCase):
+    def test_terminal_evidence_stays_with_the_child_and_never_uses_another_tasks_frame(self):
+        from src.diagnostics.runtime import capture_failure_frame, observe_frame, observe_run
+
+        class Activity:
+            info = {}
+
+            @observe_run
+            def run(self, frame):
+                if frame is not None:
+                    observe_frame(self, frame)
+                observe_frame(object(), np.full((60, 80, 3), 230, np.uint8))
+                capture_failure_frame(self, "activity_home_unconfirmed", terminal=True,
+                                      recognition={"expected": "游戏主页"})
+                return False
+
+        class Batch:
+            info = {}
+
+            @observe_run
+            def run(self, frame):
+                return Activity().run(frame)
+
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = RuntimeEvidence(Path(directory))
+            try:
+                with patch("src.diagnostics.runtime._recorder", recorder):
+                    self.assertFalse(Activity().run(None))
+                    self.assertFalse(Batch().run(np.zeros((60, 80, 3), np.uint8)))
+                first, nested = recorder.snapshot()["failures"]
+                self.assertEqual("task_frame_unavailable", first["frames"][0]["omission"])
+                self.assertEqual(("Activity", "Batch"), (nested["task"], nested["parent_task"]))
+                frame, = nested["frames"]
+                self.assertEqual("task_last_frame", frame["source"])
+                self.assertEqual("游戏主页", frame["recognition"]["expected"])
+                self.assertTrue(frame["sha256"])
+            finally:
+                recorder.stop()
+
     def test_budget_exhaustion_stops_redacting_unretainable_tail_records(self):
         record = {"source": "1:log", "line": 1, "last_line": 1, "line_base_byte": 0,
                   "start": 0, "end": 10, "time": 100, "level": "INFO", "text": "hello\n"}

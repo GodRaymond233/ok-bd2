@@ -566,10 +566,16 @@ class ActivityDailyTask(BaseBD2Task):
                                evidence={**evidence, "after": 0})
         return self._complete(f"{target[0]}{target[1]}关快速战斗 {amount} 次完成")
 
-    def _stop(self, reason):
+    def _stop(self, reason, *, exit_evidence=None):
         self.info_set("状态", f"每日活动未完成：{reason}。")
         self.log_warning(reason)
-        capture_failure_frame(self, "activity_daily_failed")
+        if exit_evidence is None:
+            capture_failure_frame(self, "activity_daily_failed")
+        else:
+            self.log_warning(f"活动退出复核：{exit_evidence}")
+            capture_failure_frame(
+                self, "activity_home_unconfirmed", recognition=exit_evidence, terminal=True,
+            )
         return False
 
     def _repeat_charge(self, view):
@@ -897,9 +903,20 @@ class ActivityDailyTask(BaseBD2Task):
         if not bool(self.config.get("启用", True)):
             return False
         completed = self._run_activity()
-        at_home = self.recover_daily_home()
+        self._activity_exit_trace = {}
+        try:
+            at_home = self.recover_daily_home()
+        finally:
+            trace = self._activity_exit_trace
+            self._activity_exit_trace = None
         if completed and not at_home:
-            return self._stop("活动结束后未确认回到游戏主页")
+            record = run_history.read_stage(self, QUICK_BATTLE_STEP)
+            evidence = record.get("evidence", {})
+            if (record.get("state") == "done" and _record_cycle(record) == _activity_cycle()
+                    and evidence.get("after") == 0 and not evidence.get("partial")):
+                trace.update(stage=evidence.get("stage"), before=evidence.get("before"), after=0)
+                return self._stop("速战已完成，返回主页未确认", exit_evidence=trace)
+            return self._stop("活动结束后未确认回到游戏主页", exit_evidence=trace)
         return completed
 
     def _run_activity(self):

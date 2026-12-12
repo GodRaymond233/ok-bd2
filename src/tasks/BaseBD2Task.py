@@ -536,6 +536,8 @@ class BaseBD2Task(BaseTask):
         scene_clicks = 0
         self._scene_home_point = None
         activity_clicks = {}
+        last_activity_action = None
+        trace = getattr(self, "_activity_exit_trace", None)
         input_retry = UnsentInputRetry()
         failure_reason = "未能确认主页或返回控件。"
 
@@ -551,6 +553,9 @@ class BaseBD2Task(BaseTask):
                 break
 
             signals = self._read_home_confirmation_signals(frame, "自动返回主页")
+            if trace is not None:
+                trace.update(home=signals[0], left=signals[1], p95=signals[2],
+                             gacha=home_gacha_ocr_matches(signals[3]))
             is_home, has_house_hint = self._home_scan(frame, signals)
             if is_home:
                 self._auto_return_home_cooldown_until = 0.0
@@ -559,6 +564,19 @@ class BaseBD2Task(BaseTask):
                 return True
 
             activity = self._activity_return_control(frame)
+            if last_activity_action is not None:
+                action = activity[0] if activity else None
+                if last_activity_action == "退出活动主页":
+                    expected = action == last_activity_action
+                elif last_activity_action.endswith("列表"):
+                    expected = action in (last_activity_action, "退出活动主页")
+                else:
+                    expected = action == last_activity_action or bool(
+                        action and action.endswith("列表")
+                    )
+                if not expected:
+                    failure_reason = f"{last_activity_action}后未确认下一页。"
+                    break
             if activity is not None:
                 from src.tasks.ActivityDailyTask import ActivityDailyTask, activity_ap_needs_review
 
@@ -569,6 +587,8 @@ class BaseBD2Task(BaseTask):
                         "活动快速战斗仍待核对，保留当前页面。", notify=notify_failure,
                     )
                 action, point = activity
+                if trace is not None:
+                    trace.update(control=action, located=point is not None)
                 if activity_clicks.get(action, 0) >= 2:
                     failure_reason = f"{action}已点击两次，仍未确认离开。"
                     break
@@ -595,6 +615,11 @@ class BaseBD2Task(BaseTask):
                     failure_reason = f"{action}失败：{exc}"
                     break
                 activity_clicks[action] = activity_clicks.get(action, 0) + 1
+                last_activity_action = action
+                if trace is not None:
+                    target = ("游戏主页" if action == "退出活动主页" else
+                              "活动主页" if action.endswith("列表") else "活动战斗列表")
+                    trace.update(last_action=action, expected=target, clicks=dict(activity_clicks))
                 acted = True
                 continue
 
@@ -764,6 +789,11 @@ class BaseBD2Task(BaseTask):
             if frame is None:
                 return False
             signals = self._read_home_confirmation_signals(frame, "返回主页收尾")
+            trace = getattr(self, "_activity_exit_trace", None)
+            if trace is not None:
+                trace.update(home=signals[0], left=signals[1], p95=signals[2],
+                             gacha=home_gacha_ocr_matches(signals[3]),
+                             overlay_clicked=self._last_home_overlay_click_ns != initial_click)
             if signals[0]:
                 self._auto_return_home_cooldown_until = 0.0
                 self.log_info("自动返回主页：已回到主页。")
@@ -777,6 +807,8 @@ class BaseBD2Task(BaseTask):
                     return False
             else:
                 observation = self._late_home_announcement(frame, signals)
+                if trace is not None:
+                    trace["late_announcement"] = observation is not None
                 if observation is None:
                     return False
                 identity, close = observation
