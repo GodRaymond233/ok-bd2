@@ -13,7 +13,12 @@ from src.tasks.BaseBD2Task import (
     BaseBD2Task,
     CartridgeSpecialPageResult,
 )
-from src.tasks.cartridge_collection import CollectionRouteUnconfirmed, is_cartridge_collection
+from src.tasks.cartridge_collection import (
+    HOME_COLLECTION_ENTRY,
+    CollectionRoute,
+    CollectionRouteUnconfirmed,
+    is_cartridge_collection,
+)
 from src.tasks.map_trade.models import MatchResult
 from src.tasks.map_trade.navigator_constants import QUICK_SWITCH_TEMPLATE as NAVIGATOR_SWITCH
 from src.tasks.MapTradeTask import MapTradeTask
@@ -58,6 +63,44 @@ def square_task():
 
 
 class CartridgeFixtureTest(unittest.TestCase):
+    def test_collection_rechecks_home_only_for_unsent_entry_before_route_error_handling(self):
+        home = np.zeros((72, 128, 3), np.uint8)
+        fresh = home.copy()
+        unknown = InputTargetChanged()
+        unknown.input_not_dispatched = False
+        for clicks, still_home, expected in (
+            ([InputTargetChanged(), True, True], True, 2),
+            ([InputTargetChanged()], False, 1),
+            ([unknown], True, 1),
+            ([True, InputTargetChanged()], True, 1),
+        ):
+            task = square_task()
+            task._quick_vision = Mock()
+            task._quick_vision.return_value.ocr_boxes.return_value = []
+            task.capture_frame = Mock(side_effect=[home, fresh, fresh, fresh])
+            task._frame_confirms_home = Mock(side_effect=[True, still_home])
+            task._save_flow_diagnostic = Mock()
+            task.operate_click.side_effect = clicks
+            with (
+                patch("src.tasks.cartridge_collection.on_shelf", return_value=True),
+                patch("src.tasks.cartridge_collection.square_cover_point", return_value=(.4, .6)),
+                patch.object(CollectionRoute, "_stable_square", return_value=True),
+                patch.object(CollectionRoute, "exit_home", return_value=False),
+            ):
+                if expected == 2:
+                    self.assertIs(task._try_collection_route(Mock(), True),
+                                  CartridgeSpecialPageResult.SQUARE_REACHED)
+                else:
+                    with self.assertRaises(CollectionRouteUnconfirmed) as caught:
+                        task._try_collection_route(Mock(), True)
+                    if still_home:
+                        self.assertIs(caught.exception.__cause__, clicks[-1])
+            points = [c.args for c in task.operate_click.call_args_list]
+            self.assertEqual(expected, points.count(HOME_COLLECTION_ENTRY))
+            self.assertEqual(len(clicks), len(points))
+            if expected == 2 or not still_home:
+                self.assertIs(fresh, task._frame_confirms_home.call_args.args[0])
+
     def test_background_cartridge_route_selects_square_and_recovers_only_from_home(self):
         for case in ("square", "quick", "retry", "unexpected_stop", "fallback", "manual", "lost"):
             with self.subTest(case=case):

@@ -145,11 +145,24 @@ class CollectionRoute:
     def enter_square(self):
         task = self.task
         frame, _ = self._read()
-        if self.interrupted or not task._frame_confirms_home(frame, "珍藏集入口"):
+        if self.interrupted:
             return False
-        task.info_set("当前阶段", "经游戏卡珍藏集进入奇幻广场")
-        if task.operate_click(*HOME_COLLECTION_ENTRY, name="打开游戏卡珍藏集",
-                              require_fresh_target=True, after_sleep=.5) is False:
+
+        def open_collection():
+            nonlocal frame
+            if frame is None:
+                # 恢复输入只复核主页，避免把取消停止战斗也纳入入口重试。
+                frame = task.capture_frame()
+                if _overlay(frame, collection_labels(task, frame))[0] != "absent":
+                    return False
+            if not task._frame_confirms_home(frame, "珍藏集入口"):
+                return False
+            frame = None
+            task.info_set("当前阶段", "经游戏卡珍藏集进入奇幻广场")
+            return task.operate_click(*HOME_COLLECTION_ENTRY, name="打开游戏卡珍藏集",
+                                      require_fresh_target=True, after_sleep=.5)
+
+        if task.click_relocating_unsent(open_collection) is False:
             return False
         deadline = monotonic() + 10
         while monotonic() < deadline:

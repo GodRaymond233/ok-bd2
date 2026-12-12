@@ -66,13 +66,16 @@ EXCLUSIVE_DETAIL_LABELS = (
 )
 
 
-def equipment_screen(labels, *, fill=220):
-    frame = np.full((1080, 1920, 3), fill, dtype=np.uint8)
-    boxes = [
+def equipment_boxes(labels):
+    return [
         SimpleNamespace(name=text, x=x * 1920 - 12, y=y * 1080 - 8, width=24, height=16)
         for text, x, y in labels
     ]
-    return EquipmentScreen(frame, boxes)
+
+
+def equipment_screen(labels, *, fill=220):
+    frame = np.full((1080, 1920, 3), fill, dtype=np.uint8)
+    return EquipmentScreen(frame, equipment_boxes(labels))
 
 
 CHALLENGE, NORMAL = MODES
@@ -146,6 +149,51 @@ def activity_dialog(mode, stage, runs, cost, free, ap):
 
 
 class EquipmentFlowTest(unittest.TestCase):
+    def test_enhancement_relocates_only_an_unsent_entry_on_the_same_inventory(self):
+        def bag(count, x, *extra):
+            return equipment_screen([(f"装备{count}/500", .2, .05), ("一键强化", x, .93),
+                                     ("一键分解", .89, .93), *extra])
+
+        inventory = bag(168, .78)
+        for fresh, expected in (
+            (bag(168, .77), [.78, .77]),
+            (bag(167, .77), [.78]),
+            (bag(168, .77, ("请选择需要强化的装备。", .42, .92)), [.78]),
+            (bag(168, .77, ("强化设置", .35, .24)), [.78]),
+        ):
+            task = self.task()
+            task._read_equipment = Mock(return_value=fresh)
+            task.operate_click.side_effect = [InputTargetChanged(), True]
+            task._wait_equipment = Mock(return_value=None)
+            self.assertIsNone(task._select_enhancement(inventory, 1))
+            self.assertEqual(expected, [c.args[0] for c in task.operate_click.call_args_list])
+            self.assertEqual(len(expected) == 2, task._wait_equipment.called)
+
+    def test_enhancement_reads_split_total_and_isolated_digit_before_enabling_dismantle(self):
+        task = self.task()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task.capture_frame = Mock(return_value=frame)
+        task.ocr = Mock(return_value=equipment_boxes([
+            ("强化设置", .35, .237), ("总计1件装备，", .351, .275),
+            ("将按照选择顺序进行强化。", .452, .275),
+            ("单个目标强化值", .35, .313), ("1", .316, .341),
+            ("强化尝试次数", .344, .425), ("①", .316, .45),
+            ("金额上限", .335, .539), ("10,000", .35, .573),
+        ]))
+        vision = Mock()
+        task._quick_vision = Mock(return_value=vision)
+        for digits, expected in (([], 0), (["①"], 0), (["1", "2"], 0), (["2"], 0), (["1"], 1)):
+            vision.ocr_boxes.return_value = equipment_boxes([(v, .316, .45) for v in digits])
+            view = task._read_equipment()
+            self.assertIs(vision.ocr_boxes.call_args.args[0], frame)
+            view.enhance_switch = Mock(return_value=(False, (.67, .65)))
+            frames = iter([view])
+            task._wait_equipment = lambda check: next((s for s in frames if check(s)), None)
+            task.operate_click.reset_mock()
+            self.assertIsNone(task._set_enhancement_limits(1, 10000))
+            self.assertEqual(expected, task.operate_click.call_count)
+        self.assertEqual("启用强化后自动分解", task.operate_click.call_args.kwargs["name"])
+
     def test_enhancement_records_only_matching_result_count_and_stable_quoted_spend(self):
         from src.tasks.equipment_daily import ENHANCE_BUDGET, ENHANCE_MODE
 
@@ -208,6 +256,14 @@ class EquipmentFlowTest(unittest.TestCase):
             self.assertIsNone(screen.enhance_quote(count, cap))
         screen.enhance_switch.return_value = False, (0.67, 0.65)
         self.assertIsNone(screen.enhance_quote(1,1500))
+
+        prefix = ("总计1件装备，", .351, .275)
+        suffix = ("将按照选择顺序进行强化。", .452, .275)
+        screen.enhance_switch.return_value = True, (.68, .65)
+        for parts in ([prefix], [suffix], [prefix, (suffix[0], .45, .31)],
+                      [prefix, suffix, ("总计2件装备，", .352, .275)], [prefix, suffix, suffix]):
+            screen.labels = [labels[0], *parts, *labels[2:]]
+            self.assertIsNone(screen.enhance_quote(1, 1200))
 
     def test_equipment_retry_requires_same_confirmation_and_retires_only_unsent_submission(self):
         task = self.task()

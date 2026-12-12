@@ -106,6 +106,22 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         boxes = self.ocr(frame=frame, threshold=0.55, target_height=1080, log=False)
         self.info_set("装备页面 OCR", " ".join(box.name for box in boxes))
         screen = EquipmentScreen(frame, boxes)
+        if screen.enhance_total is not None:
+            digits = []
+            for label in ("单个目标强化值", "强化尝试次数"):
+                row = screen.enhance_row(label)
+                if not row or screen.row_amount(label) is not None:
+                    continue
+                # 单独的 1 容易漏检。只复读本帧标签下方，避开右侧滑块和下方的“最多300”。
+                values = self._quick_vision().ocr_boxes(
+                    frame, label, relative_roi=(0.305, row[1] + 0.012, 0.38, row[1] + 0.041),
+                    target_height=0, ocr_scale=4, minimum_threshold=0.55, raise_on_error=True,
+                )
+                if len(values) == 1 and values[0].name.isascii() and values[0].name.isdecimal():
+                    digits.extend(values)
+            if digits:
+                screen = EquipmentScreen(frame, [*boxes, *digits])
+            return screen
         if (screen.inventory is not None and screen.selected_items is not None
                 and not screen.selection_page):
             prompt = self.ocr(
@@ -493,14 +509,29 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         return self._close_dismantle_result(expected_inventory=expected) is not None
 
     def _select_enhancement(self, inventory, limit):
-        if not inventory.enhance_entry:
+        first = inventory
+
+        def enter():
+            nonlocal first
+            view = first if first is not None else self._read_equipment()
+            first = None
+            if (
+                view.inventory != inventory.inventory
+                or not view.equipment_grid_visible
+                or view.active_category != inventory.active_category
+                or view.selected_items is not None
+                or view.enhance_row("强化设置")
+            ):
+                return False
+            entry = view.enhance_entry
+            if not entry:
+                return False
+            return self.operate_click(
+                *entry, name="进入一键强化", after_sleep=0.5, require_fresh_target=True,
+            )
+
+        if self.click_relocating_unsent(enter) is False:
             return None
-        self.operate_click(
-            *inventory.enhance_entry,
-            name="进入一键强化",
-            after_sleep=0.5,
-            require_fresh_target=True,
-        )
         screen = self._wait_equipment(lambda s: s.enhance_selection_count == 0)
         selected = []
         previous_grid = None
@@ -610,6 +641,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             screen is None
             or screen.row_amount("单个目标强化值") != 1
             or screen.row_amount("强化尝试次数") != 1
+            or screen.row_amount("金额上限") is None
             or screen.row_amount("金额上限") > cap
         ):
             return None
@@ -622,7 +654,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
     def _enhance_once(self, inventory, cycle, attempt):
         cap, limit = self.config.get(ENHANCE_BUDGET), self.config.get(ENHANCE_ITEM_LIMIT, 1)
         if type(cap) is not int or cap <= 0 or type(limit) is not int or limit <= 0:
-            self.info_set(DISMANTLE_STEP, "请先设置正整数强化金币上限和件数上限")
+            self.info_set(ENHANCE_MODE, "请先设置正整数强化金币上限和件数上限")
             return False
         if any(self._grade_templates.get(grade) is None for grade in DISMANTLE_TARGET_GRADES):
             return False
@@ -636,6 +668,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         count = len(grades)
         dialog = self._set_enhancement_limits(count, cap)
         if dialog is None:
+            self.info_set(ENHANCE_MODE, "强化设置或报价未确认，未提交")
             return False
         screen = self._read_equipment()
         quote = screen.enhance_quote(count, cap)
@@ -1104,9 +1137,10 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                 or dismantle["evidence"].get("attempt") != record["evidence"].get("attempt")
             ):
                 return self._fail("上次提交的分解和精炼记录不一致")
-            self.info_set("状态", f"核对上次提交：{step}")
+            action = ENHANCE_MODE if record["evidence"].get("mode") == ENHANCE_MODE else step
+            self.info_set("状态", f"核对上次提交：{action}")
             if not self._reconcile_submission(step, record["evidence"]):
-                return self._fail(f"上次提交的{step}仍待确认")
+                return self._fail(f"上次提交的{action}仍待确认")
             self._record_step(step, record["scope"], "done", record["evidence"])
             records[step] = {**record, "state": "done"}
             recovered = record["scope"] == cycle
@@ -1131,13 +1165,18 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             attempt = uuid4().hex
 
         deferred = False
+        no_gear = "没有符合条件的 N 或 R 级装备，已跳过"
         for step, perform in steps:
+            action = ENHANCE_MODE if step == DISMANTLE_STEP and enhance else step
             if step in completed and completed[step] == attempt:
-                skipped = records[step]["evidence"].get("skipped") == "no_eligible_equipment"
+                evidence = records[step]["evidence"]
+                skipped = evidence.get("skipped") == "no_eligible_equipment"
+                if not skipped:
+                    action = ENHANCE_MODE if evidence.get("mode") == ENHANCE_MODE else step
                 status = "已确认完成" if recovered or not both_done else "本日已完成"
-                self.info_set(step, "没有可分解的 N 或 R 级装备，已跳过" if skipped else status)
+                self.info_set(action, no_gear if skipped else status)
                 continue
-            self.info_set("状态", f"装备日常：{step}")
+            self.info_set("状态", f"装备日常：{action}")
             inventory = self._open_inventory()
             outcome = perform(inventory, cycle, attempt) if inventory is not None else False
             if not outcome:
@@ -1149,12 +1188,12 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                         self.info_set(step, "已确认未选中装备，分解待重试")
                         deferred = True
                         continue
-                return self._fail(("分解待重试，" if deferred else "") + f"未能确认{step}")
+                return self._fail(("分解待重试，" if deferred else "") + f"未能确认{action}")
             if outcome is DISMANTLE_SKIPPED:
                 self._record_step(
                     step, cycle, "done", {"skipped": "no_eligible_equipment"}, attempt=attempt
                 )
-                self.info_set(step, "没有可分解的 N 或 R 级装备，已跳过")
+                self.info_set(action, no_gear)
                 continue
             if outcome is REFINE_SKIPPED:
                 self._record_step(
@@ -1165,7 +1204,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             submission = store.stage(EQUIPMENT_DAILY_OWNER, step)
             evidence = submission.get("evidence") if submission.get("state") == "pending" else None
             self._record_step(step, cycle, "done", evidence, attempt=attempt)
-            self.info_set(step, "已确认完成")
+            self.info_set(action, "已确认完成")
         self._leave_equipment()
         if deferred:
             self.info_set("状态", "装备日常：精炼已处理，分解待重试")

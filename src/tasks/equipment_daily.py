@@ -271,10 +271,19 @@ class EquipmentScreen:
 
     @property
     def enhance_total(self):
-        if self.enhance_row("强化设置"):
-            match, _ = self.find(r"总计(\d+)件装备[，,].*强化[。.]*", (0.31, 0.18, 0.62, 0.45))
-            return int(match[1]) if match else None
-        return None
+        if not self.enhance_row("强化设置"):
+            return None
+        bounds = (0.31, 0.18, 0.62, 0.45)
+        match, point = self.find(r"总计([0-9]+)件装备[，,](.*强化[。.]*)?", bounds)
+        if not match:
+            return None
+        if not match[2]:
+            # OCR 有时在逗号处分框，只接受同一行紧邻右侧的完整后半句。
+            _, tail = self.find(r"将按照选择顺序进行强化[。.]?", bounds)
+            if (not tail or not 0.06 < tail[0] - point[0] < 0.15
+                    or abs(tail[1] - point[1]) >= 0.01):
+                return None
+        return int(match[1])
 
     @property
     def enhance_gold(self):
