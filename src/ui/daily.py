@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.DailyBatchTask import RUN_MODE_ALL, RUN_MODE_INCOMPLETE
 from src.tasks.run_history import task_day_start_ts
 from src.tasks.today import find_batch, today_summary
@@ -58,7 +59,7 @@ INCLUDE_WIDTH = 22
 
 DAILY_TASKS = GROUPS["日常/周常"][2]
 # Rows show a state only when it says more than the check box and the name already do.
-PILL_STATES = ("执行中", "已完成", "失败", "跳过")
+PILL_STATES = ("执行中", "已完成", "失败", "跳过", "待核验")
 BATCH_OPTIONS = (
     ("启用", "enabled", "启用一键日常"),
     ("启动自动执行日常", "auto_start", "启动后执行未完成"),
@@ -175,6 +176,8 @@ class _SubstepDots(QWidget):
                 color = theme.color("danger")
             elif state == "running":
                 color = theme.color("accent")
+            elif state == "background":
+                color = theme.color("warning")
             else:
                 color = theme.color("border_strong")
                 color.setAlphaF(0.65)
@@ -184,6 +187,7 @@ class _SubstepDots(QWidget):
 
 
 SUBSTEP_PILLS = {
+    "background": ("战报待核验", "warning"),
     "done": ("已完成 · 将跳过", "success"),
     "failed": ("失败 · 将重试", "danger"),
     "running": ("执行中", "accent"),
@@ -1045,7 +1049,7 @@ class DailyTab(CustomTab):
         last = item.get("last") or {}
         if label == "执行中":
             return self._running_status(task)
-        if label == "失败" and reason:
+        if label in ("失败", "待核验") and reason:
             return tr(reason)
         if (label == "已完成" and last.get("ok")
                 and last.get("finished", 0) >= task_day_start_ts(item.get("name", ""))):
@@ -1064,7 +1068,8 @@ class DailyTab(CustomTab):
         batch_task = find_batch(self.executor)
         states = daily_states(summary, self.executor.current_task, batch_task)
         enabled = [item for item in items if item["enabled"]]
-        done = sum(item["done"] for item in enabled)
+        done = sum(item["done"] and not item.get("background_pvp") for item in enabled)
+        background = next((i["background_pvp"] for i in items if i.get("background_pvp")), "")
         busy = self.busy()
 
         self.empty.setVisible(batch is None)
@@ -1073,8 +1078,6 @@ class DailyTab(CustomTab):
         children = {child.config_key: child for child in getattr(batch_task, "child_tasks", ())}
         for key in self.rows.keys() - children.keys():
             self.rows.pop(key).deleteLater()
-        from src.tasks.BaseBD2Task import task_info_snapshot
-
         current = self.executor.current_task
         active_name = str(task_info_snapshot(current).get("当前子任务") or "") if current else ""
         if current is not None and current is not batch_task and not active_name:
@@ -1135,23 +1138,27 @@ class DailyTab(CustomTab):
         runnable = bool(batch and batch["enabled"] and enabled and not busy)
         self.all.setEnabled(runnable)
         self.remaining.setEnabled(runnable)
-        self.show_run_state(batch, batch_task, items, states, enabled, done, busy)
+        self.show_run_state(batch, batch_task, items, states, enabled, done, busy, background)
         self.show_detail(summary, states, batch_task, busy, active_name=active_name)
 
         if self.isVisible():
             # An idle client can cross the Beijing daily or weekly reset without a task event.
             delay = max(1, min(summary["refresh"].values()) - time.time())
-            if busy:
+            if busy or background:
                 delay = min(delay, 2)
             self.timer.start(int(delay * 1000) + 250)
 
-    def show_run_state(self, batch, batch_task, items, states, enabled, done, busy):
+    def show_run_state(self, batch, batch_task, items, states, enabled, done, busy, background):
         current = self.executor.current_task
         text, tone = "", "neutral"
         if current is not None and current is batch_task:
             name = next((item["name"] for item in items if states[item["key"]][0] == "执行中"), "")
+            waiting = task_info_snapshot(current).get("后台等待")
             paused = bool(getattr(self.executor, "paused", False))
-            text = tr("已暂停" if paused else "执行中") + (f" · {tr(name)}" if name else "")
+            detail = waiting or tr(name)
+            if background and not waiting and name:
+                detail += f" · 后台 PVP · {background}"
+            text = tr("已暂停" if paused else "执行中") + (f" · {detail}" if detail else "")
             tone = "warning" if paused else "accent"
         elif self.starting():
             text, tone = tr("正在启动游戏"), "accent"
@@ -1162,6 +1169,8 @@ class DailyTab(CustomTab):
                     else tr("其他任务排队中"))
         elif batch and not batch["enabled"]:
             text = tr("一键日常已停用 · 在「一键完成日常」的设置中开启")
+        elif background:
+            text, tone = f"后台 PVP · {background} · 下次日常复查战报和奖励", "warning"
         elif enabled and done == len(enabled):
             text, tone = tr("今日已全部完成"), "success"
         pending_steps = []
@@ -1287,8 +1296,6 @@ class DailyTab(CustomTab):
 
     @staticmethod
     def _running_status(task):
-        from src.tasks.BaseBD2Task import task_info_snapshot
-
         info = task_info_snapshot(task) if task else {}
         status = info.get("当前阶段") or info.get("状态") or tr("正在执行")
         return " ".join(str(status).split())[:90]
@@ -1298,6 +1305,8 @@ class DailyTab(CustomTab):
         last = item["last"] or {}
         if label == "执行中":
             return cls._running_status(task), "accent"
+        if label == "待核验":
+            return f"后台 PVP · {item['background_pvp']}", "warning"
         if label == "已完成":
             text = tr(COMPLETION.get(item["completion"], "今日已完成"))
             if (last.get("ok")

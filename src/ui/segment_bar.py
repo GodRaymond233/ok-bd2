@@ -31,6 +31,8 @@ def daily_states(summary, current, batch):
             state = "未参与", "neutral", ""
         elif today and not last["ok"] and not last.get("skipped"):
             state = "失败", "danger", last["status"] or "任务未完成"
+        elif item.get("background_pvp"):
+            state = "待核验", "warning", item["background_pvp"]
         elif item["done"]:
             state = "已完成", "success", ""
         elif ((today and last.get("skipped")) or

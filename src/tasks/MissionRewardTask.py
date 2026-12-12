@@ -274,18 +274,19 @@ class MissionRewardTask(MailboxTaskBase):
                 return self._fail(f"{section}领取复核")
         return True
 
-    def run(self):
+    def run(self, *, after_pvp=False):
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "每日及每周奖励已禁用。")
             return True
         sections = [section for section, key in zip(SECTIONS, ("领取每日奖励", "领取每周奖励"))
                     if bool(self.config.get(key, True))]
         season_pass = bool(self.config.get("领取赛季通行证奖励", True))
-        mail = bool(self.config.get("领取邮件", True))
+        mail = not after_pvp and bool(self.config.get("领取邮件", True))
         if not sections and not season_pass and not mail:
-            self.info_set("状态", "未开启奖励领取。")
+            if not after_pvp:
+                self.info_set("状态", "未开启奖励领取。")
             return True
-        self.info_set("状态", "开始领取每日及每周奖励。")
+        self.info_set("状态", "复查 PVP 后新增奖励。" if after_pvp else "开始领取每日及每周奖励。")
         swept = sweep_reward_rows(self) if len(sections) == len(SECTIONS) else None
         if swept is False:
             return self._fail("每日结算奖励领取后未能复核")

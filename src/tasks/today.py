@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
+from src.tasks.pvp_background import BACKGROUND_STAGE, background_summary
 from src.tasks.run_history import (
     activity_record_cycle,
     configuration_scope,
@@ -360,6 +361,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
         follow_name = None
         follow_last = None
         follow_done = False
+        background = ""
         if child.follow_up:
             follow = executor.get_task_by_class(child.follow_up.task_class)
             follow_name = str(getattr(follow, "name", child.follow_up.config_key))
@@ -371,12 +373,18 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 record = follow_last
                 record_class = child.follow_up.task_class.__name__
             done = done and follow_done
+            if child.follow_up.task_class.__name__ == "PVPTask":
+                background = background_summary(store.stage("PVPTask", BACKGROUND_STAGE), now)
             if not done:
                 completion = None
         substeps = _child_substeps(
             child, task, name, enabled, primary_done, primary_record,
             follow, follow_name, follow_done, follow_last, store, anchor,
         )
+        if background:
+            for step in substeps:
+                if step["id"] == "follow_up" and step["state"] != "failed":
+                    step.update(state="background", finished=None, will_run=False)
         last = None
         if record is not None:
             last = {
@@ -399,6 +407,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 "weekly": name in WEEKLY_TASK_NAMES,
                 "last": last,
                 "substeps": substeps,
+                "background_pvp": background,
             }
         )
     return items

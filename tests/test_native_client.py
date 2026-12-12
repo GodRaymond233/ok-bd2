@@ -759,6 +759,28 @@ class NativeWidgetsTest(unittest.TestCase):
             retry_buttons[0].click()
             controller.start.assert_called_once_with(pvp)
 
+            _record(store, pvp, now, status="后台战斗进行中")
+            store.save_stage("PVPTask", "后台自动战斗", "pending", "today", {
+                "phase": "running", "multiplier": 1, "count": 40,
+                "done_count": 30, "observed_total": 40,
+            })
+            observed = store.stage("PVPTask", "后台自动战斗")["time"]
+            summary.update(today_summary(executor, store, observed))
+            batch.info = {"当前子任务": "-", "后台等待": "等待后台 PVP · 30/40"}
+            executor.current_task = batch
+            tab.refresh()
+            self.assertIn("等待后台 PVP", tab.run_state.text())
+            self.assertEqual("待核验", row.pill.text())
+            self.assertIn("3:25", tab.status.text())
+            batch.info = {"当前子任务": "每日结算"}
+            tab.refresh()
+            self.assertIn("后台 PVP · 上次 30/40", tab.run_state.text())
+            executor.current_task = None
+            summary.update(today_summary(executor, store, observed + 210))
+            tab.refresh()
+            self.assertIn("待核验", tab.run_state.text())
+            self.assertNotIn("已全部完成", tab.run_state.text())
+
     def test_daily_settlement_panel_exposes_follow_up_pvp_multiplier_and_persists(self):
         from ok.ui.qt.tasks.config_form import ConfigForm
 

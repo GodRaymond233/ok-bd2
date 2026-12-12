@@ -183,7 +183,7 @@ class DailyBatchTaskTest(unittest.TestCase):
                 after = json.loads(pvp_file.read_text(encoding="utf8"))
                 self.assertEqual({"竞技场战斗倍数": 40, "PVP 后台模式": False}, after)
 
-    def test_pending_background_battle_waits_before_rewards_and_blocks_power_actions(self):
+    def test_background_wait_once_before_power_and_keep_game_on_timeout(self):
         from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
         from src.tasks.MissionRewardTask import MissionRewardTask
 
@@ -193,8 +193,12 @@ class DailyBatchTaskTest(unittest.TestCase):
                 pvp = mock.Mock()
                 pending = True
 
-                def wait():
+                def wait(*, on_progress, adaptive):
                     nonlocal pending
+                    self.assertTrue(adaptive)
+                    on_progress("等待后台 PVP · 30/40")
+                    self.assertEqual("-", task.info["当前子任务"])
+                    self.assertIn("30/40", task.info["后台等待"])
                     calls.append("wait")
                     pending = not finished
                     return finished
@@ -208,14 +212,62 @@ class DailyBatchTaskTest(unittest.TestCase):
                     (DailyBatchChild("领取每日及每周奖励", MissionRewardTask),), {},
                 )
                 self.assertTrue(task.run())
-                self.assertEqual(
-                    ["wait", ("rewards", True)] + ([] if finished else ["wait"]), calls,
-                )
+                self.assertEqual(["wait", ("rewards", True)], calls)
+                self.assertFalse(task.info["后台等待"])
                 self.assertEqual(finished, close.run.called)
                 task.config["完成日常后自动关机"] = True
                 with mock.patch("src.tasks.DailyBatchTask._schedule_system_shutdown") as shutdown:
                     task._maybe_shutdown_after_daily(["领取每日及每周奖励"])
                 self.assertEqual(finished, shutdown.called)
+
+    def test_rewards_continue_during_pvp_and_recheck_once_only_after_verification(self):
+        from src.tasks.MissionRewardTask import MissionRewardTask
+
+        for case in ("running", "off", "before", "during", "failed", "stop"):
+            with self.subTest(case=case):
+                calls = []
+                pvp = mock.Mock()
+                pvp.background_pvp_pending.return_value = True
+                trade = _ChildTask("跑商", calls)
+                rewards = _ChildTask(f"奖励-{case}", calls)
+                rewards.run = mock.Mock(side_effect=[True, case != "failed"])
+
+                def poll(**_):
+                    self.assertEqual("-", task.info["当前子任务"])
+                    if case == "stop":
+                        raise TaskDisabledException()
+                    if case == "before" or (case in ("during", "failed") and rewards.run.called):
+                        pvp.background_pvp_pending.return_value = False
+                        return "done"
+                    return "running"
+
+                pvp.poll_background_pvp.side_effect = poll
+                task, _ = self.make_task(
+                    {PVPTask: pvp, MissionRewardTask: rewards, MapTradeTask: trade},
+                    (DailyBatchChild("跑商", MapTradeTask),
+                     DailyBatchChild("领奖", MissionRewardTask)),
+                    {"领奖": case != "off"},
+                )
+                task._finish_child_at_home = mock.Mock(return_value=True)
+                if case == "stop":
+                    with self.assertRaises(TaskDisabledException):
+                        task.run()
+                    self.assertFalse(task.info["后台等待"])
+                    rewards.run.assert_not_called()
+                    continue
+                self.assertEqual(case != "failed", task.run())
+                pvp.wait_background_pvp.assert_not_called()
+                self.assertEqual(2 if case in ("running", "during", "failed") else 1,
+                                 pvp.poll_background_pvp.call_count)
+                expected = [] if case == "off" else [mock.call()]
+                if case in ("during", "failed"):
+                    expected.append(mock.call(after_pvp=True))
+                self.assertEqual(expected, rewards.run.call_args_list)
+                self.assertEqual("领奖" if case == "failed" else "-", task.info["失败"])
+                self.assertEqual([("跑商", True)], calls)
+                if case != "off":
+                    self.assertEqual(case != "failed",
+                                     run_history.default_store().last_run(rewards.name)["ok"])
 
     def test_background_pvp_continues_selected_children_and_claims_at_home_or_power_tail(self):
         from src.tasks.CloseGameTask import AFTER_DAILY_KEY, CloseGameTask
@@ -237,7 +289,7 @@ class DailyBatchTaskTest(unittest.TestCase):
                         pending = False
                     return "done" if not pending else "running"
 
-                def wait():
+                def wait(**_):
                     nonlocal pending
                     calls.append("wait")
                     pending = False
@@ -254,7 +306,7 @@ class DailyBatchTaskTest(unittest.TestCase):
                 task._finish_child_at_home = mock.Mock(return_value=True)
                 self.assertTrue(task.run())
                 self.assertEqual(("work", True), calls[0])
-                self.assertEqual(1 if completed_at_home else 2, calls.count("poll"))
+                self.assertEqual(1, calls.count("poll"))
                 self.assertEqual(power, "wait" in calls)
                 self.assertEqual(power, close.run.called)
 

@@ -1,14 +1,49 @@
-"""Interpret the game's background battle indicator without estimating duration."""
+"""Interpret the game's background battle indicator and estimate time for display."""
 
 import re
 import unicodedata
 from dataclasses import dataclass
+from math import ceil, isfinite
+from time import time
 from typing import Literal
 
 from src.utils.ocr_utils import normalize_ocr_text
 
+BACKGROUND_STAGE = "后台自动战斗"
 BACKGROUND_INDICATOR_ROI = (0.21, 0.135, 0.275, 0.197)
 BACKGROUND_INDICATOR_FALLBACK_POINT = (0.242, 0.166)
+# Observed at 1×. An elapsed estimate never authorizes opening a report.
+SECONDS_PER_BATTLE = 20.5
+
+
+def background_progress(record: dict, now: float | None = None) -> tuple[str, int | None]:
+    """Return the last observed count and an optional estimate in seconds."""
+    evidence = record.get("evidence", {})
+    if record.get("state") != "pending" or evidence.get("phase") != "running":
+        return "", None
+    count, done = evidence.get("count"), evidence.get("done_count")
+    if type(count) is not int or count <= 0:
+        return "", None
+    if type(done) is int and 0 <= done < count and evidence.get("observed_total") == count:
+        progress, anchor = f"{done}/{count}", record.get("time")
+    else:
+        progress, done, anchor = "", 0, evidence.get("started")
+    now = time() if now is None else now
+    if (evidence.get("multiplier") != 1 or not isinstance(anchor, (int, float))
+            or not isfinite(anchor) or not 0 < anchor <= now):
+        return progress, None
+    return progress, max(0, ceil((count - done) * SECONDS_PER_BATTLE - (now - anchor)))
+
+
+def background_summary(record: dict, now: float | None = None) -> str:
+    if record.get("state") != "pending":
+        return ""
+    progress, seconds = background_progress(record, now)
+    if seconds == 0 or record.get("evidence", {}).get("phase") != "running":
+        return "战报待核验"
+    label = f"上次 {progress}" if progress else "场次未读清"
+    eta = f" · 约{seconds // 60}:{seconds % 60:02d}" if seconds else ""
+    return label + eta
 
 
 @dataclass(frozen=True)

@@ -1281,6 +1281,26 @@ class PVPTaskTest(unittest.TestCase):
             self.assertEqual("done", task.poll_background_pvp())
         self.assertFalse(task.background_pvp_pending())
 
+    def test_background_eta_only_changes_poll_interval_and_never_confirms_battle(self):
+        from src.tasks.pvp_background import background_progress, background_summary
+
+        task, clock, _ = self._background_harness()
+        task._read_background_indicator = Mock(side_effect=[
+            (parse_background_indicator(f"自动战斗 {text}"), None)
+            for text in ("30/40", "38/40", "39740", "39/40")
+        ])
+        task.sleep = Mock(side_effect=clock.sleep)
+        with patch("src.tasks.PVPTask.monotonic", clock):
+            self.assertFalse(task.wait_background_pvp(max_wait=45, adaptive=True))
+        self.assertEqual([call(30), call(10), call(5)], task.sleep.call_args_list)
+        self.assertTrue(task.background_pvp_pending())
+        task.operate_click.assert_not_called()
+        record = run_history.read_stage(task, BACKGROUND_STAGE)
+        self.assertEqual(("39/40", 21), background_progress(record, record["time"]))
+        self.assertIn("待核验", background_summary(record, record["time"] + 22))
+        record["evidence"]["multiplier"] = 2
+        self.assertEqual(("39/40", None), background_progress(record, record["time"]))
+
     def test_completion_counts_must_match_record_even_on_final_click_read(self):
         for count_text, expected, final_text in (
             ("2/2", 40, "2/2"), ("40/40", None, "40/40"),

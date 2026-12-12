@@ -32,6 +32,8 @@ from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_FALLBACK_POINT,
     BACKGROUND_INDICATOR_ROI,
+    BACKGROUND_STAGE,
+    background_progress,
     can_claim_background,
     format_background_progress,
     is_mirror_wars_repeat_result,
@@ -110,7 +112,6 @@ PVP_AUTO_BATTLE_MENU_VERIFY_SECONDS = 3.5
 # 做"点击→确认→失败重试"兜底，BUG-20260908-04 起舞台点击同样适用
 # （使者不在台上时首击会被当作移动指令）；确认窗口见各调用点。
 PVP_CLICK_VERIFY_ATTEMPTS = 3
-BACKGROUND_STAGE = "后台自动战斗"
 QUICK_ROUTE = "快速切换卡带"
 CHALLENGE_ROUTE = "挑战玩法直达"
 _BACKGROUND_LOCK = RLock()
@@ -246,6 +247,10 @@ class PVPTask(BaseBD2Task):
                 "PVP OCR 阈值": "镜中之战流程 OCR 使用的最低可信度。",
                 "PVP 入口": "默认从每日结算的挑战玩法直达，未确认入场时回退快速切换卡带。",
                 "PVP 后台模式": "仅用免费鸡尾酒，开战回到主页后继续一键日常。",
+                "后台 PVP 最长等待分钟": (
+                    "普通日常先领当前奖励。启用自动关游戏或关机时，领奖前或收尾最多等待一次，"
+                    "超时保留游戏运行。单独运行及切换卡带需要等待时也使用此上限。"
+                ),
                 "等待后台完成再结束": "单独运行时等待后台战斗结果。",
                 "PVP 结算基准等待分钟": "1 倍自动战斗结算最长等待时间，实际等待为该值除以倍率。",
                 "PVP 返回箱庭等待秒数": "离开结算后等待回到 PVP 箱庭的最长时间。",
@@ -503,7 +508,11 @@ class PVPTask(BaseBD2Task):
             return "running"
         self.info_set("PVP 后台进度", format_background_progress(indicator, expected))
         if indicator.status == "running":
-            if pending:
+            # Re-reading the same counter must not restart the estimate for this battle.
+            evidence = record.get("evidence", {})
+            if pending and (evidence.get("phase") != "running"
+                            or evidence.get("done_count") != indicator.done
+                            or evidence.get("observed_total") != indicator.total):
                 self._save_background(record, "running", done_count=indicator.done,
                                       observed_total=indicator.total)
             return "running"
@@ -611,7 +620,7 @@ class PVPTask(BaseBD2Task):
             return True
         return self.wait_background_pvp()
 
-    def wait_background_pvp(self, max_wait=None, *, on_progress=None) -> bool:
+    def wait_background_pvp(self, max_wait=None, *, on_progress=None, adaptive=False) -> bool:
         """Wait for persisted work, including an interrupted start. max_wait is in seconds."""
         if not self.background_pvp_pending():
             return True
@@ -623,13 +632,14 @@ class PVPTask(BaseBD2Task):
         missing_frames = 0
         while self.background_pvp_pending():
             state = self.poll_background_pvp()
-            if on_progress:
-                progress = self.info.get("PVP 后台进度") if state == "running" else None
-                minutes = int((monotonic() - started) // 60)
-                on_progress(f"等待后台 PVP（{progress or '进度未读清'}，已等待 {minutes} 分钟）")
             record = run_history.read_stage(self, BACKGROUND_STAGE)
             if record.get("state") != "pending":
                 break
+            progress = self.info.get("PVP 后台进度") if state == "running" else None
+            if on_progress:
+                elapsed = int(monotonic() - started)
+                on_progress(f"等待后台 PVP · {progress or '待核验'} · "
+                            f"已等 {elapsed // 60}:{elapsed % 60:02d}")
             missing_frames = missing_frames + 1 if state == "missing" else 0
             if missing_frames >= 3:
                 if not self._observe_background_balance(record):
@@ -649,7 +659,12 @@ class PVPTask(BaseBD2Task):
             if remaining <= 0:
                 self.info_set("状态", "后台 PVP 未确认完成")
                 return False
-            self.sleep(min(10, remaining))
+            interval = 10
+            if adaptive and state == "running":
+                observed, estimate = background_progress(record)
+                if observed and estimate and estimate > 60 and progress == observed:
+                    interval = 30
+            self.sleep(min(interval, remaining))
         self.info_set("状态", "后台战斗已完成")
         return True
 

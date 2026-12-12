@@ -321,6 +321,12 @@ class MissionRewardFlowTest(unittest.TestCase):
                 self.assertTrue(MissionRewardTask.run(task))
                 task._claim_missions.assert_called_once_with([SECTIONS[1 - index]])
                 task._read_reward_frame.assert_not_called()
+                task.config.update({"领取赛季通行证奖励": True, "领取邮件": True})
+                self.assertTrue(MissionRewardTask.run(task, after_pvp=True))
+                self.assertEqual([call([SECTIONS[1 - index]])] * 2,
+                                 task._claim_missions.call_args_list)
+                task._claim_season_passes.assert_called_once()
+                task._claim_mail.assert_not_called()
 
     def make_task(self, views, **config):
         task = object.__new__(MissionRewardTask)
