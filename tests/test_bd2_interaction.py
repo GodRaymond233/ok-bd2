@@ -38,6 +38,31 @@ from src.tasks.task_notifications import log_task_completion, suppress_task_comp
 
 
 class ChildSessionDeliveryTest(unittest.TestCase):
+    def test_only_refused_child_click_is_classified_as_blocked(self):
+        from ok.child_session.client import AgentClient
+
+        from src.compat.child_session import (
+            ChildSessionClickBlocked,
+            ChildSessionInputStopped,
+            request_once,
+        )
+
+        blocked = "game window is not in front (foreground: 'UnityWndClass' 'BrownDust II')"
+        for cmd, message, expected in (
+            ("click", blocked, ChildSessionClickBlocked),
+            ("swipe", blocked, ChildSessionInputStopped),
+            ("click", "input failed", ChildSessionInputStopped),
+        ):
+            client = AgentClient("test")
+            client._connect = Mock()
+            with (patch("ok.child_session.protocol.send_message") as dispatch,
+                  patch("ok.child_session.protocol.read_message",
+                        return_value=({"error": message}, b"")),
+                  self.assertRaises(ChildSessionInputStopped) as error):
+                request_once(client, cmd)
+            self.assertIs(type(error.exception), expected)
+            dispatch.assert_called_once()
+
     def test_lost_input_reply_stops_task_without_replay(self):
         from ok.child_session.client import AgentClient
         from ok.device.interaction_methods.child_session import ChildSessionInteraction

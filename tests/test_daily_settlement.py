@@ -365,6 +365,47 @@ class FooterRecognitionTest(unittest.TestCase):
 
 
 class SettlementFlowTest(unittest.TestCase):
+    def rice_view(self, row, label):
+        return screen(
+            box("每日结算", .18, .04), box("一键进行", .81, .95),
+            box(row, .18, .235), box(label, .18, .275),
+            box(ROW_STONE, .18, .46), box("风之洞穴·极难", .18, .50),
+        )
+
+    def test_extreme_rice_row_skips_settings_but_keeps_submission_check(self):
+        for row in (ROW_GOBLIN, ROW_SLIME):
+            self.task._read.return_value = self.rice_view(row, row + "，极难")
+            self.assertTrue(self.task._configure_rice_row(row))
+            self.assertEqual(self.task._rice_labels[row], (None, "极难"))
+        self.task.operate_click.assert_not_called()
+
+    def test_rice_difficulty_can_recover_on_fifth_retry(self):
+        missing = self.rice_view(ROW_GOBLIN, ROW_GOBLIN)
+        good = self.rice_view(ROW_GOBLIN, "哥布林遗迹·极难")
+        self.task._read.side_effect = [missing] * 5 + [good]
+        self.assertTrue(self.task._configure_rice_row(ROW_GOBLIN))
+        self.assertEqual(self.task._read.call_count, 6)
+        self.task.operate_click.assert_not_called()
+
+    def test_ambiguous_difficulty_stops_after_five_retries(self):
+        self.task._read.return_value = self.rice_view(ROW_GOBLIN, "困难 极难")
+        self.assertFalse(self.task._configure_rice_row(ROW_GOBLIN))
+        self.assertEqual(self.task._read.call_count, 6)
+        self.task.operate_click.assert_not_called()
+
+    def test_other_row_extreme_does_not_skip_difficulty_change(self):
+        self.task._read.return_value = self.rice_view(ROW_GOBLIN, "哥布林遗迹·困难")
+        self.task._open_settings = Mock(return_value=None)
+        self.assertFalse(self.task._configure_rice_row(ROW_GOBLIN))
+        self.task._open_settings.assert_called_once()
+
+    def test_explicit_hunt_stage_still_needs_settings(self):
+        self.task.config.update({"每日结算狩猎场关卡": "野猪洞穴", "每日结算狩猎场难度": "极难"})
+        self.task._read.return_value = self.rice_view(ROW_HUNT, "其他洞穴·极难")
+        self.task._open_settings = Mock(return_value=None)
+        self.assertFalse(self.task._configure_rice_row(ROW_HUNT))
+        self.task._open_settings.assert_called_once()
+
     def test_entry_clears_counts_before_planning_with_any_talent_cost_or_unreadable_footer(self):
         view = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
                       box(ROW_HUNT, .18, .12))
@@ -668,6 +709,47 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task.operate_click.assert_called_once()
                 self.assertEqual("verified", self.record["evidence"]["phase"])
 
+    def test_resume_submitted_reward_without_going_home_or_submitting_again(self):
+        self.record.update(scope="1", state="pending", evidence={"phase": "submitted"})
+        reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+        self.task._read.return_value = reward
+        self.task._enter_settlement = Mock()
+        self.task._return_home = Mock(return_value=True)
+        self.task._reconcile_settlement = Mock(return_value=True)
+        self.assertTrue(self.task._run_settlement())
+        self.task._enter_settlement.assert_not_called()
+        self.task._reconcile_settlement.assert_called_once_with(
+            self.record, reward, recovering=True
+        )
+        self.task.operate_click.assert_not_called()
+
+    def test_blocked_reward_rechecks_and_avoids_taskbar(self):
+        from src.compat.child_session import ChildSessionClickBlocked
+
+        self.retry_real_inputs()
+        reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
+        self.task.operate_click.side_effect = [ChildSessionClickBlocked(), True]
+        self.task._read.return_value = reward
+        self.assertIsNotNone(self.task._dismiss_reward_popup(reward, {}, 0))
+        self.assertEqual(self.task._read.call_count, 2)
+        self.assertEqual(self.task.operate_click.call_count, 2)
+        self.assertEqual(self.task.operate_click.call_args.args, (.5, .67))
+
+    def test_matching_extreme_stone_closes_stock_without_reselecting(self):
+        page = self.rice_view(ROW_GOBLIN, "哥布林遗迹·极难")
+        modal = Mock(modal_name=ROW_STONE, paid=False)
+        modal.modal_resource.return_value = None
+        self.task.config["每日结算圣石目标"] = "风"
+        self.task._read.side_effect = [page, modal, page]
+        self.task._open_settings = Mock(return_value=modal)
+        self.task._close_settings = Mock(return_value=page)
+        self.task._configure_modal = Mock()
+        self.task._set_count = Mock(return_value=True)
+        self.task._read_costs = lambda v: (v, {"torch": 6})
+        self.assertEqual(self.task._spend_torches(60), (("风之洞穴", "极难"), 10, 60))
+        self.task._close_settings.assert_called_once_with(modal, False)
+        self.task._configure_modal.assert_not_called()
+
     def test_reward_dismissal_keeps_paid_unsent_and_popup_limit_guards(self):
         reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
         paid = screen(box("购买"), box("取消", .4, .7))
@@ -789,6 +871,7 @@ class SettlementFlowTest(unittest.TestCase):
         modal.modal_resource.return_value = (60, 570)
         page = Mock()
         page.row_state.return_value = "active"
+        page.row_sublabel.return_value = "风之洞穴·极难"
         page.row_card_cost.return_value = 6
         self.task._open_settings = Mock(return_value=modal)
         self.task._configure_modal = Mock(return_value=("黑暗洞穴", "极难"))
