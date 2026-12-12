@@ -13,10 +13,10 @@
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> ·
-  <a href="https://github.com/GodRaymond233/ok-bd2/releases/latest">Download</a> ·
+  <strong><a href="https://github.com/GodRaymond233/ok-bd2/releases/latest">Download</a></strong> ·
   <a href="https://godraymond233.github.io/ok-bd2/">Guides in Chinese</a> ·
-  <a href="https://github.com/GodRaymond233/ok-bd2/issues/new/choose">Report a problem</a>
+  <a href="https://github.com/GodRaymond233/ok-bd2/issues/new/choose">Report a problem</a> ·
+  <a href="README.md">简体中文</a>
 </p>
 
 > [!IMPORTANT]
@@ -30,9 +30,10 @@
 4. Review the checkboxes before starting a batch. **仅运行未完成** skips completed items. **运行全部** reruns the selected tasks. Check resource use and disable any routes you have not prepared.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/usage/task-overview-dark.png">
-  <img src="docs/images/usage/task-overview.png" alt="Daily tasks on the left and settings for Mirror Wars and daily settlement on the right" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/usage/task-overview-showcase-dark.png">
+  <img src="docs/images/usage/task-overview-showcase-light.png" alt="Daily tasks on the left and settings for Mirror Wars and daily settlement on the right" width="100%">
 </picture>
+<p align="center"><sub>Check tasks on the left for a batch run. To try one task, select it and click Run Task (运行任务) on the right.</sub></p>
 
 ## What you can run
 

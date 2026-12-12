@@ -1,6 +1,9 @@
 # ok-bd2 使用指南
 
-ok-bd2 是棕色尘埃 2（BrownDust II）的 Windows PC 自动化助手。它通过截图识别游戏画面，用鼠标完成签到、每日结算、跑商、跑图和主线探索。
+<div style="display:flex;align-items:center;gap:1rem;margin:0.25rem 0 1rem 0;">
+  <img src="images/icon.png" alt="" width="64" height="64" style="border-radius:14px;background:#f2eeff;padding:6px;box-shadow:0 2px 10px rgba(96,72,216,0.16);flex-shrink:0;">
+  <p style="margin:0;">ok-bd2 是棕色尘埃 2（BrownDust II）的 Windows PC 自动化助手。它通过截图识别游戏画面，用鼠标完成签到、每日结算、跑商、跑图和主线探索。</p>
+</div>
 
 [下载最新版](https://github.com/GodRaymond233/ok-bd2/releases/latest){ .md-button .md-button--primary }
 [选择安装包](getting-started.md){ .md-button }
@@ -19,8 +22,10 @@ ok-bd2 是棕色尘埃 2（BrownDust II）的 Windows PC 自动化助手。它�
 
 [从安装到第一次签到](getting-started.md) · [任务怎么选](tasks.md) · [识别失败怎么办](troubleshooting.md)
 
-[![日常页的任务勾选、每日结算和镜中之战设置](images/usage/task-overview.png#only-light)](images/usage/task-overview.png)
-[![深色日常页的任务勾选、每日结算和镜中之战设置](images/usage/task-overview-dark.png#only-dark)](images/usage/task-overview-dark.png)
+[![日常页的任务勾选、每日结算和镜中之战设置](images/usage/task-overview-showcase-light.png#only-light)](images/usage/task-overview.png)
+[![深色日常页的任务勾选、每日结算和镜中之战设置](images/usage/task-overview-showcase-dark.png#only-dark)](images/usage/task-overview-dark.png)
+
+<p style="text-align:center;font-size:0.85em;opacity:0.78;margin-top:-0.4rem;">在左侧勾选日常任务。单独试跑时，选中一项并点击右侧的「运行任务」。点击截图查看原图。</p>
 
 ## 按需要查找
 

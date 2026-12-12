@@ -31,9 +31,10 @@
 4. 核对左侧勾选项。**仅运行未完成** 会跳过已完成的项目，**运行全部** 会重新执行已勾选的任务。首次运行前请确认米饭、火把和鸡尾酒用量，取消暂未准备好的跑图、跑商等项目。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/usage/task-overview-dark.png">
-  <img src="docs/images/usage/task-overview.png" alt="日常页，左侧勾选任务，右侧配置每日结算与镜中之战，右上角可仅运行未完成的项目" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/usage/task-overview-showcase-dark.png">
+  <img src="docs/images/usage/task-overview-showcase-light.png" alt="日常页，左侧勾选任务，右侧配置每日结算与镜中之战，右上角可仅运行未完成的项目" width="100%">
 </picture>
+<p align="center"><sub>在左侧勾选日常任务。单独试跑时，选中一项并点击右侧的「运行任务」。</sub></p>
 
 ## 任务指南
 
