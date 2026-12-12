@@ -13,7 +13,7 @@ from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.map_trade.calendar import purchase_stock_date
-from src.tasks.map_trade.data import SHOP_CARTRIDGE_PAGES, SHOP_FAVORITE_POINTS
+from src.tasks.map_trade.data import SHOP_CARTRIDGE_PAGES
 from src.tasks.map_trade.models import (
     DEFAULT_RECIPES,
     CalendarEntry,
@@ -1020,30 +1020,66 @@ class ShopSelectionTest(unittest.TestCase):
                 )
 
     def test_favorite_alignment_requires_star_or_matching_removal_toast(self):
-        for toast, seventh, expected in (
-            ("已将商品甜椒从收藏中移除", "yellow", True),
-            ("已将商品甜椒加入收藏", "yellow", False),
-            ("已将商品甜椒从收藏中移除", None, False),
+        removal = "已将商品甜椒从收藏中移除"
+        for toast, seen, state, final, expected in (
+            (removal, False, None, "gray", True),
+            (removal, False, None, "yellow", False),
+            (removal, False, "yellow", "gray", False),
+            (removal, True, None, "gray", False),
+            ("已将商品甜椒加入收藏", False, None, "gray", False),
+            ("已将商品奶酪从收藏中移除", False, None, "gray", False),
         ):
-            with self.subTest(toast=toast, seventh=seventh):
+            with self.subTest(toast=toast, state=state, final=final, seen=seen):
                 trader = create_trader()
                 trader.task.log_warning = Mock()
+                trader._purchase_card_selected = Mock(return_value=True)
+                trader._favorite_product = Mock(return_value="甜椒")
+                trader._favorite_labels = lambda _: {
+                    "一键购买全部收藏",
+                    toast if seen or trader.task.clicks else "",
+                }
 
-                def star(_frame, slot, _point, *, expected_yellow=None):
-                    if expected_yellow is None:
-                        return "yellow" if slot == 1 else None
-                    if slot == 1:
-                        return "gray"
-                    return "yellow" if 2 <= slot <= 6 else seventh if slot == 7 else None
+                def star(_frame, slot, _point, *, expected_yellow):
+                    if slot == 6 and trader.task.clicks:
+                        if not expected_yellow:
+                            return state, None
+                        return final, (602, 180)
+                    return ("yellow", (602, 180)) if slot <= 7 else (None, None)
 
                 trader._star_state = star
-                trader.vision.ocr_text = Mock(return_value=toast)
                 self.assertIs(trader._align_favorite_slots("S1"), expected)
                 self.assertEqual(
-                    [SHOP_FAVORITE_POINTS[i] for i in (1, 6)],
-                    [(x, y) for x, y, _ in trader.task.clicks],
+                    [(602 / 1280, 180 / 720)], [(x, y) for x, y, _ in trader.task.clicks]
                 )
                 self.assertEqual(not expected, trader.task.log_warning.called)
+
+    def test_favorite_toggle_rechecks_product_and_never_resends_a_gray_star(self):
+        for outcome in ("delayed", "gray", "changed", "unsent"):
+            with self.subTest(outcome=outcome):
+                trader = create_trader()
+                trader._favorite_labels = Mock(
+                    return_value={"购买全部收藏", "已将商品奶酪加入收藏"}
+                )
+                trader._favorite_product = Mock(
+                    return_value="奶酪" if outcome == "changed" else "小麦"
+                )
+                trader._purchase_card_selected = Mock(side_effect=[True, False])
+                trader.vision.click_client = Mock(
+                    side_effect=InputTargetChanged("换页") if outcome == "unsent" else None
+                )
+                gray = ("gray", (602, 180))
+                trader._star_state = Mock(
+                    side_effect=[gray, gray, ("yellow", gray[1])] if outcome == "delayed" else None,
+                    return_value=gray,
+                )
+                self.assertIs(
+                    trader._align_single_favorite_slot("S8", 6, "小麦", "yellow"),
+                    outcome == "delayed",
+                )
+                self.assertEqual(int(outcome != "changed"), trader.vision.click_client.call_count)
+                self.assertTrue(
+                    all(c.kwargs["expected_yellow"] for c in trader._star_state.call_args_list)
+                )
 
     def test_cartridge_selection_pairs_template_competition_with_ocr_identity(self):
         for height, winner, best, second, label, name, expected in (

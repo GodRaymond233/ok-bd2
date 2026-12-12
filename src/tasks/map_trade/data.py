@@ -4,10 +4,7 @@ from dataclasses import dataclass
 
 from src.utils.calibration import FHD_1080
 
-# User-calibrated favorite-button centers. The source listed each point label below
-# its coordinates, so the entries are reordered here by point number. Keep these as
-# ratios derived from the supplied 1920x1080 reference points so runtime clicks scale
-# with the game client. The shop currently has 15 favorite-button positions.
+# Search anchors for the 15 shop slots. Only the matched star center is clickable.
 SHOP_FAVORITE_POINTS: dict[int, tuple[float, float]] = {
     1: (580 / FHD_1080.width, 140 / FHD_1080.height),
     2: (913 / FHD_1080.width, 141 / FHD_1080.height),

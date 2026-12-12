@@ -24,6 +24,7 @@ from src.tasks.map_trade.models import (
     TemplateSpec,
 )
 from src.tasks.map_trade.trader_constants import (
+    BUY_ALL_FAVORITES_KEYWORD,
     SHOP_CARTRIDGE_CANDIDATE_SCORE,
     SHOP_CARTRIDGE_CATEGORY_PATTERN,
     SHOP_CARTRIDGE_CATEGORY_PREFIX,
@@ -605,79 +606,106 @@ class ShopCartridgeNavigationMixin:
             found = retry_unsent_step(self.task, select)
             if found is None:
                 continue
-            _, spec, _ = found
-
             end_at = monotonic() + SHOP_CARTRIDGE_SELECT_CONFIRM_TIMEOUT
             while monotonic() <= end_at:
-                selected_frame = self.vision.capture()
-                selected = self._confirmed_shop_cartridge_detections(
-                    selected_frame
-                ).get(shop_id)
-                if selected is not None:
-                    reference = SHOP_PURCHASE_REFERENCES[shop_id]
-                    brightness = self.vision.template_brightness_ratio(
-                        selected_frame,
-                        spec,
-                        selected.best.result,
-                        minimum_template_gray=SHOP_CARTRIDGE_BRIGHTNESS.foreground_min_gray,
-                    )
-                    normalized_brightness = SHOP_CARTRIDGE_BRIGHTNESS.normalized_ratio(
-                        brightness,
-                        dimmed_template=reference.dimmed_primary_template,
-                    )
-                    self._status(f"卡带亮度 {shop_id}", f"{normalized_brightness:.3f}")
-                    if SHOP_CARTRIDGE_BRIGHTNESS.is_selected(
-                        brightness,
-                        dimmed_template=reference.dimmed_primary_template,
-                    ):
-                        return True
+                if self._purchase_card_selected(self.vision.capture(), shop_id):
+                    return True
                 self.task.sleep(SHOP_CARTRIDGE_SELECT_POLL_INTERVAL)
         return False
 
+    def _purchase_card_selected(self, frame, shop_id: str) -> bool:
+        selected = self._confirmed_shop_cartridge_detections(frame).get(shop_id)
+        if selected is None:
+            return False
+        dimmed = SHOP_PURCHASE_REFERENCES[shop_id].dimmed_primary_template
+        brightness = self.vision.template_brightness_ratio(
+            frame,
+            self._cartridge_spec(shop_id),
+            selected.best.result,
+            minimum_template_gray=SHOP_CARTRIDGE_BRIGHTNESS.foreground_min_gray,
+        )
+        ratio = SHOP_CARTRIDGE_BRIGHTNESS.normalized_ratio(brightness, dimmed_template=dimmed)
+        self._status(f"卡带亮度 {shop_id}", f"{ratio:.3f}")
+        return SHOP_CARTRIDGE_BRIGHTNESS.is_selected(brightness, dimmed_template=dimmed)
+
+    def _favorite_labels(self, frame) -> set[str]:
+        return {
+            normalize_text(self.vision.simplify(box.name))
+            for box in self.vision.ocr_boxes(frame, "购买页与收藏提示")
+        }
+
+    def _favorite_product(self, frame, center) -> str:
+        height, width = frame.shape[:2]
+        x, y = center[0] / width, center[1] / height
+        boxes = self.vision.ocr_boxes(
+            frame,
+            "星标右侧商品名",
+            relative_roi=(x + 0.010, y - 0.021, x + 0.114, y + 0.017),
+            target_height=0,
+            ocr_scale=3,
+            minimum_threshold=0.55,
+        )
+        return normalize_text(self.vision.simplify(boxes[0].name)) if len(boxes) == 1 else ""
+
     def _align_favorite_slots(self, shop_id: str) -> bool:
-        reference = SHOP_PURCHASE_REFERENCES[shop_id]
+        targets = SHOP_PURCHASE_REFERENCES[shop_id].favorite_slots
+        products = {}
+        frame = self.vision.capture()
         for slot, point in SHOP_FAVORITE_POINTS.items():
-            if not retry_unsent_step(
-                self.task, self._align_single_favorite_slot, shop_id, reference, slot, point,
+            expected = "yellow" if slot in targets else "gray"
+            state, center = self._star_state(frame, slot, point, expected_yellow=True)
+            if state in (None, "gray") and slot not in targets:
+                continue
+            if center is None or not (product := self._favorite_product(frame, center)):
+                self.task.log_warning(f"买：{shop_id} #{slot} 星标或商品不明确。")
+                return False
+            products[slot] = product
+            if state != expected and not self._align_single_favorite_slot(
+                shop_id, slot, product, expected
+            ):
+                self.task.log_warning(f"买：{shop_id} #{slot} {product} 收藏状态未确认。")
+                return False
+
+        # 提示可能残留。完成记录只能依据同一张新帧上的实际星色与商品。
+        frame = self.vision.capture()
+        if not any(
+            BUY_ALL_FAVORITES_KEYWORD in label for label in self._favorite_labels(frame)
+        ) or not self._purchase_card_selected(frame, shop_id):
+            return False
+        for slot, point in SHOP_FAVORITE_POINTS.items():
+            state, center = self._star_state(frame, slot, point, expected_yellow=True)
+            if slot not in products and state in (None, "gray"):
+                continue
+            if state != ("yellow" if slot in targets else "gray") or self._favorite_product(
+                frame, center
+            ) != products.get(slot):
+                self.task.log_warning(f"买：{shop_id} #{slot} 最终商品或星色不符。")
+                return False
+        return True
+
+    def _align_single_favorite_slot(self, shop_id, slot, product, expected) -> bool:
+        point = SHOP_FAVORITE_POINTS[slot]
+
+        def toggle():
+            frame = self.vision.capture()
+            before = self._favorite_labels(frame)
+            state, center = self._star_state(frame, slot, point, expected_yellow=True)
+            if (
+                center is None
+                or not any(BUY_ALL_FAVORITES_KEYWORD in label for label in before)
+                or self._favorite_product(frame, center) != product
+                or not self._purchase_card_selected(frame, shop_id)
             ):
                 return False
-        return True
-
-    def _align_single_favorite_slot(self, shop_id: str, reference, slot: int, point) -> bool:
-        frame = self.vision.capture()
-        state = self._star_state(
-            frame, slot, point, expected_yellow=slot in reference.favorite_slots,
-        )
-        if state is None:
-            if slot in reference.favorite_slots:
-                self.task.log_warning(f"买：{reference.label} #{slot} 未识别到目标商品星标。")
-                return False
-            self._status(f"{shop_id} 收藏#{slot}", "无商品，跳过")
-            return True
-        if slot not in reference.favorite_slots:
-            if state == "gray":
-                self._status(f"{shop_id} 空收藏#{slot}", "已是灰星")
+            if state == expected:
                 return True
-            self._status(f"{shop_id} 空收藏#{slot}", "点击取消收藏")
-            self.task.operate_click(*point, after_sleep=STAR_POST_CLICK_DELAY)
-            if not self._wait_for_star_state(slot, point, "gray"):
-                self.task.log_warning(
-                    f"买：{reference.label} #{slot} 点击后未确认灰星或移除提示。"
-                )
-                return False
-            return True
+            self.vision.click_client(center, frame.shape, after_sleep=STAR_POST_CLICK_DELAY)
+            return before
 
-        if state == "yellow":
-            self._status(f"{shop_id} 收藏#{slot}", "已是黄星")
-            return True
-        self._status(f"{shop_id} 收藏#{slot}", "点击加入收藏")
-        self.task.operate_click(*point, after_sleep=STAR_POST_CLICK_DELAY)
-        if not self._wait_for_star_state(slot, point, "yellow"):
-            self.task.log_warning(
-                f"买：{reference.label} #{slot} 点击后未确认黄星或加入提示。"
-            )
-            return False
-        return True
+        before = retry_unsent_step(self.task, toggle)
+        if isinstance(before, bool):
+            return before
+        return self._wait_for_star_state(slot, point, expected, product, before)
 
     def _star_spec(self, slot: int, point: tuple[float, float]) -> TemplateSpec:
         half_x = STAR_ROI_HALF_SIZE_X / FHD_1080.width
@@ -704,7 +732,7 @@ class ShopCartridgeNavigationMixin:
         point: tuple[float, float],
         *,
         expected_yellow: bool = False,
-    ) -> str | None:
+    ) -> tuple[str | None, tuple[int, int] | None]:
         spec = self._star_spec(slot, point)
         result = self.vision.match(frame, spec)
         self._status(
@@ -715,46 +743,54 @@ class ShopCartridgeNavigationMixin:
             if expected_yellow:
                 fallback = replace(spec, min_pixel_score=STAR_YELLOW_PIXEL_THRESHOLD)
                 candidate = self.vision.match(frame, fallback)
-                if (self.vision.passes(candidate, fallback)
-                        and self.vision.star_is_yellow(frame, candidate)):
+                if self.vision.passes(candidate, fallback) and self.vision.star_is_yellow(
+                    frame, candidate
+                ):
                     self._status(
                         f"星标#{slot}",
                         f"黄星复核: match={candidate.score:.3f}, pixel={candidate.pixel_score:.3f}",
                     )
-                    return "yellow"
-            return None
-        return "yellow" if self.vision.star_is_yellow(frame, result) else "gray"
+                    result = candidate
+                else:
+                    return None, None
+            else:
+                return None, None
+        x, y = result.center
+        left, top, right, bottom = spec.relative_roi
+        if not (left < x / frame.shape[1] < right and top < y / frame.shape[0] < bottom):
+            return None, None
+        return ("yellow" if self.vision.star_is_yellow(frame, result) else "gray"), result.center
 
     def _wait_for_star_state(
         self,
         slot: int,
         point: tuple[float, float],
         expected: str,
+        product: str,
+        before: set[str],
     ) -> bool:
-        action, opposite, success_toast, wrong_toast = {
-            "gray": ("取消收藏", "加入收藏", STAR_REMOVE_TOAST_KEYWORD, STAR_ADD_TOAST_KEYWORD),
-            "yellow": ("加入收藏", "移除收藏", STAR_ADD_TOAST_KEYWORD, STAR_REMOVE_TOAST_KEYWORD),
-        }[expected]
+        add, remove = (
+            f"已将商品{product}{key}" for key in (STAR_ADD_TOAST_KEYWORD, STAR_REMOVE_TOAST_KEYWORD)
+        )
+        success, wrong = (add, remove) if expected == "yellow" else (remove, add)
         has_toast = False
+        opposite_seen = False
         for attempt in range(STAR_VERIFY_ATTEMPTS):
             frame = self.vision.capture()
-            state = self._star_state(frame, slot, point)
+            state, center = self._star_state(
+                frame, slot, point, expected_yellow=expected == "yellow"
+            )
             if state == expected:
-                return True
-            if not has_toast:
-                text = self.vision.ocr_text(frame, f"{action}成功提示")
-                normalized = normalize_text(self.vision.simplify(text))
-                self._status(f"{slot} {action}提示", normalized or "-")
-                if wrong_toast in normalized:
-                    self.task.log_warning(
-                        f"买：收藏位#{slot} 点击后出现{opposite}提示，{action}未生效。"
-                    )
+                return self._favorite_product(frame, center) == product
+            opposite_seen |= state is not None
+            if not opposite_seen:
+                new = self._favorite_labels(frame) - before
+                if wrong in new:
                     return False
-                if success_toast in normalized:
-                    has_toast = True
+                has_toast |= success in new
             if attempt + 1 < STAR_VERIFY_ATTEMPTS:
                 self.task.sleep(STAR_VERIFY_INTERVAL)
-        return has_toast
+        return has_toast and not opposite_seen
 
     def select_shop_tab(self, shop: str) -> bool:
         try:
