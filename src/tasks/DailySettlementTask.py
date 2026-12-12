@@ -223,13 +223,15 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self._rice_labels = {}
         self._scope = str(run_history.day_start_ts())
         phase = record.get("evidence", {}).get("phase", record.get("state"))
-        view = None
         if record.get("scope") == self._scope and phase in ("submitted", "rewarded"):
             current = self._read()
             if current.reward_dismiss or current.settlement_page:
-                view = current
-        if view is None:
-            view = self._enter_settlement()
+                outcome = self._reconcile_settlement(
+                    record, current, recovering=True, in_place=True,
+                )
+                if outcome != "reenter":
+                    return outcome is True and self._return_home()
+        view = self._enter_settlement()
         if view is None:
             return self._stop("点击每日结算入口后未确认页面")
         if record and phase not in ("verified", "verified_soft", "done", "not_executed"):
@@ -1111,7 +1113,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return after, None, popups
         return view, self._record("rewarded", evidence), popups + 1
 
-    def _reconcile_settlement(self, record, view, recovering=False):
+    def _reconcile_settlement(self, record, view, recovering=False, *, in_place=False):
         data = record.get("evidence", {})
         phase = data.get("phase", record.get("state"))
         if record.get("scope") != self._scope:
@@ -1176,6 +1178,9 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             if unchanged and active and (counts == data.get("rows") or all(
                 counts.get(row) == 0 for row in targets
             )):
+                # 原页面可能还停在提交前的最后一帧。只有重新入页后才能认定未执行。
+                if in_place:
+                    return "reenter"
                 self._record("not_executed", data)
                 return "retry"
         return self._stop("尚未确认提交结果，稍后会自动复核")

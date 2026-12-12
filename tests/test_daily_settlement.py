@@ -709,19 +709,30 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task.operate_click.assert_called_once()
                 self.assertEqual("verified", self.record["evidence"]["phase"])
 
-    def test_resume_submitted_reward_without_going_home_or_submitting_again(self):
-        self.record.update(scope="1", state="pending", evidence={"phase": "submitted"})
+    def test_resume_submitted_settlement_rechecks_stale_counts_before_replanning(self):
         reward = screen(box("REWARD", .5, .31), box("点击画面即可返回。", .5, .91))
-        self.task._read.return_value = reward
-        self.task._enter_settlement = Mock()
+        page = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                      box("0/180", .75, .028), box("0/60", .83, .028))
+        stale = screen(box("每日结算", .18, .04), box("一键进行", .81, .95),
+                       box("6/180", .75, .028), box("0/60", .83, .028),
+                       box(ROW_HUNT, .18, .12))
+        self.task._counts = lambda _: {ROW_HUNT: 1}
         self.task._return_home = Mock(return_value=True)
-        self.task._reconcile_settlement = Mock(return_value=True)
-        self.assertTrue(self.task._run_settlement())
-        self.task._enter_settlement.assert_not_called()
-        self.task._reconcile_settlement.assert_called_once_with(
-            self.record, reward, recovering=True
-        )
-        self.task.operate_click.assert_not_called()
+        self.task._set_count = Mock(return_value=False)
+        for frames, reenter, clicks in (([reward, reward, page], False, 1),
+                                        ([page], False, 0), ([stale], True, 0)):
+            with self.subTest(reenter=reenter, clicks=clicks):
+                self.record.update(scope="1", state="pending", evidence={
+                    "phase": "submitted", "before": [6, 0], "costs": [6, 0], "rows": {ROW_HUNT: 1},
+                })
+                self.task._read.side_effect = frames
+                self.task.operate_click.reset_mock()
+                self.task._enter_settlement = Mock(return_value=page)
+                self.assertTrue(self.task._run_settlement())
+                self.assertEqual(self.task._enter_settlement.called, reenter)
+                self.assertEqual(self.task.operate_click.call_count, clicks)
+                self.task._set_count.assert_not_called()
+                self.assertEqual(self.record["evidence"]["phase"], "verified")
 
     def test_blocked_reward_rechecks_and_avoids_taskbar(self):
         from src.compat.child_session import ChildSessionClickBlocked
