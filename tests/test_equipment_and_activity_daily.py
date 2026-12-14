@@ -1718,6 +1718,25 @@ class ActivityFlowTest(unittest.TestCase):
             [c.args[0] for c in task._quick_stage.call_args_list],
         )
 
+    def test_unconfirmed_stage_defers_even_when_a_lower_stage_offers_quick_battle(self):
+        for mode, stage in ((CHALLENGE, 15), (NORMAL, 10)):
+            with self.subTest(mode=mode, stage=stage):
+                task = self.task()
+                task.config["未通关时自动推关"] = False
+                lower = (mode, stage - 5)
+                pages = self.setup_menu(task, eligible=lower, cleared=0)
+                task._read_activity.return_value = pages[lower]
+                task._select_stage.side_effect = lambda _, m, s: (
+                    None if (m, s) == (mode, stage) else pages[m, s]
+                )
+                self.assertFalse(task.run())
+                task._fight.assert_not_called()
+                task._advance.assert_not_called()
+                self.assertEqual((mode, stage), task._select_stage.call_args.args[1:])
+                record = run_history.read_stage(task, QUICK_BATTLE_STEP)
+                self.assertEqual("deferred", record["state"])
+                self.assertIn(f"{mode}{stage}关", record["evidence"]["reason"])
+
     def test_quick_battle_ladder_is_not_used_when_auto_advance_is_on(self):
         task = self.task()
         task.config["未通关时自动推关"] = True

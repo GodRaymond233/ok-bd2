@@ -877,8 +877,7 @@ class ActivityDailyTask(BaseBD2Task):
                 selected = current if current.stage_page == target else self._select_stage(
                     current, mode, stage)
                 if selected is None:
-                    current = self._read_activity()
-                    continue
+                    return self._defer(f"未能确认选中{mode}{stage}关，停止降档速战")
                 current = selected
                 confirmed = self._quick_stage(target)
                 if confirmed is None:
