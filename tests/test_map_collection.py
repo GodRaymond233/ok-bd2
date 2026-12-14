@@ -1513,6 +1513,8 @@ class CollectionSkillTest(unittest.TestCase):
         for case, free, expected in (
             ("both", True, 2),
             ("late_banner", True, 2),
+            ("banner_returns", False, 1),
+            ("failure_after_map", False, 1),
             ("changed_count", False, 1),
             ("wrong_map", False, 1),
             ("exhausted", False, 0),
@@ -1532,16 +1534,24 @@ class CollectionSkillTest(unittest.TestCase):
                 collector._open_skill_menu = Mock(return_value=True)
                 card = CARD_BY_ID["Q_sp1"]
                 collector._collection_target = (card, card.targets[1])
-                collector.navigator.current_collection_target = lambda _: (
-                    "other" if case == "wrong_map" else role.value
-                )
                 now = 0.0
                 click_times = []
+                map_checks = []
 
                 def sleep(seconds):
                     nonlocal now
                     now += seconds
 
+                def current_target(_):
+                    if click_times:
+                        map_checks.append(now - click_times[0])
+                    if case in ("both", "failure_after_map"):
+                        sleep(3)
+                    if case == "wrong_map" or (case == "banner_returns" and len(map_checks) > 1):
+                        return "other"
+                    return role.value
+
+                collector.navigator.current_collection_target = current_target
                 collector.task.sleep = sleep
                 if case == "unresolved":
                     progress.reconcile_pending("压制", (0, 21))
@@ -1565,6 +1575,10 @@ class CollectionSkillTest(unittest.TestCase):
 
                 def banner(_frame, _name, **_kwargs):
                     elapsed = now - click_times[0]
+                    if case == "failure_after_map" and map_checks:
+                        return "无可召集的战场怪物"
+                    if case == "banner_returns" and 6 <= elapsed < 9:
+                        return "召集带奖励的战场怪物。"
                     if case == "stuck_banner" or elapsed < (10 if case == "late_banner" else 3):
                         return "召集带奖励的战场怪物。"
                     return ""
@@ -1611,9 +1625,18 @@ class CollectionSkillTest(unittest.TestCase):
                 self.assertEqual(expected, len(clicks))
                 progress.load()
                 if case == "stuck_banner":
+                    self.assertFalse(map_checks)
                     self.assertIsNone(progress.get_action_record("Q_sp1", role, "压制"))
                     self.assertTrue(result.review_required)
+                if case == "late_banner":
+                    self.assertGreaterEqual(map_checks[0], 10)
+                if case == "banner_returns":
+                    self.assertEqual(2, len(map_checks))
+                    self.assertGreaterEqual(map_checks[-1], 9)
                 if case == "both":
+                    self.assertEqual(1, len(map_checks))
+                    self.assertGreaterEqual(map_checks[0], 5)
+                    self.assertLess(click_times[1] - click_times[0], 9)
                     self.assertEqual([0.08, 0.08], [click[2] for click in clicks])
                     self.assertLess(
                         events.index(("post", "召集")), events.index(("feedback", "压制"))

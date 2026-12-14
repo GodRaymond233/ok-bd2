@@ -57,6 +57,7 @@ from src.tasks.map_trade.collector_constants import (
     SKILL_PRESS_SECONDS,
     SUMMON_ACTION,
     SUMMON_BANNER_GRACE_SECONDS,
+    SUMMON_MAP_CHECK_LEAD_SECONDS,
     SUMMON_TO_SUPPRESS_MIN_SECONDS,
     SUPPRESS_ACTION,
     USED_BACKGROUND_INTERFERENCE_MIN_GRADIENT,
@@ -1402,6 +1403,8 @@ class SkillExecutionMixin:
             )
         ready_at = clicked_at + SUMMON_TO_SUPPRESS_MIN_SECONDS
         deadline = ready_at + SUMMON_BANNER_GRACE_SECONDS
+        check_at = ready_at if after_retreat else ready_at - SUMMON_MAP_CHECK_LEAD_SECONDS
+        target_checked = False
         while True:
             sampled_at = monotonic()
             if after_retreat:
@@ -1422,9 +1425,17 @@ class SkillExecutionMixin:
             self._status(
                 "召集演出", f"点击后={sampled_at - clicked_at:.2f}s；横幅匹配={banner[0]:.3f}"
             )
-            if sampled_at >= ready_at and banner[0] < ACTION_FEEDBACK_RELEVANCE_RATIO:
-                if not after_retreat and not self._on_collection_target(card_id, map_role):
-                    return SkillExecutionResult(False, message="召集后目标地图未确认，停止压制")
+            if banner[0] >= ACTION_FEEDBACK_RELEVANCE_RATIO:
+                target_checked = False
+            elif sampled_at >= check_at:
+                if not after_retreat and (not target_checked or sampled_at > deadline):
+                    if not self._on_collection_target(card_id, map_role):
+                        return SkillExecutionResult(False, message="召集后目标地图未确认，停止压制")
+                    if sampled_at < ready_at:
+                        # 提前查图只做一次。关图后仍须在最短间隔届满时取新帧核对横幅。
+                        target_checked = True
+                        check_at = ready_at
+                        continue
                 if not after_retreat and not self._open_skill_menu(
                     (SUBDUE_ICON,), allow_group_one_recovery=True
                 ):
