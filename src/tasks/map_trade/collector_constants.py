@@ -117,6 +117,7 @@ class SkillAction:
     name: str
     icon: ActionIconSpec
     fixed_count_relative_roi: tuple[float, float, float, float] | None = None
+    fallback_count_relative_roi: tuple[float, float, float, float] | None = None
 
     @property
     def template(self) -> TemplateSpec:
@@ -163,6 +164,8 @@ ABSORB_ACTION = SkillAction(
     "吸收",
     ABSORB_ICON,
     fixed_count_relative_roi=SKILL_FIXED_COUNT_RELATIVE_ROIS["吸收"],
+    # Include the top of the slash at 720p while excluding the slot number below.
+    fallback_count_relative_roi=_relative_reference_roi((1498, 880, 66, 39)),
 )
 SUMMON_ACTION = SkillAction(
     "召集",

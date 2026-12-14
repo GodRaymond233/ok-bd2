@@ -1139,6 +1139,37 @@ class CollectionSkillTest(unittest.TestCase):
         del collector._read_count_window
         return collector, clicks, progress
 
+    def test_first_absorb_capacity_requires_consistent_fractions_after_recropping(self):
+        for readings, expected in (
+            (("0/12",) * 3, (0, 12)),
+            (("0/21",) * 3, None),
+            (("0/12", "0712", "0712"), None),
+        ):
+            with self.subTest(readings=readings):
+                collector, clicks, _, progress = self._skill_collector(
+                    {ABSORB_ICON.name: ActionIconState.AVAILABLE}, {})
+                del collector._read_count_window
+                hud = collector.vision.capture()
+                hud[886, 1526] = 255  # Top of the slash.
+                hud[924, 1531] = 128  # Slot number below the counter.
+                recovered = iter(readings)
+
+                def read(frame, _name, *, relative_roi, **kwargs):
+                    if relative_roi is not None:
+                        self.assertEqual(ABSORB_ACTION.fixed_count_relative_roi, relative_roi)
+                        return "0/12"
+                    return next(recovered) if 255 in frame and 128 not in frame else "0712"
+
+                collector.vision.ocr_text = read
+                before, failure = collector._prepare_before_click(
+                    ABSORB_ACTION, collector.action_icons.detect(None, ABSORB_ICON),
+                    card_id="Q_sp1", map_role=CollectionMapRole.BATTLE_AREA_2,
+                )
+                self.assertEqual(expected, before)
+                self.assertEqual(expected, progress.trusted_action_baseline("吸收"))
+                self.assertEqual(expected is not None, failure is None)
+                self.assertEqual([], clicks)
+
     def test_capacity_changes_require_consistent_full_readings_before_a_cast(self):
         role = CollectionMapRole.BATTLE_AREA_1
         for action in BATTLE_ACTIONS:

@@ -2253,15 +2253,13 @@ class SkillExecutionMixin:
         require_fraction: bool = False,
         bordered: bool = False,
     ) -> tuple[int, int] | None:
-        # The calibrated fixed ROI is intentionally reused at 3x after a 2x
-        # miss.  This catches the reproduced dark ``2`` without widening the
-        # region into adjacent UI text.
+        # Retry crops on the same frame so each window sample gets a single vote.
         scales = (ocr_scale,) if ocr_scale is not None else (
             (SKILL_OCR_UPSCALE, SKILL_OCR_FALLBACK_UPSCALE)
             if action.fixed_count_relative_roi is not None
             else (SKILL_OCR_UPSCALE,)
         )
-        for index, scale in enumerate(scales):
+        for scale in scales:
             count_frame = self.vision.capture() if frame is None else frame
             if action.fixed_count_relative_roi is not None:
                 relative_roi = action.fixed_count_relative_roi
@@ -2271,35 +2269,36 @@ class SkillExecutionMixin:
                 )
             else:
                 return None
-            if bordered:
-                _left, _top, crop = relative_roi_frame(count_frame, relative_roi)
-                if not crop.size:
-                    return None
-                color = np.median(crop, axis=(0, 1)).tolist()
-                margin = max(1, crop.shape[0] // 2)
-                count_frame = cv2.copyMakeBorder(
-                    crop, margin, margin, margin, margin,
-                    cv2.BORDER_CONSTANT, value=color,
+            regions = (relative_roi,)
+            if action.fallback_count_relative_roi is not None:
+                regions += (action.fallback_count_relative_roi,)
+            for region in regions:
+                ocr_frame = count_frame
+                if bordered:
+                    _left, _top, crop = relative_roi_frame(count_frame, region)
+                    if not crop.size:
+                        continue
+                    color = np.median(crop, axis=(0, 1)).tolist()
+                    margin = max(1, crop.shape[0] // 2)
+                    ocr_frame = cv2.copyMakeBorder(
+                        crop, margin, margin, margin, margin,
+                        cv2.BORDER_CONSTANT, value=color,
+                    )
+                    region = None
+                text = self.vision.ocr_text(
+                    ocr_frame, f"{action.name}次数", relative_roi=region,
+                    target_height=1080, ocr_scale=scale,
                 )
-                relative_roi = None
-            text = self.vision.ocr_text(
-                count_frame, f"{action.name}次数", relative_roi=relative_roi,
-                target_height=1080, ocr_scale=scale,
-            )
-            self._status(f"{action.name}原始次数", text or "未读清")
-            self._last_skill_observations.setdefault(action.name, {})["raw_count"] = text[:80]
-            if require_fraction and not re.fullmatch(r"\s*\d+\s*[/YyVv]\s*\d+\s*", text):
-                continue
-            # 完整分数携带当前技能容量；旧容量只帮助恢复丢失的分隔符。
-            count = parse_used_limit(text, expected_used=expected_used)
-            if count is None:
-                count = parse_used_limit(text, known_limit, expected_used)
-            if count is not None:
-                return count
-            if index + 1 < len(scales):
-                # No long stability wait before the fallback; it is a
-                # same-frame/next-frame best-effort read.
-                continue
+                self._status(f"{action.name}原始次数", text or "未读清")
+                self._last_skill_observations.setdefault(action.name, {})["raw_count"] = text[:80]
+                if require_fraction and not re.fullmatch(r"\s*\d+\s*[/YyVv]\s*\d+\s*", text):
+                    continue
+                # 完整分数携带当前技能容量；旧容量只帮助恢复丢失的分隔符。
+                count = parse_used_limit(text, expected_used=expected_used)
+                if count is None:
+                    count = parse_used_limit(text, known_limit, expected_used)
+                if count is not None:
+                    return count
         return None
 
     def _counts_prove_menu(self, expected_icons: tuple[ActionIconSpec, ...]) -> bool:
