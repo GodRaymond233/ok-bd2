@@ -19,14 +19,16 @@ def daily_states(summary, current, batch):
         anchor = task_day_start_ts(item["name"])
         last = item["last"] or {}
         today = last.get("finished", 0) >= anchor
-        substep_names = {
-            name
+        substeps = {
+            name: step
             for step in item.get("substeps") or ()
             for name in (step.get("label"), step.get("task_name"))
             if name
         }
-        if active in (key, item["name"]) or (active and active in substep_names):
-            state = "执行中", "accent", ""
+        step = substeps.get(active)
+        if active in (key, item["name"]) or step:
+            detail = step["label"] if step and step["id"] == "follow_up" else ""
+            state = "执行中", "accent", detail
         elif not item["enabled"]:
             state = "未参与", "neutral", ""
         elif today and not last["ok"] and not last.get("skipped"):

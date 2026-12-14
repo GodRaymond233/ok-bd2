@@ -949,8 +949,8 @@ msgstr ""
 msgid "{name}加入一键日常"
 msgstr "Include {name} in daily routine"
 
-msgid "今日已完成 {done} 项，共勾选 {total} 项"
-msgstr "{done} of {total} selected tasks done today"
+msgid "今日已完成 {done} 组，共勾选 {total} 组"
+msgstr "{done} of {total} selected task groups done today"
 
 msgid "{name} 运行中"
 msgstr "{name} is running"

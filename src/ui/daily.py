@@ -1137,7 +1137,7 @@ class DailyTab(CustomTab):
                                       "success" if complete else "neutral")
         else:
             self.routine_row.set_pill("")
-        self.routine_row.setToolTip(tr("今日已完成 {done} 项，共勾选 {total} 项").format(
+        self.routine_row.setToolTip(tr("今日已完成 {done} 组，共勾选 {total} 组").format(
             done=done, total=len(enabled)))
 
         for key, state, _ in BATCH_OPTIONS:
@@ -1168,7 +1168,8 @@ class DailyTab(CustomTab):
         current = self.executor.current_task
         text, tone = "", "neutral"
         if current is not None and current is batch_task:
-            name = next((item["name"] for item in items if states[item["key"]][0] == "执行中"), "")
+            name = next((states[item["key"]][2] or item["name"] for item in items
+                         if states[item["key"]][0] == "执行中"), "")
             waiting = task_info_snapshot(current).get("后台等待")
             paused = bool(getattr(self.executor, "paused", False))
             detail = waiting or (tr(name) if name else "")

@@ -185,7 +185,8 @@ class FailureBanner(QFrame):
             if label in labels:
                 index = labels.index(label)
                 self.step.setText(f"{index + 1}/{len(enabled)}")
-                name = tr(enabled[index]["name"])
+                item = enabled[index]
+                name = tr(states[item["key"]][2] or item["name"])
                 return name if label == "执行中" else tr("下一项 · {name}").format(name=name)
         self.step.setText(f"{len(enabled)}/{len(enabled)}" if enabled else "")
         return tr("收尾中") if enabled else tr("准备日常任务")

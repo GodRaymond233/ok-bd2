@@ -464,8 +464,16 @@ class DailyBatchTask(BaseTask):
             self.info_set("状态", "其他日常已完成，每日活动未完成，等待复查。")
         else:
             self.info_set("状态", "一键完成日常完成。")
-        log_task_completion(self, f"{self.info['状态']} 已执行 {len(completed)} 项，"
-                                  f"跳过 {len(skipped)} 项。")
+        executed_groups = sum(
+            any(step.config_key in completed for step in group.steps) for group in self.child_tasks
+        )
+        disabled = sum(skip["reason"] == "off" for skip in self._skip_reasons.values())
+        summary = f"已执行 {executed_groups} 组（{len(completed)} 个子任务）"
+        if len(skipped) > disabled:
+            summary += f"，跳过 {len(skipped) - disabled} 个子任务"
+        if disabled:
+            summary += f"，未启用 {disabled} 组"
+        log_task_completion(self, f"{self.info['状态']} {summary}。")
         if not wait_failed:
             self._maybe_shutdown_after_daily(completed, settled_for_run)
             self._maybe_close_game_after_daily(completed, settled_for_run)

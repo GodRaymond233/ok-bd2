@@ -933,6 +933,7 @@ class NativeWidgetsTest(unittest.TestCase):
         from src.tasks.run_history import RunHistoryStore
         from src.tasks.today import today_summary
         from src.ui.daily import DailyTab
+        from src.ui.failure_alert import FailureBanner
         from tests.test_today import _child, _record
 
         class DailySettlementTask:
@@ -991,6 +992,16 @@ class NativeWidgetsTest(unittest.TestCase):
                     tab.refresh()
                     row = tab.rows["每日结算"]
                     self.assertEqual("执行中", row.pill.text())
+                    self.assertIn("镜中之战", tab.run_state.text())
+                    if current_task is batch:
+                        with (
+                            patch("src.ui.failure_alert.og", SimpleNamespace(executor=executor)),
+                            patch("src.ui.failure_alert.today_summary", return_value=summary),
+                        ):
+                            banner = Mock()
+                            title = FailureBanner.progress_title(banner, batch, batch)
+                            self.assertEqual("镜中之战", title)
+                            banner.step.setText.assert_called_once_with("1/1")
                     self.assertEqual(("done", "done", "done", "running"), row.dots._states)
                     self.assertEqual("寻找 PVP 舞台", row.subtitle_label.text())
                     row.click()

@@ -410,10 +410,13 @@ class DailyBatchTaskTest(unittest.TestCase):
         pvp.config.update({"PVP 入口": "快速切换卡带", "允许使用非免费鸡尾酒": True})
         task, _ = self.make_task({settlement.task_class: settle, PVPTask: pvp}, (settlement,),
                                  {"每日结算": False, "自动PVP": True})
+        task.log_info = mock.Mock()
         task.name = "一键完成日常"
         task.executor.onetime_tasks = [task]
         self.assertTrue(task.run())
         self.assertEqual([], calls)
+        self.assertIn("未启用 1 组", task.log_info.call_args.args[0])
+        self.assertNotIn("跳过", task.log_info.call_args.args[0])
 
         task.config.update({"每日结算": True, "自动PVP": False})
         scheduler.default_store().delay_after_run(settle.name, ok=False)
@@ -443,9 +446,12 @@ class DailyBatchTaskTest(unittest.TestCase):
                                              scheduler.default_store()))
         self.assertTrue(task.run(RUN_MODE_INCOMPLETE))
         self.assertEqual([("镜中之战", True)], calls[3:])
+        self.assertIn("已执行 1 组（1 个子任务），跳过 1 个子任务", task.log_info.call_args.args[0])
         row, = batch_items(task.executor)
         self.assertTrue(row["done"])
         self.assertTrue(pvp.config["允许使用非免费鸡尾酒"])
+        self.assertTrue(task.run(RUN_MODE_ALL))
+        self.assertIn("已执行 1 组（2 个子任务）", task.log_info.call_args.args[0])
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
