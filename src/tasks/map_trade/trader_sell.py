@@ -484,6 +484,11 @@ class SellFlowMixin:
                         f"（{self._last_sale_reason or '未知原因'}），"
                         "不能判定当前页已售完。"
                     )
+                elif self._last_sale_unavailable and self._last_sale_page_empty:
+                    self._last_sale_reason = (
+                        f"出售列表连续 {SALE_EMPTY_NAME_STABLE_HITS} 次未见该商品，"
+                        "可能已用完或未显示"
+                    )
                 elif not self._last_sale_unavailable:
                     self.task.log_warning(
                         f"卖：{entry.item}商品名与左侧120%局部定位失败："

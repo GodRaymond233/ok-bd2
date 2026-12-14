@@ -361,6 +361,32 @@ class SaleRecognitionTest(unittest.TestCase):
 
 
 class SaleLedgerTest(StageHistoryTestCase):
+    def test_absent_ingredient_is_distinct_from_failed_sale_recognition(self):
+        entry = CalendarEntry("芥末", "S16:三国同盟")
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for name, ok, reason in (
+            ("三文鱼芥末寿司", True, "未出售：出售列表连续 2 次未见该商品，可能已用完或未显示"),
+            ("", False, "全画面OCR未返回任何文本"),
+            ("芥末", False, "未命中↑120%模板"),
+        ):
+            with self.subTest(name=name):
+                clock = FakeClock()
+                trader = sale_harness()
+                trader.task.sleep = clock.sleep
+                trader.select_shop_tab = Mock(return_value=True)
+                trader._ensure_cartridge_goods_loaded = Mock(return_value=True)
+                trader._sale_list_ready_to_continue = Mock(return_value=False)
+                trader.vision.capture = Mock(return_value=frame)
+                trader.vision.ocr_boxes = Mock(
+                    return_value=[text_box(name, 613, 560, 100, 23)] if name else []
+                )
+                with patch("src.tasks.map_trade.trader_sell.monotonic", clock):
+                    self.assertIs(ok, trader._sell_resolved_entries([entry]))
+                self.assertIn(reason, trader._sale_not_sold[entry])
+                self.assertFalse(trader._sale_sold)
+                trader.vision.click_client.assert_not_called()
+                trader.task.operate_click.assert_not_called()
+
     def test_failed_item_continues_only_from_a_clean_sale_list_without_pending_sales(self):
         entries = [CalendarEntry("兽肉", "S3"), CalendarEntry("海苔", "S13"),
                    CalendarEntry("辣椒素", "R3")]
