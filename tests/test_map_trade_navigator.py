@@ -1030,23 +1030,58 @@ class NavigationRecoveryTest(unittest.TestCase):
                     self.assertEqual(expected, nav._close_field_map())
                 self.assertEqual(clicks, nav._click_map_return.call_count)
 
+    def test_field_map_return_preserves_map_identity_across_ocr_variants(self):
+        title = "战斗Ι 血刻印量产设施 出现暗属性怪物"
+        for first, second, allowed in (
+            (title + "2", title, True),
+            (title, title + "2", True),
+            (title, title.replace("Ι", "I") + " 1?", True),
+            (title.replace("Ι", "Ⅰ"), title, True),
+            (title, title.replace("Ι", "Ⅱ"), False),
+            (title, title.replace("Ι", ""), False),
+            (title, title + "12", False),
+            (title, title.replace("Ι", "2"), False),
+            (title, title.replace("量产设施", "量产设施2"), False),
+            (title, title.replace("暗", "光") + "2", False),
+            (title, "战斗Ι 重要保管区域 出现暗属性怪物2", False),
+            ("战斗未知出现暗属性怪物", "战斗未知出现暗属性怪物2", False),
+        ):
+            with self.subTest(first=first, second=second):
+                nav = frame_navigator(
+                    np.zeros((8, 8, 3), np.uint8), ocr_text=Mock(return_value=first), simplify=str,
+                )
+                nav._detect_map_page_mode = Mock(return_value=MapPageDetection(
+                    MapPageMode.SANDBOX_LARGE_MAP, header_text=second,
+                ))
+                nav._click_map_return = Mock(return_value=None)
+                nav._wait_for_current_sandbox = Mock(
+                    return_value=NavigationResult(True, ScreenState.SANDBOX),
+                )
+                self.assertEqual(allowed, nav._close_field_map(nav._field_map_header()))
+                self.assertEqual(int(allowed), nav._click_map_return.call_count)
+
     def test_interrupted_map_return_reacquires_the_control_or_confirms_the_field(self):
         large = MapPageMode.SANDBOX_LARGE_MAP
         town = MapPageDetection(large, header_text="安全罗戴夫镇 普通")
         other = MapPageDetection(large, header_text="安全贫民区 普通")
+        battle = MapPageDetection(large, header_text="战斗Ι 血刻印量产设施 出现暗属性怪物")
+        noisy = replace(battle, header_text=battle.header_text + " 2")
         teleport = MapPageDetection(MapPageMode.DIRECT_TELEPORT)
-        for page, state, back_visible, success, clicked in (
-            (town, ScreenState.SANDBOX_MAP, True, True, True),
-            (town, ScreenState.SANDBOX_MAP, False, False, False),
-            (other, ScreenState.SANDBOX_MAP, True, False, False),
-            (MapPageDetection(MapPageMode.UNKNOWN), ScreenState.SANDBOX, False, True, False),
-            (MapPageDetection(MapPageMode.UNKNOWN), ScreenState.HOME, True, False, False),
-            (teleport, ScreenState.AREA_MAP, True, False, False),
+        unknown = MapPageDetection(MapPageMode.UNKNOWN)
+        for initial, page, state, back_visible, success, clicked in (
+            (town, town, ScreenState.SANDBOX_MAP, True, True, True),
+            (battle, noisy, ScreenState.SANDBOX_MAP, True, True, True),
+            (battle, noisy, ScreenState.SANDBOX_MAP, False, False, False),
+            (town, town, ScreenState.SANDBOX_MAP, False, False, False),
+            (town, other, ScreenState.SANDBOX_MAP, True, False, False),
+            (town, unknown, ScreenState.SANDBOX, False, True, False),
+            (town, unknown, ScreenState.HOME, True, False, False),
+            (town, teleport, ScreenState.AREA_MAP, True, False, False),
         ):
             with self.subTest(page=page, state=state, back_visible=back_visible):
                 frame = np.zeros((100, 200, 3), np.uint8)
                 nav = frame_navigator(frame)
-                nav._detect_map_page_mode = Mock(side_effect=[town, page])
+                nav._detect_map_page_mode = Mock(side_effect=[initial, page])
                 nav.classify = Mock(return_value=state)
                 nav.vision.match = Mock(side_effect=[
                     MatchResult(1, (10, 10), (5, 5)), MatchResult(1, (12, 11), (5, 5)),
@@ -1064,7 +1099,7 @@ class NavigationRecoveryTest(unittest.TestCase):
                 nav._wait_for_current_sandbox = Mock(
                     return_value=NavigationResult(True, ScreenState.SANDBOX),
                 )
-                self.assertEqual(success, nav._close_field_map("安全罗戴夫镇普通"))
+                self.assertEqual(success, nav._close_field_map(initial.header_text))
                 self.assertEqual([(14 / 200, 13 / 100)] if clicked else [], sent)
                 self.assertEqual(int(success), nav._wait_for_current_sandbox.call_count)
 

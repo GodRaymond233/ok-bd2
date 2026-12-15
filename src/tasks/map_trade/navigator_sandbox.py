@@ -145,6 +145,8 @@ from src.utils.calibration import FHD_1080
 from src.utils.image_utils import masked_zncc
 
 FIELD_NAV_MENU_REFERENCE_POINT = (288, 112)
+# 战斗区编号可能读成希腊字母 Ι 或罗马数字，须在通用文本过滤前保留编号。
+FIELD_MAP_NUMERALS = str.maketrans({"Ι": "I", "Ⅰ": "I", "Ⅱ": "II", "Ⅲ": "III"})
 ACTIVITY_EXIT_PICKER_ATTEMPTS = 4
 ACTIVITY_EXIT_PRESS_SECONDS = 0.3
 ACTIVITY_UPPER_BATTLE_EXIT = ("Q_ep3", "main_area", "battle_area_1")
@@ -1603,6 +1605,14 @@ class SandboxNavigationMixin:
             return ScreenState.SANDBOX_MAP
         return ScreenState.UNKNOWN
 
+    def _field_map_identity(self, text: str) -> str:
+        header = normalize_text(text.translate(FIELD_MAP_NUMERALS))
+        # OCR 偶尔在怪物提示后多读一位数字。地名和战斗区编号中的数字仍须一致。
+        match = re.fullmatch(r"(战斗.+出现.属性怪物)[0-9]", header)
+        if match and self._known_story_map_title_in_text(match[1]):
+            return match[1]
+        return header
+
     def _close_confirmed_map_page(
         self,
         expected_modes: set[MapPageMode],
@@ -1615,6 +1625,8 @@ class SandboxNavigationMixin:
 
         budget = self._loading_timeout() if timeout is None else max(0.0, float(timeout))
         end_at = monotonic() + budget
+        if field_header is not None:
+            field_header = self._field_map_identity(field_header)
         for attempt in range(2):
             frame = self.vision.capture()
             detection = self._detect_map_page_mode(frame)
@@ -1626,7 +1638,7 @@ class SandboxNavigationMixin:
                 )
             if detection.mode in expected_modes:
                 if detection.mode == MapPageMode.SANDBOX_LARGE_MAP:
-                    header = normalize_text(detection.header_text)
+                    header = self._field_map_identity(detection.header_text)
                     if (field_header is not None and header != field_header) or (
                         attempt and not self._known_story_map_title_in_text(header)
                     ):
@@ -1697,7 +1709,7 @@ class SandboxNavigationMixin:
                                     require_fresh_target=matched)
             return None
 
-        header = normalize_text(detection.header_text)
+        header = self._field_map_identity(detection.header_text)
         rejected = None
 
         def reread_back():
@@ -1705,7 +1717,7 @@ class SandboxNavigationMixin:
             fresh = self.vision.capture()
             page = self._detect_map_page_mode(fresh)
             if (page.mode == mode and self._known_story_map_title_in_text(header)
-                    and normalize_text(page.header_text) == header):
+                    and self._field_map_identity(page.header_text) == header):
                 target = self.vision.match(fresh, AREA_MAP_BACK_TEMPLATE)
                 if self.vision.passes(target, AREA_MAP_BACK_TEMPLATE):
                     return target.center[0] / fresh.shape[1], target.center[1] / fresh.shape[0]
@@ -3143,7 +3155,7 @@ class SandboxNavigationMixin:
         return {entry: points[0] for entry, points in candidates.items() if len(points) == 1}, texts
 
     def _field_map_header(self, frame=None) -> str:
-        return normalize_text(
+        return self._field_map_identity(
             self.vision.simplify(
                 self.vision.ocr_text(
                     self.vision.capture() if frame is None else frame,
@@ -3168,7 +3180,7 @@ class SandboxNavigationMixin:
             if monotonic() >= end_at:
                 detection = self._detect_map_page_mode(self.vision.capture())
                 return (
-                    normalize_text(detection.header_text)
+                    self._field_map_identity(detection.header_text)
                     if detection.mode == MapPageMode.SANDBOX_LARGE_MAP else None
                 )
             self.task.sleep(0.4)
