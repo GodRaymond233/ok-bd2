@@ -26,6 +26,11 @@ SETTLEMENT_ENTRY_REFERENCE_POINT = (165, 260)
 BACK_POINT = (0.09, 0.046)
 TITLE_ROI = (0.07, 0.005, 0.26, 0.065)
 TOP_BAR_ROI = (0.45, 0.018, 0.90, 0.072)
+ALLOWED_BALANCE_CAP_PAIRS = ((90, 120), (180, 60))
+RICE_FREE_CAPS, TORCH_FREE_CAPS = zip(*ALLOWED_BALANCE_CAP_PAIRS)
+FREE_BALANCE_RE = re.compile(
+    r"([0-9][0-9,.]*)/(" + "|".join(map(str, RICE_FREE_CAPS + TORCH_FREE_CAPS)) + r")(?![0-9])"
+)
 ROW_LABEL_ROI = (0.09, 0.09, 0.38, 0.90)
 
 ROW_HUNT = "狩猎场"
@@ -414,27 +419,32 @@ class SettlementScreen:
                 text = re.sub(r"\s*/\s*", "/", box.name.replace("／", "/"))
                 labels.append((text, x, y))
         labels.sort(key=lambda label: label[1])
-        pairs = {180: [], 60: []}
+        rice_hits, torch_hits = [], []
         base = []
-        for text, x, _ in labels:
-            for match in re.finditer(r"([0-9][0-9,.]*)/(180|60)(?![0-9])", text):
-                pairs[int(match[2])].append((int(re.sub(r"[,.]", "", match[1])), x))
+        for index, (text, x, _) in enumerate(labels):
+            for match in FREE_BALANCE_RE.finditer(text):
+                cap = int(match[2])
+                hits = rice_hits if cap in RICE_FREE_CAPS else torch_hits
+                hits.append((int(re.sub(r"[,.]", "", match[1])), cap, x, index, match.start()))
                 # OCR may merge the medicine count with the rice capsule.
-                if match[2] == "180" and match.start():
+                if cap in RICE_FREE_CAPS and match.start():
                     number = parse_amount(text[:match.start()].replace(".", ","))
                     if number is not None:
                         base.append(number)
-        if any(len(values) != 1 for values in pairs.values()):
+        if len(rice_hits) != 1 or len(torch_hits) != 1:
             return None
-        rice, torch = pairs[180][0], pairs[60][0]
-        if rice[1] > torch[1]:
+        rice, rice_cap, rice_x, rice_box, rice_pos = rice_hits[0]
+        torch, torch_cap, torch_x, torch_box, torch_pos = torch_hits[0]
+        if (rice_cap, torch_cap) not in ALLOWED_BALANCE_CAP_PAIRS:
+            return None
+        if not (rice_x < torch_x or (rice_box == torch_box and rice_pos < torch_pos)):
             return None
         for text, x, _ in labels:
-            if x < rice[1] and "/" not in text and ":" not in text:
+            if x < rice_x and "/" not in text and ":" not in text:
                 number = parse_amount(text.replace(".", ","))
                 if number is not None:
                     base.append(number)
-        result = {"rice": rice[0], "torch": torch[0]}
+        result = {"rice": rice, "torch": torch}
         if len(base) == 1:
             result["base"] = base[0]
         return result
@@ -445,7 +455,7 @@ class SettlementScreen:
 
     def torch_balance(self):
         pairs = [pair[0] for text, _, _ in self.labels_in(TOP_BAR_ROI)
-                 if (pair := parse_balance_pair(text)) is not None and pair[1] == 60]
+                 if (pair := parse_balance_pair(text)) is not None and pair[1] in TORCH_FREE_CAPS]
         return pairs[0] if len(pairs) == 1 else None
 
     @property
@@ -524,8 +534,9 @@ class SettlementScreen:
                 self.labels_in((0.835, 0.025, 0.94, 0.065)), key=lambda item: item[1]
             )
         )
-        cap = 60 if row == ROW_STONE else 180
-        m = re.fullmatch(rf"(\d+)/{cap}[|丨]?[+]([\d,]+(?:\.\d+)?[km]?)", value)
+        caps = TORCH_FREE_CAPS if row == ROW_STONE else RICE_FREE_CAPS
+        allowed = "|".join(map(str, caps))
+        m = re.fullmatch(rf"(\d+)/(?:{allowed})[|丨]?[+]([\d,]+(?:\.\d+)?[km]?)", value)
         if not m:
             return None
         reserve = m[2].replace(",", "")

@@ -1159,6 +1159,10 @@ class SettlementScreenTest(unittest.TestCase):
 
     def test_balances_pick_rice_and_torch_by_their_caps(self):
         for labels, expected in (
+            ([box("232.088", .65, .045), box("90/90", .74, .045), box("120/120", .82, .045)],
+             {"base": 232088, "rice": 90, "torch": 120}),
+            ([box("232,088 42/90", .70, .045), box("114/120", .82, .045)],
+             {"base": 232088, "rice": 42, "torch": 114}),
             ([box("64,926", .682, .028), box("210/180", .757, .028),
               box("60/60", .827, .028)], {"base": 64926, "rice": 210, "torch": 60}),
             ([box("3.054.669", .655, .045), box("180/180", .745, .045),
@@ -1170,8 +1174,19 @@ class SettlementScreenTest(unittest.TestCase):
                 view = screen(*labels, box("持有物资", .892, .028))
                 self.assertEqual(expected, view.resource_balances())
                 self.assertEqual((expected["rice"], expected["torch"]), view.balances())
+                self.assertEqual(expected["torch"], view.torch_balance())
+
+        for row, value, free in ((ROW_GOBLIN, "42/90", 42), (ROW_STONE, "114/120", 114)):
+            view = screen(box(row + "设置", .50, .30), box(value + "+1,234", .88, .045))
+            self.assertEqual((free, 1234), view.modal_resource())
 
     def test_balances_are_unreadable_without_both_pairs(self):
+        self.assertEqual((90, 120), screen(box("90/90 120/120", .78, .045)).balances())
+        self.assertIsNone(screen(box("120/120 90/90", .78, .045)).balances())
+        for labels in (("90/90", "60/60"), ("180/180", "120/120"), ("120/120", "90/90"),
+                       ("90/90", "90/90", "120/120"), ("90/90", "20/50")):
+            view = screen(*(box(t, .67 + i * .08, .045) for i, t in enumerate(labels)))
+            self.assertIsNone(view.balances())
         self.assertIsNone(screen(box("210/180", 0.757, 0.028)).balances())
 
     def test_row_ignores_the_dot_suffix_and_reads_the_count(self):
@@ -1251,6 +1266,9 @@ class BannerTest(unittest.TestCase):
         view = screen(box("180/180", 0.75, 0.045), box("60/60", 0.83, 0.045))
         view.frame[25:70, 400:1520] = (120, 20, 185)
         self.assertTrue(top_banner_present(view.frame))
+        self.assertIsNone(SettlementScreen(view.frame, [
+            box("90/90", .75, .045), box("120/120", .83, .045),
+        ]).balances())
         self.assertIsNone(view.balances())
         self.assertEqual(view.torch_balance(), 60)
         view = SettlementScreen(view.frame, [*view.boxes,
