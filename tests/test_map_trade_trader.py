@@ -387,11 +387,27 @@ class SaleLedgerTest(StageHistoryTestCase):
                 trader.vision.click_client.assert_not_called()
                 trader.task.operate_click.assert_not_called()
 
+    def test_mixed_sale_grid_waits_only_for_empty_frames(self):
+        for grid in ("料理/食材 食物 材料", "料理/食材 材料", "食物", "材料", ""):
+            trader = create_trader()
+            trader.task.sleep = Mock()
+            trader.task.log_info = Mock()
+            trader.refresh_shop_cartridge = Mock()
+            trader.vision.capture = Mock()
+            trader.vision.ocr_text = Mock(return_value=grid)
+            self.assertTrue(trader._ensure_cartridge_goods_loaded("S5"))
+            self.assertEqual(trader.task.sleep.call_count, 0 if grid else 2)
+            trader.refresh_shop_cartridge.assert_not_called()
+
     def test_failed_item_continues_only_from_a_clean_sale_list_without_pending_sales(self):
         entries = [CalendarEntry("兽肉", "S3"), CalendarEntry("海苔", "S13"),
                    CalendarEntry("辣椒素", "R3")]
         for pending, title, dialog, grid, expected in (
             (False, "出售", "", "食物 料理食材", 3),
+            (False, "出售", "", "料理/食材", 3),
+            (False, "出售", "", "食物", 3),
+            (False, "出售", "", "材料", 3),
+            (False, "出售", "", "", 1),
             (True, "出售", "", "食物 料理食材", 1),
             (False, "出售", "拥有 取消 出售", "食物 料理食材", 1),
             (False, "", "", "", 1),

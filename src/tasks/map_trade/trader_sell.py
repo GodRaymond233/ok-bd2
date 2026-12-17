@@ -42,8 +42,7 @@ from src.tasks.map_trade.trader_constants import (
     SALE_EMPTY_NAME_STABLE_HITS,
     SALE_FULL_PAGE_OCR_TARGET_HEIGHT,
     SALE_FULL_PAGE_OCR_TARGET_HEIGHTS,
-    SALE_GRID_FOOD_KEYWORD,
-    SALE_GRID_INGREDIENT_KEYWORD,
+    SALE_GRID_READY_KEYWORDS,
     SALE_ITEMS_GRID_REGION,
     SALE_MARKER_MIN_MARGIN,
     SALE_MARKER_SEARCH_WIDTH,
@@ -307,38 +306,16 @@ class SellFlowMixin:
             return len(SHOP_CARTRIDGE_ROW_INDEX)
 
     def _ensure_cartridge_goods_loaded(self, shop: str) -> bool:
-        """检查卡带商品列表是否只渲染了食物而遗漏料理食材，必要时切卡带刷新。"""
-        vision = self.vision
-        for attempt in range(2):
-            frame = vision.capture()
-            text = vision.ocr_text(
-                frame,
-                f"卡带{shop}商品区",
-                relative_roi=SALE_ITEMS_GRID_REGION,
+        for attempt in range(3):
+            if attempt:
+                self.task.sleep(0.4)
+            text = self.vision.ocr_text(
+                self.vision.capture(), f"卡带{shop}商品区", relative_roi=SALE_ITEMS_GRID_REGION,
             )
             normalized = normalize_text(text)
-            has_food = SALE_GRID_FOOD_KEYWORD in normalized
-            has_ingredient = SALE_GRID_INGREDIENT_KEYWORD in normalized
-            if has_food and has_ingredient:
-                self.task.log_info(f"卖：卡带{shop}商品列表已完整加载（含料理食材）。")
+            if any(keyword in normalized for keyword in SALE_GRID_READY_KEYWORDS):
+                self.task.log_info(f"卖：卡带{shop}已识别商品列表。")
                 return True
-            if has_food and not has_ingredient:
-                if attempt == 0:
-                    self.task.log_info(
-                        f"卖：卡带{shop}仅检测到食物未显示料理食材，执行相邻卡带切换刷新。"
-                    )
-                    if not self.refresh_shop_cartridge(shop):
-                        self.task.log_warning(
-                            f"卖：卡带{shop}商品列表刷新失败，未确认已返回目标卡带，停止出售。"
-                        )
-                        return False
-                    continue
-                else:
-                    self.task.log_info(
-                        f"卖：卡带{shop}刷新后仍未检测到料理食材，继续尝试出售。"
-                    )
-                    return True
-            self.task.sleep(0.4)
         return True
 
     def _sell_resolved_entries(self, entries: list[CalendarEntry]) -> bool:
@@ -408,7 +385,7 @@ class SellFlowMixin:
         grid = self._normal(self.vision.ocr_text(
             frame, "出售继续商品区", relative_roi=SALE_ITEMS_GRID_REGION,
         ))
-        return ("出售" in title and SALE_GRID_INGREDIENT_KEYWORD in grid
+        return ("出售" in title and any(keyword in grid for keyword in SALE_GRID_READY_KEYWORDS)
                 and not any(word in dialog for word in ("拥有", "可购买", "取消", "确认", "确定")))
 
     def _sale_date_current(self) -> bool:
@@ -1239,8 +1216,7 @@ class SellFlowMixin:
                     keyword in normalized_full
                     for keyword in (
                         "出售",
-                        SALE_GRID_FOOD_KEYWORD,
-                        SALE_GRID_INGREDIENT_KEYWORD,
+                        *SALE_GRID_READY_KEYWORDS,
                         "背包",
                     )
                 )
