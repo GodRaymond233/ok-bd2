@@ -250,11 +250,28 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if ready is None:
             return self._stop("未确认免费米饭和火把，稍后可重试")
         view, balances = ready
+        missing_on_clear = []
         for row in HUNT_ROWS:
             if not self._set_count(row, 0):
+                current = self._read()
+                if current.settlement_page and current.row_state(row) == "missing":
+                    missing_on_clear.append(row)
+                    continue
                 return self._stop(f"{row} 未确认归零")
         cleared = self._read()
         cleared, clear_cost = self._read_costs(cleared)
+        if missing_on_clear:
+            has_visible = any(cleared.row_state(row) != "missing" for row in HUNT_ROWS)
+            zero_resources = (
+                cleared.button_enabled is False
+                or (
+                    clear_cost is not None
+                    and clear_cost.get("rice", 0) == 0
+                    and clear_cost.get("torch", 0) == 0
+                )
+            )
+            if not (cleared.settlement_page and has_visible and zero_resources):
+                return self._stop(f"{missing_on_clear[0]} 未确认归零")
         baseline = {k: v for k, v in (clear_cost or {}).items() if k == "base"}
         self.info_set("每日结算米饭", str(balances[0]))
         self.info_set("每日结算火把", str(balances[1]))
@@ -926,14 +943,30 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             for row in HUNT_ROWS
         }
 
+    def _counts_match(self, view, expected, costs):
+        observed = self._counts(view)
+        if observed == expected:
+            return True
+        if costs is None or not any(view.row_state(row) != "missing" for row in expected):
+            return False
+        # 新版本重绘列表时可能将 0 次且无剩余免费资源的行移出首屏（missing）；
+        # 仅在页脚费用已读出并吻合预期消耗（外部同步校验）时允许计划为 0 的缺失行视为 0。
+        return all(
+            observed.get(row) == want
+            or (want == 0 and observed.get(row) is None and view.row_state(row) == "missing")
+            for row, want in expected.items()
+        )
+
     def _finished(self, view):
+        states = {row: view.row_state(row) for row in HUNT_ROWS}
         return (
             view.settlement_page
             and view.button_enabled is False
+            and any(state != "missing" for state in states.values())
             and all(
-                view.row_state(row) in ("done", "locked")
-                or (view.row_state(row) == "active" and view.row_count(row) == 0)
-                for row in HUNT_ROWS
+                state in ("done", "locked", "missing")
+                or (state == "active" and view.row_count(row) == 0)
+                for row, state in states.items()
             )
         )
 
@@ -983,7 +1016,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     view.settlement_page
                     and before is not None
                     and rice_cost <= before[0] and torch_cost <= before[1]
-                    and self._counts(view) == counts
+                    and self._counts_match(view, counts, costs)
                     and view.button_enabled is True
                     and all(
                         not part or clean_sublabel(part) in clean_sublabel(view.row_sublabel(row))
@@ -1171,11 +1204,26 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if (recovering and phase in ("armed", "submitted")
                 and after is not None and len(before) == 2):
             unchanged = all(a >= b for a, b in zip(after, before))
-            active = ((bool(targets) and all(view.row_state(row) == "active" for row in targets))
-                      or (base_only and view.button_enabled is True
-                          and self._counts(view) == data["rows"]))
+            rows = data.get("rows", {})
             counts = self._counts(view)
-            if unchanged and active and (counts == data.get("rows") or all(
+            same_rows = bool(rows) and (
+                counts == rows
+                or (
+                    any(view.row_state(row) != "missing" for row in rows)
+                    and all(
+                        counts.get(row) == want
+                        or (
+                            want == 0
+                            and counts.get(row) is None
+                            and view.row_state(row) == "missing"
+                        )
+                        for row, want in rows.items()
+                    )
+                )
+            )
+            active = ((bool(targets) and all(view.row_state(row) == "active" for row in targets))
+                      or (base_only and view.button_enabled is True and same_rows))
+            if unchanged and active and (same_rows or all(
                 counts.get(row) == 0 for row in targets
             )):
                 # 原页面可能还停在提交前的最后一帧。只有重新入页后才能认定未执行。

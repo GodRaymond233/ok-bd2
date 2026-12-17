@@ -581,6 +581,83 @@ class SettlementFlowTest(unittest.TestCase):
                     self.assertEqual({}, self.record)
         self.task._cancel_paid_prompt.assert_called_once()
 
+    def test_hidden_zero_rows_rely_on_footer_costs_and_keep_guards(self):
+        rice = {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: 0}
+        torch = (("光明洞穴", "极难"), 20, 120)
+        self.task.config["每日结算执行等待秒数"] = 0
+        self.task._reconcile_settlement = Mock(return_value=True)
+        for states, counts, costs, plan_rice, plan_torch, succeeds in (
+            ({ROW_HUNT: "active", ROW_GOBLIN: "active", ROW_SLIME: "missing", ROW_STONE: "active"},
+             {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: None, ROW_STONE: 20},
+             {"rice": 90, "torch": 120, "base": 30}, rice, torch, True),
+            ({ROW_HUNT: "active", ROW_GOBLIN: "active", ROW_SLIME: "missing", ROW_STONE: "active"},
+             {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: None, ROW_STONE: 20},
+             None, rice, torch, False),
+            ({ROW_HUNT: "active", ROW_GOBLIN: "active", ROW_SLIME: "missing", ROW_STONE: "active"},
+             {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: None, ROW_STONE: 20},
+             {"rice": 96, "torch": 120, "base": 30}, rice, torch, False),
+            ({ROW_HUNT: "active", ROW_GOBLIN: "active", ROW_SLIME: "active", ROW_STONE: "active"},
+             {ROW_HUNT: 1, ROW_GOBLIN: 14, ROW_SLIME: None, ROW_STONE: 20},
+             {"rice": 90, "torch": 120, "base": 30}, rice, torch, False),
+            ({ROW_HUNT: "active", ROW_GOBLIN: "missing", ROW_SLIME: "active", ROW_STONE: "active"},
+             {ROW_HUNT: 1, ROW_GOBLIN: None, ROW_SLIME: 0, ROW_STONE: 20},
+             {"rice": 90, "torch": 120, "base": 30}, rice, torch, False),
+            (dict.fromkeys((*RICE_ROWS, ROW_STONE), "missing"),
+             dict.fromkeys((*RICE_ROWS, ROW_STONE), None),
+             {"base": 30}, dict.fromkeys(RICE_ROWS, 0), (None, 0, 0), False),
+        ):
+            with self.subTest(states=states, costs=costs):
+                self.record.clear()
+                view = Mock(settlement_page=True, paid=False, button=(.8, .95), button_enabled=True)
+                view.balances.return_value = (90, 120)
+                view.row_state.side_effect = states.get
+                view.row_count.side_effect = counts.get
+                view.row_sublabel.return_value = "光明洞穴极难"
+                self.task._read.return_value = view
+                self.task._stable_balances = lambda _: (view, (90, 120))
+                self.task._costs = lambda _: costs
+                self.task.operate_click.reset_mock()
+                self.assertEqual(
+                    succeeds,
+                    self.task._one_click((90, 120), plan_rice, plan_torch, {"base": 30}),
+                )
+                self.assertEqual(int(succeeds), self.task.operate_click.call_count)
+
+        partial_done = Mock(settlement_page=True, button_enabled=False)
+        partial_done.row_state.side_effect = {
+            ROW_HUNT: "done", ROW_GOBLIN: "done", ROW_SLIME: "missing", ROW_STONE: "done",
+        }.get
+        self.assertTrue(self.task._finished(partial_done))
+        all_missing = Mock(settlement_page=True, button_enabled=False)
+        all_missing.row_state.return_value = "missing"
+        self.assertFalse(self.task._finished(all_missing))
+
+        for clear_cost, enabled, ok in (
+            ({"base": 30}, True, True),
+            (None, False, True),
+            ({"base": 30, "rice": 6}, True, False),
+            (None, True, False),
+        ):
+            with self.subTest(clear_cost=clear_cost, enabled=enabled):
+                view = Mock(settlement_page=True, paid=False, button_enabled=enabled)
+                view.row_state.side_effect = {
+                    ROW_HUNT: "active", ROW_GOBLIN: "active",
+                    ROW_SLIME: "missing", ROW_STONE: "active",
+                }.get
+                self.task._enter_settlement = Mock(return_value=view)
+                self.task._top = lambda v: v
+                self.task._stable_balances = Mock(return_value=(view, (90, 120)))
+                self.task._set_count = Mock(side_effect=lambda r, _c: r != ROW_SLIME)
+                self.task._read.return_value = view
+                self.task._read_costs = Mock(return_value=(view, clear_cost))
+                self.task._spend_rice = Mock(
+                    return_value={ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
+                )
+                self.task._spend_torches = Mock(return_value=(None, 0, 0))
+                self.task._one_click = Mock(return_value=True)
+                self.task._return_home = Mock(return_value=True)
+                self.assertEqual(ok, self.task._run_settlement())
+
     def test_unsent_submission_refreshes_durable_baseline_before_second_dispatch(self):
         rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
         view = Mock(settlement_page=True, paid=False, button=(.8, .95), button_enabled=True)
