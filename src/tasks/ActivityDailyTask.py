@@ -14,6 +14,8 @@ from src.utils.activity_screen import (
     ACTIVITY_DESCRIPTION,
     ADVANCE_STEP,
     AP_COUNTER,
+    DEFEAT_FALLBACK_RETRY,
+    DEFEAT_FALLBACK_TITLE,
     FREE_AP_SWITCH,
     HOME_BANNER_ROI,
     MODES,
@@ -35,6 +37,9 @@ STAGE_SINGLE_DIGIT_CROP = (0.137, 0.147, 0.019)
 STAGE_TWO_DIGIT_CROP = (0.128, 0.1535, 0.023)
 STAGE_DIGIT_MIN_CONFIDENCE = 0.88
 ACKNOWLEDGED_AP_DAY = "已人工核对的活动AP日期"
+DEFEAT_FALLBACK_PATTERN = (
+    r"[^a-z0-9\u4e00-\u9fff]*(?:战败|战斗失败|未能通关|defeat)[^a-z0-9\u4e00-\u9fff]*"
+)
 
 
 def _activity_cycle():
@@ -741,6 +746,7 @@ class ActivityDailyTask(BaseBD2Task):
         # Inspect a recovered result for one navigation budget, not a fresh battle chain.
         deadline = monotonic() + max(60, 240 * amount + 60 - elapsed)
         previous = stable_since = unknown_since = None
+        defeat_calm = 0
         defeated = bool(evidence.get("defeated"))
         while monotonic() < deadline and str(_activity_cycle()) == cycle:
             view = self._read_activity()
@@ -751,15 +757,20 @@ class ActivityDailyTask(BaseBD2Task):
                     self.operate_click(*cancel, name="取消资源购买", after_sleep=.5,
                                        require_fresh_target=True)
                 return self._stop("自动战斗资源提示，扣款仍待核对")
-            result = view.advance_result
-            defeat_back = getattr(view, "advance_defeat", None)
-            if not defeat_back and (view.find(r"战败|战斗失败|未能通关|defeat", (0, 0, 1, 1))[1]
-                    or (not result and view.find("重新挑战", (.45, .85, .99, .99))[1])):
-                return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
             progress = view.advance_progress
             running = view.advancing
             if progress:
                 self.info_set("活动推关进度", f"{progress[0]} / {progress[1]}")
+            result = view.advance_result
+            defeat_back = getattr(view, "advance_defeat", None)
+            if not running and not defeat_back and (
+                    view.find(DEFEAT_FALLBACK_PATTERN, DEFEAT_FALLBACK_TITLE)[1]
+                    or (not result and view.find("重新挑战", DEFEAT_FALLBACK_RETRY)[1])):
+                defeat_calm += 1
+                if defeat_calm >= 2:
+                    return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
+            else:
+                defeat_calm = 0
             if result or defeat_back:
                 outcome = "战败" if defeat_back else "胜利"
                 first, last = evidence["stage"], min(15, evidence["stage"] + amount - 1)

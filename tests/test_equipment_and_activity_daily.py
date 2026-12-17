@@ -1491,6 +1491,114 @@ class ActivityFlowTest(unittest.TestCase):
                 if accepted:
                     self.assertFalse(view.loading)
 
+    def test_advancing_and_defeat_fallback_ignore_battle_copy_victory_retry_and_fade_flash(self):
+        # BUG-20261217-04: skill cut-in splits bottom-left auto-battle copy into an isolated
+        # "战败" box while "结束自动战斗" stays at bottom-right; victory also shows bottom-right
+        # "重新挑战".
+        cutin_both = activity_screen((
+            ("自动战斗进行中：", .0849, .8704),
+            ("自动进行下一场战", .0875, .8981),
+            ("战败", .1812, .8963),
+            ("结束自动战斗", .9187, .9245),
+        ), fill=180)
+        cutin_right_only = activity_screen((
+            ("战败", .1812, .8963),
+            ("结束自动战斗", .9187, .9245),
+        ), fill=180)
+        cutin_bottom_only = activity_screen((("战败", .1812, .8963),), fill=180)
+        auto_short = activity_screen((("自动战斗中", .12, .89),), fill=180)
+        self.assertTrue(cutin_both.advancing)
+        self.assertTrue(cutin_right_only.advancing)
+        self.assertTrue(auto_short.advancing)
+        self.assertFalse(cutin_bottom_only.advancing)
+        self.assertIsNone(activity_screen((
+            ("DEFEAT", .4984, .4616),
+            ("返回", .4542, .9194),
+            ("重新挑战", .5536, .9185),
+            ("结束自动战斗", .9187, .9245),
+        ), fill=219).advance_defeat)
+
+        victory = activity_screen((
+            ("VICTORY", .7672, .0644),
+            ("MISSION COMPLETED", .7620, .1333),
+            ("普通战斗15", .8177, .1801),
+            ("0/5", .9193, .0514),
+            ("返回", .8198, .9319),
+            ("重新挑战", .9141, .9319),
+        ), fill=180)
+        victory_partial = activity_screen((
+            ("VICTORY", .7672, .0644),
+            ("返回", .8198, .9319),
+            ("重新挑战", .9141, .9319),
+        ), fill=180)
+        defeat_fade = activity_screen((("DEFEAT!", .4990, .4625),), fill=100)
+        defeat_ready = activity_screen((
+            ("DEFEAT", .4990, .4625),
+            ("返回", .4536, .9185),
+            ("重新挑战", .5526, .9185),
+            ("3/5", .9187, .0523),
+        ), fill=219)
+        defeat_retry_only = activity_screen((("重新挑战", .5526, .9185),), fill=180)
+
+        for scenario, intro, end_screen, tail_ap, expected_state in (
+            (
+                "cutin_split_defeat",
+                [cutin_both, cutin_right_only, cutin_bottom_only],
+                victory,
+                0,
+                "done",
+            ),
+            (
+                "victory_partial_retry",
+                [victory_partial, victory_partial, victory_partial],
+                victory,
+                0,
+                "done",
+            ),
+            ("defeat_fade_then_ready", [defeat_fade], defeat_ready, 3, "deferred"),
+            ("persistent_defeat_title", [defeat_fade, defeat_fade], defeat_fade, 3, "pending"),
+            (
+                "persistent_center_retry",
+                [defeat_retry_only, defeat_retry_only],
+                defeat_retry_only,
+                3,
+                "pending",
+            ),
+        ):
+            with self.subTest(scenario=scenario), isolated_stage_history():
+                task = self.task()
+                tick, clicked = [0.0], []
+                task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+                task._ap = Mock(return_value=(tail_ap, 5))
+                spent = activity_battle(NORMAL, 15, tail_ap)
+                spent.quick_button = lambda: (True, (.58, .92))
+                frames = iter(intro)
+
+                def read():
+                    if clicked:
+                        return spent
+                    return next(frames, end_screen)
+
+                task._read_activity = read
+                task.operate_click.side_effect = lambda *point, **_: clicked.append(point)
+                evidence = dict(mode=NORMAL, stage=11, before=5, capacity=5, amount=5, advance=True)
+                run_history.save_stage(
+                    task, ADVANCE_STEP, "pending", scope=CYCLE, evidence=evidence
+                )
+                with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                    ok = task._wait_advance(evidence, CYCLE, step=ADVANCE_STEP)
+                record = run_history.read_stage(task, ADVANCE_STEP)
+                self.assertEqual(expected_state == "done", ok)
+                self.assertEqual(expected_state, record["state"])
+                if scenario == "defeat_fade_then_ready":
+                    self.assertTrue(record["evidence"]["defeated"])
+                    self.assertEqual([(.4536, .9185)], clicked)
+                elif expected_state == "pending":
+                    self.assertEqual([], clicked)
+                    self.assertEqual(1.0, tick[0])
+                else:
+                    self.assertEqual([(.8198, .9319)], clicked)
+
     def test_defeat_reconciles_pending_and_preserves_remaining_ap_across_restart(self):
         for scenario in ("partial", "first", "tail", "zero", "restart", "unreadable",
                          "out_of_range", "unresponsive", "unknown_list"):

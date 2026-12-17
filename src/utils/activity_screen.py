@@ -29,6 +29,8 @@ RESULT_FOOTER = (0.38, 0.85, 0.62, 0.98)
 DEFEAT_TITLE = (0.35, 0.36, 0.65, 0.58)
 DEFEAT_BACK = (0.36, 0.87, 0.53, 0.97)
 DEFEAT_RETRY = (0.48, 0.87, 0.65, 0.97)
+DEFEAT_FALLBACK_TITLE = (0.0, 0.0, 1.0, 0.82)
+DEFEAT_FALLBACK_RETRY = (0.45, 0.85, 0.72, 0.99)
 
 
 class ActivityScreen:
@@ -295,10 +297,17 @@ class ActivityScreen:
 
     @cached_property
     def advancing(self):
-        return bool(self.advance_progress or any(
-            "自动战斗进行中" in text or "结束自动战斗" in text or "停止自动战斗" in text
-            for text, (x, y) in self.labels if 0 < x < .52 and .68 < y < .99
-        ))
+        return bool(
+            self.advance_progress
+            or any(
+                .68 < y < .99
+                and (
+                    (0 < x < .52 and ("自动战斗进行中" in text or "自动战斗中" in text))
+                    or (0 < x < 1 and ("结束自动战斗" in text or "停止自动战斗" in text))
+                )
+                for text, (x, y) in self.labels
+            )
+        )
 
     @cached_property
     def advance_result(self):
