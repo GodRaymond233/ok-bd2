@@ -20,7 +20,7 @@ EQUIPMENT_MODE_KEY = "装备模式"
 DISMANTLE_MODE = "一键分解"
 ENHANCE_MODE = "一键强化并自动分解"
 ENHANCE_BUDGET = "强化金币上限"
-ENHANCE_ITEM_LIMIT = "强化件数上限"
+DEFAULT_ENHANCE_BUDGET = 20000
 _INTEGER = r"(?:\d{1,3}(?:[,，]\d{3})+|\d+)"
 REFINE_MODE_KEY = "精炼筛选模式"
 REFINE_MODE_RANDOM = "随机精炼（24分以下）"
@@ -316,8 +316,9 @@ class EquipmentScreen:
         ]
         if not strip.size:
             return None, None
-        gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
-        count, _, stats, centers = cv2.connectedComponentsWithStats((gray >= 162).astype(np.uint8))
+        hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+        white = (hsv[:, :, 1] < 65) & (hsv[:, :, 2] >= 162)
+        count, _, stats, centers = cv2.connectedComponentsWithStats(white.astype(np.uint8))
         knobs = [
             centers[i]
             for i in range(1, count)
@@ -334,31 +335,18 @@ class EquipmentScreen:
             return True, (x, y)
         return None, None
 
-    def cap_slider(self):
-        minus, preset = self.row_control("金额上限", r"[-−]100[,，]?000", 0.41, 0.49, 0.025, 0.079)
-        row = self.enhance_row("金额上限")
-        if not minus:
-            return None
-        h, w = self.frame.shape[:2]
-        y = round(row[1] * h)
-        left = round((preset[0] - 0.025) * w)
-        line = self.frame[y, left : round(0.665 * w), :3]
-        bright = np.flatnonzero(np.min(line, axis=1) > 155)
-        if len(bright) < 0.012 * w:
-            return None
-        # Drag the filled track's handle to its left stop. Read the amount again after release.
-        return (
-            (left + int(bright[-1]) - round(0.007 * w), y),
-            (left + int(bright[0]) - round(0.008 * w), y),
+    @property
+    def fixed_enhancement(self):
+        return self.enhance_switch()[0] is True and any(
+            "固定次数" in text for text, _, _ in self.labels
         )
 
     def enhance_quote(self, count, cap):
         if (
             self.enhance_total != count
-            or self.enhance_switch()[0] is not True
+            or not self.fixed_enhancement
             or self.row_amount("单个目标强化值") != 1
             or self.row_amount("已选择装备", 0.016, 0.05) != count
-            or not any("固定次数" in text for text, _, _ in self.labels)
         ):
             return None
         quote = self.row_amount("已选择装备", 0.050, 0.092)

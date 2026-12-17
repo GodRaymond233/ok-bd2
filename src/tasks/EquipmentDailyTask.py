@@ -13,13 +13,13 @@ from src.tasks import run_history
 from src.tasks.BaseBD2Task import TEMPLATE_DIR, BaseBD2Task
 from src.tasks.equipment_daily import (
     BACKPACK_BACK_POINT,
+    DEFAULT_ENHANCE_BUDGET,
     DISMANTLE_GRADE_FILES,
     DISMANTLE_MODE,
     DISMANTLE_SKIPPED,
     DISMANTLE_STEP,
     DISMANTLE_TARGET_GRADES,
     ENHANCE_BUDGET,
-    ENHANCE_ITEM_LIMIT,
     ENHANCE_MODE,
     EQUIPMENT_DAILY_NAME,
     EQUIPMENT_DAILY_OWNER,
@@ -73,8 +73,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                 "启用": True,
                 REFINE_MODE_KEY: REFINE_MODE_RANDOM,
                 EQUIPMENT_MODE_KEY: DISMANTLE_MODE,
-                ENHANCE_BUDGET: 0,
-                ENHANCE_ITEM_LIMIT: 1,
+                ENHANCE_BUDGET: DEFAULT_ENHANCE_BUDGET,
             }
         )
         self.config_type[EQUIPMENT_MODE_KEY] = {
@@ -82,9 +81,8 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             "options": [DISMANTLE_MODE, ENHANCE_MODE],
         }
         self.config_description[ENHANCE_BUDGET] = (
-            "一键强化并自动分解的金币上限。设为正整数才可执行。"
+            "仅强化并自动分解一件未锁定、未装备的 N/R 装备。金币上限填 0 时使用默认 20000。"
         )
-        self.config_description[ENHANCE_ITEM_LIMIT] = "每次最多选择的未锁定、未装备 N/R 件数。"
         self.config_description.update(
             {
                 REFINE_MODE_KEY: (
@@ -110,11 +108,11 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         screen = EquipmentScreen(frame, boxes)
         if screen.enhance_total is not None:
             digits = []
-            for label in ("单个目标强化值", "强化尝试次数"):
+            for label in ("单个目标强化值", "已选择装备"):
                 row = screen.enhance_row(label)
                 if not row or screen.row_amount(label) is not None:
                     continue
-                # 单独的 1 容易漏检。只复读本帧标签下方，避开右侧滑块和下方的“最多300”。
+                # 单独的 1 容易漏检。只复读本帧标签下方，避开右侧滑块和下方的报价。
                 values = self._quick_vision().ocr_boxes(
                     frame, label, relative_roi=(0.305, row[1] + 0.012, 0.38, row[1] + 0.041),
                     target_height=0, ocr_scale=4, minimum_threshold=0.55, raise_on_error=True,
@@ -272,11 +270,11 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         ]
         return cv2.resize(grid, (160, 120), interpolation=cv2.INTER_AREA).astype(np.int16)
 
-    def _scroll_to_bottom(self, screen, is_expected_page):
+    def _scroll_to_bottom(self, screen, is_expected_page, *, max_scrolls=24):
         stable_frames = 0
         scrolled = False
         previous = self._grid_sample(screen.frame)
-        for _ in range(24):
+        for _ in range(max_scrolls):
             rows = grid_blank_rows(screen.frame)
             if rows and rows[-1]:
                 # 可见的最后一行已经是空格子：装备列表到底了（整页空也一样）。
@@ -336,6 +334,11 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             screen = self._read_equipment()
             if not unselected_page(screen):
                 return None
+        return self._scan_up(
+            screen, inventory, unselected_page, self._pick_visible_dismantle, settle
+        )
+
+    def _scan_up(self, screen, inventory, unselected_page, pick, settle=0.0):
         rows = (inventory[1] + GRID_COLUMNS - 1) // GRID_COLUMNS
         max_scrolls = rows * 4
         stable_scrolls = 0
@@ -344,7 +347,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             candidate_frame = screen.frame
             grid = self._grid_sample(candidate_frame)
             saw_equipment = saw_equipment or not all(grid_blank_rows(candidate_frame))
-            picked = self._pick_visible_dismantle(screen, inventory)
+            picked = pick(screen, inventory)
             if picked is not False:
                 return picked
             if saw_equipment and stable_scrolls >= 2:
@@ -589,60 +592,55 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             self.info_set("强化失败后退出背包", "成功" if left else "未确认")
         return ENHANCE_ENTRY_FAILED
 
-    def _select_enhancement(self, inventory, limit, cycle=None):
+    def _select_enhancement(self, inventory, cycle=None):
         screen = self._enter_enhancement(inventory, cycle or equipment_daily_cycle())
         if screen is ENHANCE_ENTRY_FAILED or screen is None:
             return screen
-        selected = []
-        previous_grid = None
-        scrolls = 0
-        max_scrolls = (inventory.inventory[1] + GRID_COLUMNS - 1) // GRID_COLUMNS
-        while screen is not None:
-            grid = self._grid_sample(screen.frame)
-            points = self._eligible_enhancement_items(screen)
-            if not points:
-                if selected:
-                    break
-                if previous_grid is not None and np.abs(grid - previous_grid).mean() < 0.7:
-                    return DISMANTLE_SKIPPED
-                if scrolls >= max_scrolls:
-                    return None
-                scrolls += 1
-                previous_grid = grid
-                self.scroll_client((0.70, 0.62), -1, after_sleep=0.7)
-                screen = self._wait_equipment(lambda s: s.enhance_selection_count == 0)
-                continue
-            grade, point = points[0]
-            fresh = self._read_equipment()
-            if (
-                fresh.enhance_selection_count != len(selected)
-                or fresh.inventory not in (None, inventory.inventory)
-                or np.abs(self._grid_sample(fresh.frame) - grid).mean() >= 0.7
-                or (grade, point) not in self._eligible_enhancement_items(fresh)
-            ):
-                return None
-            self.operate_click(
-                *point,
-                name=f"选择未锁定未装备的 {grade} 级装备",
-                after_sleep=0.5,
-                require_fresh_target=True,
-            )
-            selected.append((grade, point))
-            screen = self._wait_equipment(
-                lambda s: (
-                    s.enhance_selection_count == len(selected)
-                    and all(s.enhance_mark(p) for _, p in selected)
-                )
-            )
-            if len(selected) == limit:
-                break
-        if screen is None or not selected:
+        before = inventory.inventory
+
+        def unselected(view):
+            return view.enhance_selection_count == 0 and view.inventory in (None, before)
+
+        if not unselected(screen):
+            return None
+        picked = self._pick_visible_enhancement(screen, before)
+        if picked is not False:
+            return picked
+        rows = (before[1] + GRID_COLUMNS - 1) // GRID_COLUMNS
+        screen = self._scroll_to_bottom(screen, unselected, max_scrolls=max(24, rows // 6 + 8))
+        if screen is None:
+            return None
+        return self._scan_up(screen, before, unselected, self._pick_visible_enhancement)
+
+    def _pick_visible_enhancement(self, screen, inventory):
+        points = self._eligible_enhancement_items(screen)
+        if not points:
+            return False
+        grade, point = points[0]
+        grid = self._grid_sample(screen.frame)
+        fresh = self._read_equipment()
+        if (
+            fresh.enhance_selection_count != 0
+            or fresh.inventory not in (None, inventory)
+            or np.abs(self._grid_sample(fresh.frame) - grid).mean() >= 0.7
+            or (grade, point) not in self._eligible_enhancement_items(fresh)
+        ):
+            return None
+        self.operate_click(
+            *point, name=f"选择未锁定未装备的 {grade} 级装备",
+            after_sleep=0.5, require_fresh_target=True,
+        )
+        screen = self._wait_equipment(
+            lambda s: s.enhance_selection_count == 1 and s.inventory in (None, inventory)
+            and s.enhance_mark(point)
+        )
+        if screen is None:
             return None
         check = dismantle_check_point(screen.frame)
         if check is None:
             return None
         self.operate_click(*check, name="核对强化选择", after_sleep=0.5, require_fresh_target=True)
-        return [grade for grade, _ in selected]
+        return [grade]
 
     def _eligible_enhancement_items(self, screen):
         frame = screen.frame
@@ -658,77 +656,64 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             if unprotected_gear(screen.frame, point) and not screen.enhance_mark(point)
         ]
 
-    def _set_enhancement_limits(self, count, cap):
-        def off(view):
-            return view.enhance_total == count and view.enhance_switch()[0] is False
-
-        screen = self._wait_equipment(off)
-        for label in ("单个目标强化值", "强化尝试次数"):
-            if screen is None:
-                return None
-            if screen.row_amount(label) == 1:
-                continue
+    def _set_enhancement_limits(self, cap):
+        screen = self._wait_equipment(
+            lambda s: s.enhance_total == 1 and s.enhance_switch()[0] is not None
+        )
+        if screen is None:
+            return None
+        enabled, switch = screen.enhance_switch()
+        if not enabled:
+            self.operate_click(
+                *switch, name="启用强化后自动分解", after_sleep=0.5, require_fresh_target=True
+            )
+        screen = self._wait_equipment(lambda s: s.enhance_total == 1 and s.fixed_enhancement)
+        if screen is None:
+            return None
+        label = "单个目标强化值"
+        if screen.row_amount(label) != 1:
             _, point = screen.row_control(label, "min", 0.41, 0.49, 0.025, 0.079)
             if not point:
                 return None
             self.operate_click(
                 *point, name=f"{label} MIN", after_sleep=0.35, require_fresh_target=True
             )
-            screen = self._wait_equipment(lambda s: off(s) and s.row_amount(label) == 1)
-        if screen is None or screen.row_amount("金额上限") is None:
-            return None
-        if screen.row_amount("金额上限") > cap:
-            slider = screen.cap_slider()
-            if not slider:
-                return None
-            self.drag_client(*slider, after_sleep=0.5)
-            screen = self._wait_equipment(
-                lambda s: (
-                    off(s)
-                    and s.row_amount("金额上限") is not None
-                    and s.row_amount("金额上限") <= cap
-                )
+        return self._wait_equipment(lambda s: s.enhance_quote(1, cap) is not None)
+
+    def _cancel_enhancement(self):
+        screen = self._read_equipment()
+        if screen.enhance_total != 1:
+            return
+        _, cancel = screen.find("取消", (0.38, 0.60, 0.49, 0.90))
+        if cancel:
+            self.operate_click(*cancel, name="取消强化", after_sleep=0.5, require_fresh_target=True)
+            selection = self._wait_equipment(
+                lambda s: s.enhance_total is None and s.enhance_selection_count is not None
+                and not s.enhance_row("强化设置")
             )
-        if screen and screen.row_amount("金额上限") == 0 and cap >= 10000:
-            _, plus = screen.row_control("金额上限", r"\+10[,，]?000", 0.55, 0.62, 0.025, 0.079)
-            if not plus:
-                return None
-            self.operate_click(
-                *plus, name="设置强化金币上限", after_sleep=0.35, require_fresh_target=True
-            )
-            screen = self._wait_equipment(lambda s: off(s) and s.row_amount("金额上限") == 10000)
-        if (
-            screen is None
-            or screen.row_amount("单个目标强化值") != 1
-            or screen.row_amount("强化尝试次数") != 1
-            or screen.row_amount("金额上限") is None
-            or screen.row_amount("金额上限") > cap
-        ):
-            return None
-        _, switch = screen.enhance_switch()
-        self.operate_click(
-            *switch, name="启用强化后自动分解", after_sleep=0.5, require_fresh_target=True
-        )
-        return self._wait_equipment(lambda s: s.enhance_quote(count, cap) is not None)
+            if selection is not None:
+                self._leave_selection_page(selection)
 
     def _enhance_once(self, inventory, cycle, attempt):
-        cap, limit = self.config.get(ENHANCE_BUDGET), self.config.get(ENHANCE_ITEM_LIMIT, 1)
-        if type(cap) is not int or cap <= 0 or type(limit) is not int or limit <= 0:
-            self.info_set(ENHANCE_MODE, "请先设置正整数强化金币上限和件数上限")
+        cap = self.config.get(ENHANCE_BUDGET, DEFAULT_ENHANCE_BUDGET)
+        if type(cap) is not int or cap < 0:
+            self.info_set(ENHANCE_MODE, "强化金币上限须为非负整数")
             return False
+        cap = cap or DEFAULT_ENHANCE_BUDGET
         if any(self._grade_templates.get(grade) is None for grade in DISMANTLE_TARGET_GRADES):
             return False
         if inventory.inventory[0] == 0:
             return DISMANTLE_SKIPPED
-        grades = self._select_enhancement(inventory, limit, cycle)
+        grades = self._select_enhancement(inventory, cycle)
         if grades is DISMANTLE_SKIPPED or grades is ENHANCE_ENTRY_FAILED:
             return grades
-        if not grades or len(grades) > limit:
+        if not grades or len(grades) != 1:
             return False
-        count = len(grades)
-        dialog = self._set_enhancement_limits(count, cap)
+        count = 1
+        dialog = self._set_enhancement_limits(cap)
         if dialog is None:
             self.info_set(ENHANCE_MODE, "强化设置或报价未确认，未提交")
+            self._cancel_enhancement()
             return False
         screen = self._read_equipment()
         quote = screen.enhance_quote(count, cap)
@@ -737,6 +722,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             or quote != dialog.enhance_quote(count, cap)
             or equipment_daily_cycle() != cycle
         ):
+            self._cancel_enhancement()
             return False
         gold, cost, point = quote
         evidence = {

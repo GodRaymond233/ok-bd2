@@ -1679,21 +1679,37 @@ class BaseBD2Task(BaseTask):
             end_abs = to_screen(end)
             desktop = isinstance(interaction, BD2Interaction)
             place_cursor = interaction.place_cursor if desktop else win32api.SetCursorPos
+
+            def post_if_covered():
+                hit = win32gui.WindowFromPoint(start_abs)
+                if not hit:
+                    raise InputTargetChanged("无法确认游戏拖动起点，本次拖动尚未发送")
+                if win32gui.GetAncestor(hit, win32con.GA_ROOT) == target:
+                    return False
+                import win32process
+
+                try:
+                    pid = win32process.GetWindowThreadProcessId(hit)[1]
+                    detail = f"PID={pid}, class={win32gui.GetClassName(hit)}"
+                except win32gui.error:
+                    detail = "遮挡窗口已变化"
+                self.info_set("拖动起点被遮挡", f"{detail}，改用游戏窗口消息")
+                interaction.post_swipe(*start, *end, duration=duration, steps=steps)
+                return True
+
             if desktop:
                 interaction.require_pointer_idle()
-                hit = win32gui.WindowFromPoint(start_abs)
                 window = interaction.hwnd_window
                 target = window.top_hwnd or window.hwnd
-                if not hit or win32gui.GetAncestor(hit, win32con.GA_ROOT) != target:
-                    raise PointerInputInterrupted("游戏拖动起点被遮挡，本次拖动尚未发送")
+                if post_if_covered():
+                    return
                 foreground = win32gui.GetForegroundWindow()
             place_cursor(start_abs)
             time.sleep(0.03)
             if desktop:
                 interaction.require_pointer_idle(start_abs, foreground)
-                hit = win32gui.WindowFromPoint(start_abs)
-                if not hit or win32gui.GetAncestor(hit, win32con.GA_ROOT) != target:
-                    raise PointerInputInterrupted("游戏拖动起点被遮挡，本次拖动尚未发送")
+                if post_if_covered():
+                    return
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
             try:
                 previous = start_abs

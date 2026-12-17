@@ -233,6 +233,43 @@ class BD2Interaction(PostMessageInteraction):
             if should_restore:
                 self._restore_cursor()
 
+    def post_swipe(self, x1, y1, x2, y2, duration=0.4, steps=12):
+        """Keep all messages on the same game client under the outer operate guard."""
+        with self._input_lock:
+            hwnd = self.hwnd_window.hwnd
+            context = self.target_context()
+            if not hwnd or not context or not context[1] or not win32gui.IsWindow(hwnd):
+                raise InputTargetChanged("游戏窗口不可用，本次拖动尚未发送")
+            self.require_pointer_idle()
+            foreground = win32gui.GetForegroundWindow()
+            previous = self.client_to_screen(x1, y1)
+            self.place_cursor(previous)
+            time.sleep(0.03)
+            self.require_pointer_idle(previous, foreground)
+            if self.target_context() != context or self.hwnd_window.hwnd != hwnd:
+                raise InputTargetChanged("游戏窗口已变化，本次拖动尚未发送")
+            pos = win32api.MAKELONG(x1, y1)
+            self.post(win32con.WM_MOUSEMOVE, 0, pos, hwnd)
+            self.post(win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, pos, hwnd)
+            try:
+                for index in range(1, steps + 1):
+                    time.sleep(duration / steps)
+                    self.require_pointer_idle(previous, foreground)
+                    if self.target_context() != context or self.hwnd_window.hwnd != hwnd:
+                        raise RuntimeError("拖动期间游戏窗口已变化")
+                    x = round(x1 + (x2 - x1) * index / steps)
+                    y = round(y1 + (y2 - y1) * index / steps)
+                    previous = self.client_to_screen(x, y)
+                    self.place_cursor(previous)
+                    pos = win32api.MAKELONG(x, y)
+                    self.post(win32con.WM_MOUSEMOVE, win32con.MK_LBUTTON, pos, hwnd)
+            except (InputTargetChanged, TimeoutError) as error:
+                # 按下已投递，禁止外层把中断当作未发送重试。
+                raise RuntimeError("窗口消息拖动中断，已停止本次拖动") from error
+            finally:
+                self.post(win32con.WM_LBUTTONUP, 0, pos, hwnd)
+                time.sleep(MOUSE_RELEASE_SETTLE_SECONDS)
+
     def set_click_mode_provider(self, provider: Callable[[], str] | None) -> None:
         with self._input_lock:
             self._click_mode_provider = provider

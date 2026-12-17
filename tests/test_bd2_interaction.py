@@ -654,7 +654,42 @@ class InputTest(unittest.TestCase):
         interaction.place_cursor.assert_called_once_with((780, 940))
         interaction.scroll.assert_called_once_with(480, 540, 1)
 
-    def test_native_drag_rejects_occlusion_and_releases_after_user_moves_pointer(self):
+    def test_covered_drag_posts_only_to_game_and_releases_even_on_interruption(self):
+        interaction, calls = make_interaction()
+        interaction.hwnd_window = SimpleNamespace(top_hwnd=123, hwnd=123)
+        interaction.try_activate = Mock()
+        interaction.post = Mock()
+        self.get_cursor.side_effect = lambda: interaction._cursor_target or (1, 2)
+        interaction._cursor_target = None
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(interaction=interaction)
+        task._wait_for_input = task.info_set = task.sleep = Mock()
+        with (patch.object(win_input.win32gui, "WindowFromPoint", return_value=200),
+              patch.object(win_input.win32gui, "GetAncestor", return_value=200),
+              patch.object(win_input.win32gui, "GetClientRect", return_value=(0, 0, 100, 100)),
+              patch.object(win_input.win32gui, "GetClassName", return_value="cover"),
+              patch("win32process.GetWindowThreadProcessId", return_value=(1, 2)),
+              patch.object(win32api, "mouse_event") as event,
+              patch.object(win_input.time, "sleep")):
+            task.drag_client((10, 20), (30, 40))
+            sent = [c.args for c in interaction.post.call_args_list]
+            self.assertTrue(all(c[3] == 123 for c in sent))
+            self.assertEqual(sent[1][0], win32con.WM_LBUTTONDOWN)
+            self.assertEqual(sent[-1][:3], (win32con.WM_LBUTTONUP, 0, win32api.MAKELONG(30, 40)))
+            self.assertIn("restore_cursor", calls)
+            interaction.post.reset_mock()
+            interaction.post.side_effect = [None, None, RuntimeError("move"), None]
+            with self.assertRaisesRegex(RuntimeError, "move"):
+                task.drag_client((10, 20), (30, 40))
+            self.assertEqual(interaction.post.call_args.args[0], win32con.WM_LBUTTONUP)
+            interaction.post.reset_mock()
+            with (patch.object(win_input.win32gui, "IsIconic", return_value=True),
+                  self.assertRaises(InputTargetChanged)):
+                task.drag_client((10, 20), (30, 40))
+            interaction.post.assert_not_called()
+            event.assert_not_called()
+
+    def test_native_drag_rejects_unknown_hit_and_releases_after_user_moves_pointer(self):
         for covered in (True, False):
             with self.subTest(covered=covered):
                 interaction, _ = make_interaction()
@@ -672,7 +707,8 @@ class InputTest(unittest.TestCase):
                 task.info_set = Mock()
                 task.sleep = Mock()
                 with (
-                    patch.object(win_input.win32gui, "WindowFromPoint", return_value=200),
+                    patch.object(win_input.win32gui, "WindowFromPoint",
+                                 return_value=0 if covered else 200),
                     patch.object(
                         win_input.win32gui, "GetAncestor", return_value=200 if covered else 123,
                     ),

@@ -241,34 +241,87 @@ class EquipmentFlowTest(unittest.TestCase):
             task._read_equipment = Mock(return_value=fresh)
             task.operate_click.side_effect = [InputTargetChanged(), True]
             task._wait_equipment = Mock(return_value=None)
-            self.assertIsNone(task._select_enhancement(inventory, 1))
+            self.assertIsNone(task._select_enhancement(inventory))
             self.assertEqual(expected, [c.args[0] for c in task.operate_click.call_args_list])
             self.assertEqual(len(expected) == 2, task._wait_equipment.called)
 
-    def test_enhancement_reads_split_total_and_isolated_digit_before_enabling_dismantle(self):
+    def test_enhancement_selects_one_on_first_screen_or_scans_up_from_full_bag_bottom(self):
+        bag = SimpleNamespace(inventory=(2000, 2000))
+        for match, moves in (("first", []), ("bottom", [-4]*27),
+                             ("above", [-4]*27 + [1]), ("none", [-4]*27 + [1, 1])):
+            with self.subTest(match=match):
+                task = self.task()
+                task.config["强化件数上限"] = 3
+                position = 0
+                actual = []
+
+                def scroll(_, amount, **kwargs):
+                    nonlocal position
+                    actual.append(amount)
+                    position = min(25, position + 1) if amount < 0 else 25
+
+                def read():
+                    return SimpleNamespace(
+                        frame=np.full((40, 80, 3), position * 5, np.uint8),
+                        inventory=bag.inventory, enhance_selection_count=0,
+                    )
+
+                task.scroll_client = scroll
+                task._enter_enhancement = lambda *_: read()
+                task._read_equipment = read
+                task._eligible_enhancement_items = lambda _: (
+                    [("N", (.4, .5)), ("R", (.6, .5))]
+                    if actual == moves and match != "none" else []
+                )
+                selected = SimpleNamespace(
+                    frame=read().frame, inventory=bag.inventory,
+                    enhance_selection_count=1, enhance_mark=lambda p: p == (.4, .5),
+                )
+                task._wait_equipment = lambda check: selected if check(selected) else None
+                with (patch("src.tasks.EquipmentDailyTask.grid_blank_rows", return_value=[False]),
+                      patch("src.tasks.EquipmentDailyTask.dismantle_check_point",
+                            return_value=(.9, .9))):
+                    result = task._select_enhancement(bag, CYCLE)
+                self.assertEqual(actual, moves)
+                self.assertEqual(result, DISMANTLE_SKIPPED if match == "none" else ["N"])
+                self.assertEqual(task.operate_click.call_count, 0 if match == "none" else 2)
+
+    def test_enhancement_reads_split_total_and_isolated_digit_after_switch_relayout(self):
         task = self.task()
-        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame = np.full((1080, 1920, 3), 220, np.uint8)
         task.capture_frame = Mock(return_value=frame)
         task.ocr = Mock(return_value=equipment_boxes([
             ("强化设置", .35, .237), ("总计1件装备，", .351, .275),
             ("将按照选择顺序进行强化。", .452, .275),
-            ("单个目标强化值", .35, .313), ("1", .316, .341),
-            ("强化尝试次数", .344, .425), ("①", .316, .45),
-            ("金额上限", .335, .539), ("10,000", .35, .573),
+            ("单个目标强化值", .35, .313), ("①", .316, .341),
+            ("已选择装备", .344, .53), ("1", .316, .56), ("1,200", .34, .60),
+            ("系统会按该固定次数将装备强化至目标值", .5, .44),
+            ("9,000", .895, .052), ("取消", .455, .765), ("强化", .544, .765),
         ]))
         vision = Mock()
         task._quick_vision = Mock(return_value=vision)
-        for digits, expected in (([], 0), (["①"], 0), (["1", "2"], 0), (["2"], 0), (["1"], 1)):
-            vision.ocr_boxes.return_value = equipment_boxes([(v, .316, .45) for v in digits])
+        off = equipment_screen([
+            ("强化设置", .35, .237), ("总计1件装备，将按照选择顺序进行强化。", .42, .275),
+            ("金额上限", .335, .539), ("113,293,075", .35, .573),
+        ])
+        off.enhance_switch = Mock(return_value=(False, (.67, .65)))
+        task.drag_client = Mock(side_effect=AssertionError)
+        for digits in ([], ["①"], ["1", "2"], ["2"], ["1"]):
+            vision.ocr_boxes.return_value = equipment_boxes([(v, .316, .341) for v in digits])
             view = task._read_equipment()
             self.assertIs(vision.ocr_boxes.call_args.args[0], frame)
-            view.enhance_switch = Mock(return_value=(False, (.67, .65)))
-            frames = iter([view])
+            view.enhance_switch = Mock(return_value=(True, (.68, .65)))
+            high = EquipmentScreen(
+                frame,
+                task.ocr.return_value + equipment_boxes([("9", .316, .341), ("min", .45, .36)]),
+            )
+            high.enhance_switch = view.enhance_switch
+            frames = iter([off, high, view])
             task._wait_equipment = lambda check: next((s for s in frames if check(s)), None)
             task.operate_click.reset_mock()
-            self.assertIsNone(task._set_enhancement_limits(1, 10000))
-            self.assertEqual(expected, task.operate_click.call_count)
-        self.assertEqual("启用强化后自动分解", task.operate_click.call_args.kwargs["name"])
+            self.assertIs(task._set_enhancement_limits(10000), view if digits == ["1"] else None)
+            clicks = [c.args for c in task.operate_click.call_args_list]
+            self.assertEqual(clicks, [(.67, .65), (.45, .36)])
 
     def test_enhancement_records_only_matching_result_count_and_stable_quoted_spend(self):
         from src.tasks.equipment_daily import ENHANCE_BUDGET, ENHANCE_MODE
@@ -276,7 +329,9 @@ class EquipmentFlowTest(unittest.TestCase):
         task = self.task()
         task._select_enhancement = Mock(return_value=["R"])
         bag = SimpleNamespace(inventory=(9, 50))
-        self.assertFalse(task._enhance_once(bag, CYCLE, "first"))
+        for invalid in (-1, False, "0", 0.0):
+            task.config[ENHANCE_BUDGET] = invalid
+            self.assertFalse(task._enhance_once(bag, CYCLE, "first"))
         task._select_enhancement.assert_not_called()
 
         labels = [
@@ -289,7 +344,7 @@ class EquipmentFlowTest(unittest.TestCase):
         def result(gold):
             return equipment_screen([*labels, (str(gold), 0.895, 0.052)])
 
-        task.config[ENHANCE_BUDGET] = 1500
+        task.config[ENHANCE_BUDGET] = 0
         dialog = Mock()
         dialog.enhance_quote.return_value = (9000, 1200, (0.54, 0.76))
         task._set_enhancement_limits = Mock(return_value=dialog)
@@ -302,6 +357,7 @@ class EquipmentFlowTest(unittest.TestCase):
         evidence = run_history.default_store().stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)[
             "evidence"
         ]
+        self.assertEqual(20000, evidence["cap"])
         self.assertEqual(
             (ENHANCE_MODE, 9000, 7800, 1200),
             tuple(evidence[k] for k in ("mode", "gold_before", "gold_after", "spent")),
@@ -328,6 +384,15 @@ class EquipmentFlowTest(unittest.TestCase):
         screen = equipment_screen(labels)
         screen.enhance_switch = Mock(return_value=(True, (0.68, 0.65)))
         self.assertEqual((9000, 1200, (0.544, 0.765)), screen.enhance_quote(1, 1200))
+        task = self.task()
+        task.config["强化金币上限"] = 1199
+        task._select_enhancement = Mock(return_value=["N"])
+        task._read_equipment = Mock(return_value=screen)
+        task._wait_equipment = lambda check: screen if check(screen) else None
+        task._submit_equipment_click = Mock()
+        self.assertFalse(task._enhance_once(SimpleNamespace(inventory=(5, 10)), CYCLE, "first"))
+        task._submit_equipment_click.assert_not_called()
+        self.assertEqual([c.args for c in task.operate_click.call_args_list], [(.455, .765)])
         for count, cap in ((2, 1500), (1, 1199), (1, 0)):
             self.assertIsNone(screen.enhance_quote(count, cap))
         screen.enhance_switch.return_value = False, (0.67, 0.65)
