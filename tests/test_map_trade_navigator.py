@@ -1103,6 +1103,47 @@ class NavigationRecoveryTest(unittest.TestCase):
                 self.assertEqual([(14 / 200, 13 / 100)] if clicked else [], sent)
                 self.assertEqual(int(success), nav._wait_for_current_sandbox.call_count)
 
+    def test_interrupted_teleport_map_return_reacquires_or_confirms_the_field(self):
+        direct = MapPageDetection(MapPageMode.DIRECT_TELEPORT, header_text="移动魔法阵")
+        generate = MapPageDetection(MapPageMode.GENERATE_TELEPORT, header_text="移动魔法阵")
+        unknown = MapPageDetection(MapPageMode.UNKNOWN)
+        expected_modes = {MapPageMode.DIRECT_TELEPORT, MapPageMode.GENERATE_TELEPORT}
+        for initial, page, state, back_visible, success, expected_state, clicked in (
+            (direct, direct, ScreenState.AREA_MAP, True, True, ScreenState.SANDBOX, True),
+            (generate, generate, ScreenState.AREA_MAP, True, True, ScreenState.SANDBOX, True),
+            (direct, direct, ScreenState.AREA_MAP, False, False, ScreenState.AREA_MAP, False),
+            (direct, generate, ScreenState.AREA_MAP, True, False, ScreenState.AREA_MAP, False),
+            (direct, unknown, ScreenState.SANDBOX, False, True, ScreenState.SANDBOX, False),
+        ):
+            with self.subTest(
+                initial=initial.mode, page=page.mode, state=state, back_visible=back_visible,
+            ):
+                frame = np.zeros((100, 200, 3), np.uint8)
+                nav = frame_navigator(frame)
+                nav._detect_map_page_mode = Mock(side_effect=[initial, page])
+                nav.classify = Mock(return_value=state)
+                nav.vision.match = Mock(side_effect=[
+                    MatchResult(1, (10, 10), (5, 5)), MatchResult(1, (12, 11), (5, 5)),
+                ])
+                nav.vision.passes = Mock(side_effect=[True, back_visible])
+                sent = []
+
+                def interrupt(*_, retry_target, **kwargs):
+                    point = retry_target()
+                    if point is None:
+                        raise InputTargetChanged()
+                    sent.append(point)
+
+                nav.task.operate_click = interrupt
+                nav._wait_for_current_sandbox = Mock(
+                    return_value=NavigationResult(True, ScreenState.SANDBOX),
+                )
+                result = nav._close_confirmed_map_page(expected_modes, timeout=8.0)
+                self.assertEqual(success, result.success)
+                self.assertEqual(expected_state, result.state)
+                self.assertEqual([(14 / 200, 13 / 100)] if clicked else [], sent)
+                self.assertEqual(int(success), nav._wait_for_current_sandbox.call_count)
+
     def test_portal_retry_waits_for_field_and_honors_cancellation(self):
         passed = NavigationResult(
             True, ScreenState.AREA_MAP, map_page_mode=MapPageMode.DIRECT_TELEPORT

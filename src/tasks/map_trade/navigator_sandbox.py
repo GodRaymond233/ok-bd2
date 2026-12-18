@@ -1704,11 +1704,7 @@ class SandboxNavigationMixin:
                     f"标定点({reference[0]},{reference[1]})"
                 ),
             )
-        if mode != MapPageMode.SANDBOX_LARGE_MAP:
-            self.task.operate_click(*relative, after_sleep=SANDBOX_MAP_SETTLE_SECONDS,
-                                    require_fresh_target=matched)
-            return None
-
+        large_map = mode == MapPageMode.SANDBOX_LARGE_MAP
         header = self._field_map_identity(detection.header_text)
         rejected = None
 
@@ -1716,8 +1712,10 @@ class SandboxNavigationMixin:
             nonlocal rejected
             fresh = self.vision.capture()
             page = self._detect_map_page_mode(fresh)
-            if (page.mode == mode and self._known_story_map_title_in_text(header)
-                    and self._field_map_identity(page.header_text) == header):
+            # 传送阵页标题固定为“移动魔法阵”，只核同一模式；大地图另核同一已知地名。
+            if page.mode == mode and (not large_map or (
+                    self._known_story_map_title_in_text(header)
+                    and self._field_map_identity(page.header_text) == header)):
                 target = self.vision.match(fresh, AREA_MAP_BACK_TEMPLATE)
                 if self.vision.passes(target, AREA_MAP_BACK_TEMPLATE):
                     return target.center[0] / fresh.shape[1], target.center[1] / fresh.shape[0]
