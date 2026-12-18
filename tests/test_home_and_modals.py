@@ -7,7 +7,11 @@ import cv2
 import numpy as np
 from ok.task.exceptions import FinishedException, TaskDisabledException
 
-from src.interaction.BD2Interaction import InputTargetChanged
+from src.interaction.BD2Interaction import (
+    MAX_UNSENT_RETRIES,
+    InputTargetChanged,
+    UnsentInputRetry,
+)
 from src.tasks.BaseBD2Task import (
     SCENE_HOME_MAX_CLICKS,
     TEMPLATE_DIR,
@@ -162,6 +166,100 @@ class ReturnHomeTest(unittest.TestCase):
             self.assertEqual([action[1]], clicks)
             self.assertEqual("活动主页", task._activity_exit_trace["expected"])
             self.assertEqual(home, task._activity_exit_trace["home"])
+
+    def test_activity_exit_relocates_unsent_clicks_and_respects_budget_and_guards(self):
+        unknown = (False, False)
+        home = (True, False)
+        list_ctrl = ("退出活动普通战斗列表", (0.087, 0.046))
+        home_ctrl = ("退出活动主页", (0.09, 0.046))
+
+        # 1) 两步退出链：第1步多次未发送后成功并复位预算，第2步再遇多次未发送仍可重识成功回主页。
+        task, _ = self._task([unknown] * 8 + [home])
+        task.config["自动返回主页最大步数"] = 2
+        task._activity_return_control = Mock(
+            side_effect=[list_ctrl] * 8 + [home_ctrl] * 8,
+        )
+        task._activity_exit_trace = {}
+        active_flags = []
+        dispatched = []
+        interrupts = {
+            "自动返回主页-退出活动普通战斗列表": 3,
+            "自动返回主页-退出活动主页": 3,
+        }
+
+        def operate_click(x, y, **kwargs):
+            active_flags.append(UnsentInputRetry.active())
+            name = kwargs.get("name")
+            if interrupts.get(name, 0) > 0:
+                interrupts[name] -= 1
+                raise InputTargetChanged("输入已恢复，需重新识别点击目标，本次点击尚未发送")
+            dispatched.append((name, (x, y)))
+
+        task.operate_click = operate_click
+        self.assertTrue(task.auto_return_main_home())
+        self.assertEqual([True] * 8, active_flags)
+        self.assertEqual(
+            [("自动返回主页-退出活动普通战斗列表", list_ctrl[1]),
+             ("自动返回主页-退出活动主页", home_ctrl[1])],
+            dispatched,
+        )
+        self.assertEqual(
+            {"退出活动普通战斗列表": 1, "退出活动主页": 1},
+            task._activity_exit_trace["clicks"],
+        )
+
+        # 2) 中断期间已手动回到主页：下一轮顶部直接确认主页，不再补点。
+        task, _ = self._task([unknown, home])
+        task.config["自动返回主页最大步数"] = 2
+        task._activity_return_control = Mock(side_effect=[home_ctrl, home_ctrl])
+        task.operate_click = Mock(side_effect=InputTargetChanged("stale"))
+        self.assertTrue(task.auto_return_main_home())
+        self.assertEqual(1, task.operate_click.call_count)
+
+        # 3) 中断期间跳到非预期活动列表：受 last_activity_action 守卫拦截且不继续点击。
+        task, _ = self._task([unknown, unknown, unknown, unknown])
+        task.config["自动返回主页最大步数"] = 4
+        task._activity_return_control = Mock(
+            side_effect=[
+                list_ctrl, list_ctrl,
+                home_ctrl, home_ctrl,
+                ("退出活动挑战战斗列表", (0.087, 0.046)),
+            ],
+        )
+        attempts = []
+
+        def interrupt_on_second(x, y, **kwargs):
+            attempts.append(kwargs.get("name"))
+            if len(attempts) == 2:
+                raise InputTargetChanged("stale")
+
+        task.operate_click = interrupt_on_second
+        self.assertFalse(task.auto_return_main_home())
+        self.assertEqual(
+            ["自动返回主页-退出活动普通战斗列表", "自动返回主页-退出活动主页"],
+            attempts,
+        )
+
+        # 4) 连续耗尽 MAX_UNSENT_RETRIES 预算后中止并进入冷却。
+        task, _ = self._task([unknown] * (MAX_UNSENT_RETRIES + 2))
+        task.config["自动返回主页最大步数"] = 2
+        task._activity_return_control = Mock(return_value=home_ctrl)
+        task.operate_click = Mock(side_effect=InputTargetChanged("stale"))
+        self.assertFalse(task.auto_return_main_home())
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, task.operate_click.call_count)
+        self.assertGreater(task._auto_return_home_cooldown_until, 0.0)
+
+        # 5) 投递状态不明（input_not_dispatched=False）或普通异常：绝不重试，立即中止。
+        ambiguous = InputTargetChanged("ambiguous")
+        ambiguous.input_not_dispatched = False
+        for error in (ambiguous, RuntimeError("boom")):
+            with self.subTest(error=type(error).__name__):
+                task, _ = self._task([unknown, unknown])
+                task.config["自动返回主页最大步数"] = 4
+                task._activity_return_control = Mock(return_value=home_ctrl)
+                task.operate_click = Mock(side_effect=error)
+                self.assertFalse(task.auto_return_main_home())
+                self.assertEqual(1, task.operate_click.call_count)
 
     def _task(self, home_results, *, house_match=None, scene_points=None):
         task = home_task()

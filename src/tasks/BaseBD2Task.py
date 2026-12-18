@@ -605,13 +605,21 @@ class BaseBD2Task(BaseTask):
                         abs(current - previous) for current, previous in zip(fresh_point, point)
                     ) > 0.015:
                         continue
-                    self.operate_click(
-                        *fresh_point, name=f"自动返回主页-{action}",
-                        after_sleep=settle, require_fresh_target=True,
+                    input_retry.call(
+                        self.operate_click,
+                        *fresh_point,
+                        name=f"自动返回主页-{action}",
+                        after_sleep=settle,
+                        require_fresh_target=True,
                     )
                 except (TaskDisabledException, FinishedException):
                     raise
                 except Exception as exc:
+                    if input_retry.allow(exc):
+                        step -= 1
+                        self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
+                        self.sleep(0.5)
+                        continue
                     failure_reason = f"{action}失败：{exc}"
                     break
                 activity_clicks[action] = activity_clicks.get(action, 0) + 1
@@ -621,6 +629,7 @@ class BaseBD2Task(BaseTask):
                               "活动主页" if action.endswith("列表") else "活动战斗列表")
                     trace.update(last_action=action, expected=target, clicks=dict(activity_clicks))
                 acted = True
+                input_retry = UnsentInputRetry()
                 continue
 
             if self.dismiss_home_announcement(frame, signals, "自动返回主页"):
