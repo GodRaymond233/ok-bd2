@@ -2489,6 +2489,43 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
                 self.assertEqual(1, task.operate_click.call_count)
                 task._leave_selection_page.assert_not_called()
 
+    def test_selection_page_recovers_inventory_count_from_header_reread(self):
+        task = EquipmentDailyTask.__new__(EquipmentDailyTask)
+        task.info_set = Mock()
+        frame = np.full((1080, 1920, 3), 220, np.uint8)
+        task.capture_frame = Mock(return_value=frame)
+        task.ocr = Mock(side_effect=[
+            equipment_boxes([("请选择需要分解的装备。", .42, .92), ("0/30", .40, .96)]),
+            equipment_boxes([("装备908/2000", .20, .05)]),
+        ])
+        view = task._read_equipment()
+        self.assertEqual((908, 2000), view.inventory)
+        self.assertIsNotNone(view.selection_page)
+        self.assertEqual(2, task.ocr.call_count)
+        self.assertEqual("装备数量标题复核", task.ocr.call_args.kwargs.get("name"))
+
+    def test_scroll_to_bottom_rereads_when_list_refreshes_after_scroll(self):
+        def grid_frame(row_y_list, selection_count=0):
+            frame = np.full((1080, 1920, 3), 25, dtype=np.uint8)
+            for y in row_y_list:
+                frame[y : y + 80, 740:1700] = 180
+            return SimpleNamespace(
+                inventory=(100, 500), selection_count=selection_count, frame=frame
+            )
+
+        task = EquipmentDailyTask.__new__(EquipmentDailyTask)
+        task.sleep = Mock()
+        task.scroll_client = Mock()
+        task._read_equipment = Mock()
+        full_page = grid_frame([150, 280, 410, 540, 670, 800])
+        # 滚动后的首帧还是旧页面，等一拍再读才刷新成列表底页。
+        transient = grid_frame([150], selection_count=1)
+        settled = grid_frame([150])
+        task._read_equipment = Mock(side_effect=[transient, settled, settled])
+        result = task._scroll_to_bottom(full_page, lambda view: view.selection_count == 0)
+        self.assertIs(settled, result)
+        self.assertEqual(2, task.sleep.call_count)
+
 
 class ActivityBannerFallbackTest(unittest.TestCase):
     def test_activity_banner_tolerates_noisy_countdown_and_roi_fallback(self):

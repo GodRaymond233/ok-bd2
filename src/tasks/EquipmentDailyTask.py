@@ -122,6 +122,15 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             if digits:
                 screen = EquipmentScreen(frame, [*boxes, *digits])
             return screen
+        if screen.inventory is None and (
+            screen.selection_page is not None or screen.selected_items is not None
+        ):
+            header = self.ocr(
+                x=0.10, y=0.01, to_x=0.31, to_y=0.10,
+                frame=frame, threshold=0.4, name="装备数量标题复核",
+            )
+            boxes = [*boxes, *header]
+            screen = EquipmentScreen(frame, boxes)
         if (screen.inventory is not None and screen.selected_items is not None
                 and not screen.selection_page):
             prompt = self.ocr(
@@ -297,7 +306,10 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             scrolled = True
             screen = self._read_equipment()
             if not is_expected_page(screen):
-                return None
+                self.sleep(0.35)
+                screen = self._read_equipment()
+                if not is_expected_page(screen):
+                    return None
             current = self._grid_sample(screen.frame)
             if float(np.abs(current - previous).mean()) < 0.7:
                 stable_frames += 1
