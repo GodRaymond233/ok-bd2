@@ -285,6 +285,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             view = self._read()
             if view.settlement_page and view.button_enabled is False:
                 return self._return_home()
+        self._top(self._read())
         if not self._one_click(balances, rice, torch, baseline):
             return False
         return self._return_home()
