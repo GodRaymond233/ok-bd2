@@ -1234,7 +1234,7 @@ class SettlementScreenTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNone(cave_identity(label))
 
-    def test_balances_pick_rice_and_torch_by_their_caps(self):
+    def test_balances_pick_rice_and_torch_by_position_not_by_their_caps(self):
         for labels, expected in (
             ([box("232.088", .65, .045), box("90/90", .74, .045), box("120/120", .82, .045)],
              {"base": 232088, "rice": 90, "torch": 120}),
@@ -1246,6 +1246,12 @@ class SettlementScreenTest(unittest.TestCase):
               box("60/60", .818, .045)], {"base": 3054669, "rice": 180, "torch": 60}),
             ([box("155,022 180/180", .70, .045), box("60/60", .818, .045)],
              {"base": 155022, "rice": 180, "torch": 60}),
+            # 上限随版本/活动变化（90/120），读数不应因分母变化而失败。
+            ([box("201,101", .655, .028), box("90/90", .757, .028),
+              box("120/120", .827, .028)],
+             {"base": 201101, "rice": 90, "torch": 120}),
+            ([box("7/8", .757, .028), box("3/11", .827, .028)],
+             {"rice": 7, "torch": 3}),
         ):
             with self.subTest(expected=expected):
                 view = screen(*labels, box("持有物资", .892, .028))
@@ -1257,13 +1263,23 @@ class SettlementScreenTest(unittest.TestCase):
             view = screen(box(row + "设置", .50, .30), box(value + "+1,234", .88, .045))
             self.assertEqual((free, 1234), view.modal_resource())
 
-    def test_balances_are_unreadable_without_both_pairs(self):
+    def test_modal_resource_accepts_any_cap(self):
+        view = screen(box("圣石洞穴设置", 0.5, 0.25), box("90/120", 0.89, 0.045),
+                      box("+570", 0.91, 0.045))
+        self.assertEqual((90, 570), view.modal_resource())
+
+    def test_balances_need_exactly_two_pairs_read_left_to_right(self):
         self.assertEqual((90, 120), screen(box("90/90 120/120", .78, .045)).balances())
-        self.assertIsNone(screen(box("120/120 90/90", .78, .045)).balances())
-        for labels in (("90/90", "60/60"), ("180/180", "120/120"), ("120/120", "90/90"),
-                       ("90/90", "90/90", "120/120"), ("90/90", "20/50")):
+        self.assertEqual((120, 90), screen(box("120/120 90/90", .78, .045)).balances())
+        for labels, expected in (
+            (("90/90", "60/60"), (90, 60)),
+            (("180/180", "120/120"), (180, 120)),
+            (("120/120", "90/90"), (120, 90)),
+            (("90/90", "20/50"), (90, 20)),
+            (("90/90", "90/90", "120/120"), None),
+        ):
             view = screen(*(box(t, .67 + i * .08, .045) for i, t in enumerate(labels)))
-            self.assertIsNone(view.balances())
+            self.assertEqual(expected, view.balances())
         self.assertIsNone(screen(box("210/180", 0.757, 0.028)).balances())
 
     def test_row_ignores_the_dot_suffix_and_reads_the_count(self):
@@ -1355,7 +1371,9 @@ class BannerTest(unittest.TestCase):
         ])
         self.assertIsNone(view.balances())
         self.assertEqual("done", view.row_state(ROW_STONE))
-        self.assertIsNone(screen(box("180/180", 0.75, 0.045), box("20/50", 0.83, 0.045)).balances())
+        # 上限不再是校验条件：未知分母照样读数。
+        self.assertEqual((180, 20), screen(box("180/180", 0.75, 0.045),
+                                           box("20/50", 0.83, 0.045)).balances())
         for label, value in (("10회", 10), ("O회", 0), ("9回", 9)):
             self.assertEqual(parse_count(label), value)
 
