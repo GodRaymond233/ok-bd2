@@ -13,8 +13,12 @@ from src.tasks.map_trade.models import (
 from src.tasks.map_trade.navigator_constants import (
     BARGAIN_CONFIRM_POINT,
     BARGAIN_POINT,
+    BARGAIN_PROMPT_KEYWORD,
+    BARGAIN_PROMPT_TIMEOUT,
     BARGAIN_SHOP_CONFIRM_POPUP_KEYWORD,
     BARGAIN_SHOP_CONFIRM_STABLE_HITS,
+    BARGAIN_SHORTAGE_KEYWORD,
+    BARGAIN_SHORTAGE_MESSAGE,
     CHAPTER_HOME_POINT,
     CHAPTER_HOME_TEMPLATES,
     DISCOUNT_SHOP_BACK_POINT,
@@ -99,9 +103,9 @@ class TradeNavigationMixin:
         self.task.sleep(Q_SP6_BARGAIN_CLICK_DELAY)
         self.task.operate_click(*BARGAIN_POINT, after_sleep=0.0)
 
-        bargain_tip = "使用砍价技能后可享受商店折扣价"
-        if not self._wait_for_ocr_keywords((bargain_tip,), 10.0, "砍价说明"):
-            return NavigationResult(False, self.classify(), "未识别到砍价技能折扣说明")
+        blocked = self._wait_for_bargain_prompt()
+        if blocked:
+            return NavigationResult(False, self.classify(), blocked)
         self.task.operate_click(*BARGAIN_CONFIRM_POINT, after_sleep=0.0)
         if not self._wait_for_bargain_shop_confirmation():
             return NavigationResult(
@@ -354,6 +358,25 @@ class TradeNavigationMixin:
         )
         self.vision.click_client(result.center, badge_frame.shape, after_sleep=after_sleep)
         return NavigationResult(True, ScreenState.CARD_MENU, card_id)
+
+    def _wait_for_bargain_prompt(self) -> str | None:
+        """Return ``None`` when the prompt is shown, otherwise why bargaining is blocked."""
+
+        end_at = monotonic() + BARGAIN_PROMPT_TIMEOUT
+        last_text = ""
+        while monotonic() <= end_at:
+            matched, text = self._ocr_keywords_in_frame(
+                self.vision.capture(), (BARGAIN_PROMPT_KEYWORD,), "砍价说明",
+            )
+            if matched:
+                return None
+            if BARGAIN_SHORTAGE_KEYWORD in normalize_text(self.vision.simplify(text)):
+                self._status("砍价说明", BARGAIN_SHORTAGE_MESSAGE)
+                return BARGAIN_SHORTAGE_MESSAGE
+            last_text = text or last_text
+            self.task.sleep(0.5)
+        self.task.log_warning(f"跑商：砍价说明 OCR确认超时，OCR={last_text or '-'}。")
+        return "未识别到砍价技能折扣说明"
 
     def _wait_for_bargain_shop_confirmation(self, timeout: float | None = None) -> bool:
         """Wait until the discounted shop page is confirmed by stable OCR.

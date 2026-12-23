@@ -161,6 +161,11 @@ STORY_BADGE_SPECS = tuple(
 )
 BARGAIN_POINT = (191 / FHD_1080.width, 900 / FHD_1080.height)
 BARGAIN_CONFIRM_POINT = (1047 / FHD_1080.width, 652 / FHD_1080.height)
+BARGAIN_PROMPT_KEYWORD = "使用砍价技能后可享受商店折扣价"
+BARGAIN_PROMPT_TIMEOUT = 10.0
+# 特效药不够一次砍价时游戏只弹约 3 秒的短提示，不会出现砍价说明。
+BARGAIN_SHORTAGE_KEYWORD = "物资不足"
+BARGAIN_SHORTAGE_MESSAGE = "天赋特效药不足，无法砍价进入商店（游戏提示：物资不足）"
 # 砍价确认后必须等待商店页 OCR 稳定出现，不能依赖固定延时。砍价弹窗未关闭时
 # 整帧 OCR 仍会读到“仓库/严加管理”，因此同时排除砍价弹窗专有文字。
 BARGAIN_SHOP_CONFIRM_POPUP_KEYWORD = "砍价成功率"

@@ -1313,7 +1313,10 @@ class TradeNavigationTest(unittest.TestCase):
                 )
                 nav = Navigator(task, SimpleNamespace())
                 nav._enter_q_sp6_shop = Mock(return_value=True)
-                nav._wait_for_ocr_keywords = Mock(side_effect=[entry, description])
+                nav._wait_for_ocr_keywords = Mock(return_value=entry)
+                nav._wait_for_bargain_prompt = Mock(
+                    return_value=None if description else "未确认"
+                )
                 nav._wait_for_bargain_shop_confirmation = Mock(return_value=shop)
                 nav.classify = Mock(return_value=ScreenState.MERCHANT_DIALOG)
                 self.assertIs(nav.enter_q_sp6_buy_flow().success, expected)
@@ -1327,6 +1330,42 @@ class TradeNavigationTest(unittest.TestCase):
                 self.assertEqual(
                     int(entry), task.sleep.call_args_list.count(call(Q_SP6_BARGAIN_CLICK_DELAY))
                 )
+
+    def test_bargain_stops_on_shortage_toast_without_confirming(self):
+        scene = "仓库管理石怪 仓库 一严加管理 天赋技能 砍价 选择 偷窃 选择 传说 进阶"
+        prompt = "使用砍价技能后，可享受商店折扣价。 砍价成功率 100% 取消 确认"
+        for texts, reads, message in (
+            # 2026-12-22 23:43:33 实际读数；「4」是返回箭头的误读，不是特效药余额。
+            ([f"物资不足。 {scene}"], 1, "天赋特效药不足"),
+            ([f"4 {scene}", f"4 物资不足。 {scene}"], 2, "天赋特效药不足"),
+            ([scene, prompt], 2, ""),
+            ([f"4 {scene}"], None, "未识别到砍价技能折扣说明"),
+        ):
+            with self.subTest(texts=texts):
+                clock = FakeClock()
+                task = SimpleNamespace(
+                    config={}, operate_click=Mock(), sleep=clock.sleep,
+                    info_set=Mock(), log_warning=Mock(),
+                )
+                # 最后一条读数一直保持，直到流程返回或超时。
+                read = Mock(side_effect=[*texts, *texts[-1:] * 40])
+                nav = Navigator(task, SimpleNamespace(
+                    capture=Mock(return_value=None), ocr_text=read, simplify=str,
+                ))
+                nav._enter_q_sp6_shop = Mock(return_value=True)
+                nav._wait_for_ocr_keywords = Mock(return_value=True)
+                nav._wait_for_bargain_shop_confirmation = Mock(return_value=True)
+                nav.classify = Mock(return_value=ScreenState.MERCHANT_DIALOG)
+                with patch("src.tasks.map_trade.navigator_trade.monotonic", clock):
+                    result = nav.enter_q_sp6_buy_flow()
+                self.assertIs(not message, result.success)
+                self.assertIn(message, result.message)
+                self.assertEqual(
+                    [BARGAIN_POINT, *([] if message else [BARGAIN_CONFIRM_POINT])],
+                    [c.args for c in task.operate_click.call_args_list],
+                )
+                if reads:
+                    self.assertEqual(reads, read.call_count)
 
     def test_shared_classify_never_uses_trade_merchant_signals(self):
         task = SimpleNamespace(config={}, info_set=lambda *_args: None)
