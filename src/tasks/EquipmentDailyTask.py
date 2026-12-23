@@ -127,7 +127,7 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         ):
             header = self.ocr(
                 x=0.10, y=0.01, to_x=0.31, to_y=0.10,
-                frame=frame, threshold=0.4, name="装备数量标题复核",
+                frame=frame, threshold=0.55, name="装备数量标题复核",
             )
             boxes = [*boxes, *header]
             screen = EquipmentScreen(frame, boxes)

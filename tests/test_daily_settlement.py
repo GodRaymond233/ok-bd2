@@ -658,6 +658,23 @@ class SettlementFlowTest(unittest.TestCase):
                 self.task._return_home = Mock(return_value=True)
                 self.assertEqual(ok, self.task._run_settlement())
 
+    def test_settlement_returns_to_list_top_after_allocation_and_before_submit(self):
+        view = Mock(settlement_page=True, paid=False, button_enabled=True)
+        view.row_state.return_value = "active"
+        self.task._read.return_value = view
+        self.task._enter_settlement = Mock(return_value=view)
+        self.task._stable_balances = Mock(return_value=(view, (90, 120)))
+        self.task._set_count = Mock(return_value=True)
+        self.task._read_costs = Mock(return_value=(view, {"base": 30}))
+        self.task._return_home = Mock(return_value=True)
+        steps = []
+        self.task._top = lambda current: steps.append("top") or current
+        self.task._spend_rice = lambda _: steps.append("rice") or {ROW_HUNT: 1}
+        self.task._spend_torches = lambda _: steps.append("torch") or (None, 0, 0)
+        self.task._one_click = lambda *_: steps.append("submit") or True
+        self.assertTrue(self.task._run_settlement())
+        self.assertEqual(["top", "rice", "torch", "top", "submit"], steps)
+
     def test_unsent_submission_refreshes_durable_baseline_before_second_dispatch(self):
         rice = {ROW_HUNT: 1, ROW_GOBLIN: 0, ROW_SLIME: 0}
         view = Mock(settlement_page=True, paid=False, button=(.8, .95), button_enabled=True)
@@ -1250,7 +1267,7 @@ class SettlementScreenTest(unittest.TestCase):
             ([box("201,101", .655, .028), box("90/90", .757, .028),
               box("120/120", .827, .028)],
              {"base": 201101, "rice": 90, "torch": 120}),
-            ([box("7/8", .757, .028), box("3/11", .827, .028)],
+            ([box("7/200", .757, .028), box("3/75", .827, .028)],
              {"rice": 7, "torch": 3}),
         ):
             with self.subTest(expected=expected):
@@ -1263,20 +1280,30 @@ class SettlementScreenTest(unittest.TestCase):
             view = screen(box(row + "设置", .50, .30), box(value + "+1,234", .88, .045))
             self.assertEqual((free, 1234), view.modal_resource())
 
-    def test_modal_resource_accepts_any_cap(self):
+    def test_modal_resource_requires_plausible_cap(self):
         view = screen(box("圣石洞穴设置", 0.5, 0.25), box("90/120", 0.89, 0.045),
                       box("+570", 0.91, 0.045))
         self.assertEqual((90, 570), view.modal_resource())
+        for cap in (0, 29, 1806):
+            view = screen(box("圣石洞穴设置", .5, .25), box(f"90/{cap}+570", .89, .045))
+            self.assertIsNone(view.modal_resource())
 
     def test_balances_need_exactly_two_pairs_read_left_to_right(self):
         self.assertEqual((90, 120), screen(box("90/90 120/120", .78, .045)).balances())
-        self.assertEqual((120, 90), screen(box("120/120 90/90", .78, .045)).balances())
+        merged = screen(box("120/120 90/90", .78, .045))
+        self.assertEqual((120, 90), merged.balances())
+        self.assertEqual(90, merged.torch_balance())
         for labels, expected in (
             (("90/90", "60/60"), (90, 60)),
             (("180/180", "120/120"), (180, 120)),
             (("120/120", "90/90"), (120, 90)),
             (("90/90", "20/50"), (90, 20)),
             (("90/90", "90/90", "120/120"), None),
+            # 截断、粘连或漏读一侧时不能凑成一对余额。
+            (("180/1", "60/60"), None),
+            (("0/0", "60/60"), None),
+            (("180/1806 0/60",), None),
+            (("60/60", "3/5"), None),
         ):
             view = screen(*(box(t, .67 + i * .08, .045) for i, t in enumerate(labels)))
             self.assertEqual(expected, view.balances())
@@ -1371,9 +1398,6 @@ class BannerTest(unittest.TestCase):
         ])
         self.assertIsNone(view.balances())
         self.assertEqual("done", view.row_state(ROW_STONE))
-        # 上限不再是校验条件：未知分母照样读数。
-        self.assertEqual((180, 20), screen(box("180/180", 0.75, 0.045),
-                                           box("20/50", 0.83, 0.045)).balances())
         for label, value in (("10회", 10), ("O회", 0), ("9回", 9)):
             self.assertEqual(parse_count(label), value)
 

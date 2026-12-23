@@ -2516,7 +2516,6 @@ class DismantleScrollBounceAndClipTest(unittest.TestCase):
         task = EquipmentDailyTask.__new__(EquipmentDailyTask)
         task.sleep = Mock()
         task.scroll_client = Mock()
-        task._read_equipment = Mock()
         full_page = grid_frame([150, 280, 410, 540, 670, 800])
         # 滚动后的首帧还是旧页面，等一拍再读才刷新成列表底页。
         transient = grid_frame([150], selection_count=1)
