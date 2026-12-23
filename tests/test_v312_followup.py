@@ -1,4 +1,7 @@
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -16,6 +19,7 @@ from tests import test_bd2_interaction as pointer
 from tests import test_equipment_and_activity_daily as activity
 from tests import test_home_and_modals as home
 
+ROOT = Path(__file__).resolve().parents[1]
 win32con = win_input.win32con
 
 
@@ -38,7 +42,7 @@ class ClickDeliveryTest(unittest.TestCase):
               patch.object(win_input.time, "sleep")):
             try:
                 interaction.click(10, 20, move=move)
-            except InputTargetChanged:
+            except win_input.PointerInputInterrupted:
                 pass
         return interaction, [sent.args for sent in interaction.post.call_args_list]
 
@@ -237,3 +241,10 @@ class FailureReasonTest(unittest.TestCase):
         self.assertEqual("-", info["失败原因"])
         self.assertEqual("卖", failure_detail({"info": info}))
         self.assertEqual("卖", failure_detail({"info": {"失败": "卖"}}))
+
+
+class TelemetryTest(unittest.TestCase):
+    def test_openvino_loads_with_its_telemetry_client_blocked(self):
+        code = ("import src, sys, openvino; "
+                "assert sys.modules['openvino_telemetry'] is None")
+        subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True, timeout=60)

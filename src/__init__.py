@@ -1,9 +1,14 @@
 import os
+import sys
 
 from src.game_path import (
     get_game_exe_config_value,
     get_launcher_exe_config_value,
 )
+
+# OpenVINO 导入时会加载可选的遥测包并向其上游上报。本项目不使用该上报；
+# 提前标记为不可导入后，OpenVINO 会改用自带的空实现，识别不受影响。
+sys.modules.setdefault("openvino_telemetry", None)
 
 
 def _ensure_system32_in_path() -> None:
