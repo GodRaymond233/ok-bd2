@@ -406,6 +406,40 @@ class EquipmentFlowTest(unittest.TestCase):
             screen.labels = [labels[0], *parts, *labels[2:]]
             self.assertIsNone(screen.enhance_quote(1, 1200))
 
+    def test_enhancement_recheck_tolerates_button_jitter_but_not_changed_amounts(self):
+        first = (94267586, 60, (0.54375, 827 / 1080))
+        jitter = (94267586, 60, (0.54375, 828 / 1080))
+        for rereads, submitted in (
+            ([jitter], True),
+            ([None, jitter], True),
+            ([None, None, None], False),
+            ([(94267586, 61, first[2])], False),
+            ([(94267526, 60, first[2])], False),
+            ([(94267586, 60, (0.54375, 0.80))], False),
+        ):
+            with self.subTest(rereads=rereads):
+                task = self.task()
+                task._select_enhancement = Mock(return_value=["R"])
+                task._set_enhancement_limits = Mock(
+                    return_value=Mock(enhance_quote=Mock(return_value=first))
+                )
+                task._read_equipment = Mock(
+                    side_effect=[Mock(enhance_quote=Mock(return_value=q)) for q in rereads]
+                )
+                task._cancel_enhancement = Mock()
+                task._submit_equipment_click = Mock()
+                task._record_step = Mock()
+                task._confirm_enhancement = Mock(return_value=True)
+                bag = SimpleNamespace(inventory=(926, 2000))
+                with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle",
+                           return_value=CYCLE):
+                    self.assertIs(submitted, task._enhance_once(bag, CYCLE, "first"))
+                self.assertEqual(int(submitted), task._submit_equipment_click.call_count)
+                self.assertEqual(int(not submitted), task._cancel_enhancement.call_count)
+                self.assertEqual(len(rereads), task._read_equipment.call_count)
+                if submitted:
+                    self.assertEqual(jitter[2], task._submit_equipment_click.call_args.args[3])
+
     def test_equipment_retry_requires_same_confirmation_and_retires_only_unsent_submission(self):
         task = self.task()
         frame = np.full((16, 16, 3), 90, dtype=np.uint8)
