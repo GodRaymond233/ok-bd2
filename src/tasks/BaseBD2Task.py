@@ -115,6 +115,8 @@ OVERLAY_CLEAR_FRAMES = 2
 
 # 场景界面「房子 + H」返回控件单次调用最多点几次（点完由下一轮 _home_scan 复核）。
 SCENE_HOME_MAX_CLICKS = 3
+# 签到卡点击后等待画面变化的时间；超过后最多补点一次。
+LOGIN_CALENDAR_RESPONSE_SECONDS = 2.0
 NEWS_PAGE_BACK_MAX_CLICKS = 3
 
 # back_return_bar_arrow.png 是整条左上古返回条（218x76 @1080p），
@@ -1406,6 +1408,7 @@ class BaseBD2Task(BaseTask):
         self._pending_home_pvp_result = None
         self._login_calendar_clicked_at = None
         self._login_calendar_before_click = None
+        self._login_calendar_retried = False
         self._login_calendar_unlocated_since = None
         self._home_modal_retry = None
         self._home_modal_input_retry = None
@@ -1934,11 +1937,15 @@ class BaseBD2Task(BaseTask):
         bbox = modal_panel_bbox(frame)
         if clicked_at is not None:
             before = self._login_calendar_before_click
-            if not before.panel_changed(before.sample_panel(frame, bbox)):
-                if now - clicked_at < 1.0:
+            changed = before.panel_changed(before.sample_panel(frame, bbox))
+            if not changed:
+                if now - clicked_at < LOGIN_CALENDAR_RESPONSE_SECONDS:
                     return True
-                self._save_flow_diagnostic("home_modal_stuck")
-                raise HomeModalStuck(f"{context}：签到卡点击后画面未变化，请手动检查。")
+                # 点击可能被游戏漏掉。只有新画面仍读到同一类签到卡时才重新定位并补点一次。
+                if not calendar or getattr(self, "_login_calendar_retried", False):
+                    self._save_flow_diagnostic("home_modal_stuck")
+                    raise HomeModalStuck(f"{context}：签到卡点击后画面未变化，请手动检查。")
+            self._login_calendar_retried = not changed
             self._login_calendar_clicked_at = self._login_calendar_before_click = None
             if not calendar:
                 return False
@@ -1955,9 +1962,9 @@ class BaseBD2Task(BaseTask):
             self.info_set("主页弹窗", "已识别登录签到卡，等待可确认的关闭位置。")
             return True
         self._login_calendar_unlocated_since = None
-        previous = getattr(self, "_last_home_overlay_click_ns", None)
+        previous = getattr(self, "_home_modal_clicks", 0)
         self._dismiss_home_modal_close(close, frame.shape[0], context)
-        if getattr(self, "_last_home_overlay_click_ns", None) != previous:
+        if getattr(self, "_home_modal_clicks", 0) > previous:
             self._login_calendar_clicked_at = monotonic()
             self._login_calendar_before_click = close
         return True

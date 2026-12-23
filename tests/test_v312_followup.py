@@ -7,7 +7,7 @@ import numpy as np
 from src.interaction import BD2Interaction as win_input
 from src.scene.BD2Scene import IDLE_CAPTURE_SECONDS, BD2Scene
 from src.tasks.ActivityDailyTask import ActivityDailyTask
-from src.tasks.BaseBD2Task import BaseBD2Task
+from src.tasks.BaseBD2Task import BaseBD2Task, HomeModalStuck
 from src.tasks.map_trade.models import NavigationResult, ScreenState
 from src.tasks.MapTradeTask import MapTradeTask
 from src.utils.activity_screen import QUICK_BUTTON_BOUNDS, QUICK_BUTTON_TEXT_BOUNDS
@@ -96,6 +96,36 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(0, scene._next_idle_capture)
         self.assertEqual({IDLE_CAPTURE_SECONDS}, set(probe.calls))
         self.assertEqual(0, scene._idle_capture_misses)
+
+
+class LoginCalendarTest(unittest.TestCase):
+    def dismiss(self, swallowed, reread=True):
+        clock = home.FakeClock()
+        clock.sleep(10)
+        panel = home._popup_frame(with_glyph=False)
+        panel[:, :round(home.WIDTH * .03)] = 30
+        panel[:, round(home.WIDTH * .16):home.REAL_PANEL[0]] = 195
+        task = self.task = home.home_task()
+        after = home._dimmed_frame(250)
+        with (patch("src.tasks.BaseBD2Task.monotonic", clock),
+              patch("src.tasks.BaseBD2Task.time.monotonic_ns", return_value=123)):
+            for _ in range(6):
+                frame = panel if len(task.clicks) <= swallowed else after
+                if frame is after:
+                    return task
+                task._dismiss_login_calendar(frame, "登录", reread or not task.clicks)
+                clock.sleep(1.1)
+        return task
+
+    def test_one_swallowed_click_is_supplemented_once(self):
+        self.assertEqual(1, len(self.dismiss(0).clicks))
+        self.assertEqual([(.01, .5)] * 2, self.dismiss(1).clicks)
+
+    def test_second_miss_or_unread_calendar_stops_without_more_clicks(self):
+        for reread, clicks in ((True, 2), (False, 1)):
+            with self.assertRaisesRegex(HomeModalStuck, "请手动检查"):
+                self.dismiss(9, reread)
+            self.assertEqual(clicks, len(self.task.clicks))
 
 
 class QuickButtonTest(unittest.TestCase):
