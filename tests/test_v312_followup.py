@@ -8,7 +8,8 @@ from src.interaction import BD2Interaction as win_input
 from src.scene.BD2Scene import IDLE_CAPTURE_SECONDS, BD2Scene
 from src.tasks.ActivityDailyTask import ActivityDailyTask
 from src.tasks.BaseBD2Task import BaseBD2Task, HomeModalStuck
-from src.tasks.map_trade.models import NavigationResult, ScreenState
+from src.tasks.map_trade.models import MapPageMode, NavigationResult, ScreenState
+from src.tasks.map_trade.navigator import Navigator
 from src.tasks.MapTradeTask import MapTradeTask
 from src.utils.activity_screen import QUICK_BUTTON_BOUNDS, QUICK_BUTTON_TEXT_BOUNDS
 from tests import test_bd2_interaction as pointer
@@ -126,6 +127,36 @@ class LoginCalendarTest(unittest.TestCase):
             with self.assertRaisesRegex(HomeModalStuck, "请手动检查"):
                 self.dismiss(9, reread)
             self.assertEqual(clicks, len(self.task.clicks))
+
+
+class FieldMapTest(unittest.TestCase):
+    def navigator(self, headers, *, small=True, mode=MapPageMode.UNKNOWN, battle=False, dark=False):
+        nav = object.__new__(Navigator)
+        nav.task = SimpleNamespace(operate_click=Mock(), sleep=Mock())
+        nav.vision = SimpleNamespace(capture=lambda: np.full((9, 9, 3), 0 if dark else 90, "u1"))
+        nav._status = Mock()
+        nav._field_map_header = lambda *_: headers[min(nav.task.operate_click.call_count,
+                                                       len(headers)) - 1]
+        nav._detect_map_page_mode = lambda _: SimpleNamespace(mode=mode, header_text="")
+        nav._optional_match = lambda *_: object() if small else None
+        nav._field_battle_visible = lambda _: battle
+        return nav
+
+    def test_only_a_confirmed_field_gets_one_more_click(self):
+        for headers, extra, clicks, result in (
+            (["战斗区域1"], {}, 1, "战斗区域1"),
+            (["", "战斗区域1"], {}, 2, "战斗区域1"),
+            (["", "", "战斗区域1"], {}, 2, None),
+            (["", "战斗区域1"], {"small": False}, 1, None),
+            (["", "战斗区域1"], {"battle": True}, 1, None),
+            (["", "战斗区域1"], {"dark": True}, 1, None),
+            (["", "战斗区域1"], {"mode": MapPageMode.GENERATE_TELEPORT}, 1, None),
+        ):
+            with (self.subTest(headers=headers, extra=extra),
+                  patch("src.tasks.map_trade.navigator_sandbox.WALK_MAP_OPEN_TIMEOUT", 0)):
+                nav = self.navigator(headers, **extra)
+                self.assertEqual(result, nav._open_field_map())
+                self.assertEqual(clicks, nav.task.operate_click.call_count)
 
 
 class QuickButtonTest(unittest.TestCase):

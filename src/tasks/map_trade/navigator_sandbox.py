@@ -3164,7 +3164,24 @@ class SandboxNavigationMixin:
         )
 
     def _open_field_map(self) -> str | None:
-        """Open the field's area map (as M does); return its header text."""
+        """Open the field's area map; supplement one unanswered click."""
+        header = self._request_field_map()
+        if header is None and self._field_map_unopened():
+            self._status("区域地图", "首次点击后仍在原场景，补点小地图一次")
+            header = self._request_field_map()
+        return header
+
+    def _field_map_unopened(self) -> bool:
+        """Require positive field evidence, so loading, battle or any map page blocks a retry."""
+        frame = self.vision.capture()
+        return (
+            not self._black_frame(frame)
+            and self._optional_match(frame, MINIMAP_SMALL_TEMPLATE) is not None
+            and self._detect_map_page_mode(frame).mode == MapPageMode.UNKNOWN
+            and not self._field_battle_visible(frame)
+        )
+
+    def _request_field_map(self) -> str | None:
         self.task.operate_click(
             MINIMAP_CENTER_REFERENCE[0] / 1920,
             MINIMAP_CENTER_REFERENCE[1] / 1080,
