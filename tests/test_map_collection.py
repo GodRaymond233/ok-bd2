@@ -1029,7 +1029,9 @@ class CollectionSkillTest(unittest.TestCase):
                     )
 
                 collector = Collector(
-                    SimpleNamespace(config={}, sleep=sleep, info_set=Mock()),
+                    SimpleNamespace(
+                        config={}, sleep=sleep, info_set=Mock(), log_warning=Mock(),
+                    ),
                     SimpleNamespace(capture=lambda: frame, ocr_text=countdown, click_client=Mock()),
                     SimpleNamespace(),
                     SimpleNamespace(),

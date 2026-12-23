@@ -9,13 +9,24 @@ import numpy as np
 from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import CartridgeSpecialPageResult
+from src.tasks.map_trade.action_icons import ActionIconState
 from src.tasks.map_trade.calendar import UTC_PLUS_8
+from src.tasks.map_trade.collector import Collector
+from src.tasks.map_trade.collector_constants import (
+    ABSORB_ACTION,
+    SEARCH_ACTION,
+    SUPPRESS_ACTION,
+    SkillExecutionResult,
+    SkillFeedbackObservation,
+)
+from src.tasks.map_trade.models import CollectionMapRole
 from src.utils.network_spinner import (
     NETWORK_IDLE_TIMEOUT,
     network_spinner_visible,
     wait_network_idle,
 )
 from tests import test_equipment_and_activity_daily as activity
+from tests import test_map_collection as collection
 from tests import test_map_trade_trader as trader_tests
 from tests import test_pvp_task as pvp_tests
 
@@ -226,3 +237,99 @@ class PurchaseTest(trader_tests.StageHistoryTestCase):
                 self.assertEqual(int(bought), trader.task.operate_click.call_count)
                 record = run_history.read_stage(trader.task, "购买全部收藏")
                 self.assertEqual("done" if bought else None, record.get("state"))
+
+
+class CollectionTest(unittest.TestCase):
+    role = CollectionMapRole.BATTLE_AREA_1
+
+    def collector(self, action, spinner, counts, *, switch=False):
+        """``spinner(clicks, now)`` says whether the request indicator is on screen."""
+        case = collection.CollectionSkillTest()
+        self.addCleanup(case.doCleanups)
+        collector, clicks, _, progress = case._skill_collector(
+            {action.icon.name: ActionIconState.AVAILABLE}, {})
+        clock = Clock()
+        collector.task.sleep = clock.sleep
+        collector.task.config["未决吸收补点测试"] = switch
+        collector.vision.capture = lambda: (
+            SPINNER if spinner(len(clicks), clock.now) else CLEAR)
+        collector.vision.ocr_text = lambda _f, name, **_: (
+            "87" if name == "探查倒计时" else "" if "反馈" in name
+            else counts(len(clicks), clock.now))
+        collector._read_count_window = Collector._read_count_window.__get__(collector)
+        collector._read_action_feedback = Mock(return_value=SkillFeedbackObservation("", None))
+        collector._open_skill_menu = Mock(return_value=True)
+        card = collection.CARD_BY_ID["Q_sp1"]
+        target = next(item for item in card.targets if item.role == self.role)
+        collector._collection_target = (card, target)
+        collector.navigator.current_collection_target = lambda _card: target.key
+        self.enterContext(patch("src.utils.network_spinner.monotonic", clock))
+        progress.reconcile_pending(action.name, (4, 21 if action is ABSORB_ACTION else 80))
+        return collector, clicks, progress, clock
+
+    def run_action(self, collector, action):
+        return collector._use_actions((action,), card_id="Q_sp1", map_role=self.role)
+
+    def test_a_request_in_flight_blocks_the_first_press_until_it_ends(self):
+        for ends, clicks, state in ((5.0, 1, "settled"), (1e9, 0, None)):
+            with self.subTest(ends=ends):
+                collector, sent, progress, _ = self.collector(
+                    ABSORB_ACTION, lambda _n, now, ends=ends: now < ends,
+                    lambda n, _now: f"{4 + n}/21")
+                result = self.run_action(collector, ABSORB_ACTION)
+                self.assertEqual(clicks, len(sent), result.message)
+                self.assertEqual(bool(clicks), result.completed)
+                record = progress.get_action_record("Q_sp1", self.role, "吸收")
+                self.assertEqual(state, record and record["state"])
+                self.assertEqual(4 + clicks, progress.effective_used("吸收"))
+                if not clicks:
+                    self.assertTrue(result.review_required)
+
+    def test_late_deduction_is_settled_and_an_unknown_one_is_never_pressed_again(self):
+        for action, limit in ((ABSORB_ACTION, 21), (SUPPRESS_ACTION, 80)):
+            for deducted in (True, False):
+                for switch in (False, True):
+                    with self.subTest(action=action.name, deducted=deducted, switch=switch):
+                        landed = []
+
+                        def spinner(n, now, landed=landed):
+                            if n and not landed:
+                                landed.append(now)
+                            return bool(n) and now < landed[0] + 12
+
+                        collector, sent, progress, _ = self.collector(
+                            action, spinner,
+                            lambda n, now, landed=landed, limit=limit, deducted=deducted: (
+                                f"{4 + int(bool(deducted and landed and now >= landed[0] + 12))}"
+                                f"/{limit}"),
+                            switch=switch)
+                        result = self.run_action(collector, action)
+                        self.assertEqual(1, len(sent), result.message)
+                        self.assertEqual(deducted, result.completed, result.message)
+                        record = progress.get_action_record("Q_sp1", self.role, action.name)
+                        self.assertEqual("settled" if deducted else "blocked", record["state"])
+                        self.assertEqual(5, progress.effective_used(action.name))
+
+    def test_search_waits_for_the_request_and_a_lost_search_keeps_other_cards(self):
+        collector, sent, _, clock = self.collector(
+            SEARCH_ACTION, lambda _n, now: now < 5, lambda *_: "")
+        collector._read_action_feedback = Mock(
+            return_value=SkillFeedbackObservation("探查", "success", 1.0))
+        collector._start_search(card_id="Q_sp1", map_role=self.role)
+        self.assertEqual(1, len(sent))
+        self.assertGreaterEqual(clock.now, 5)
+
+        collector, sent, _, clock = self.collector(SEARCH_ACTION, lambda *_: False, lambda *_: "")
+        collector._search_started_without_feedback = Mock(return_value=False)
+        collector._search_running = Mock(return_value=False)
+        collector.task.log_warning = Mock()
+        result = collector._ensure_search(card_id="Q_sp1", map_role=self.role)
+        self.assertIsInstance(result, SkillExecutionResult)
+        self.assertEqual(2, len(sent))
+        self.assertTrue(result.review_required)
+        collector.task.log_warning.assert_called_once()
+        self.assertTrue(collector._skill_failure("Q_sp1", "主区探查", result).retryable)
+
+
+if __name__ == "__main__":
+    unittest.main()
