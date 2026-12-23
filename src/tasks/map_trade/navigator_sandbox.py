@@ -108,6 +108,9 @@ from src.tasks.map_trade.navigator_constants import (
     SANDBOX_TELEPORT_SKILL_POLL_INTERVAL,
     SANDBOX_TELEPORT_SKILL_TEMPLATE,
     SANDBOX_TELEPORT_SKILL_TIMEOUT,
+    STORY_CARD_MAX_RETRIES,
+    STORY_CARD_RETRY_CONSECUTIVE_FRAMES,
+    STORY_CARD_RETRY_WAIT_SECONDS,
     TELEPORT_DESTINATION_ATTEMPTS,
     TELEPORT_DESTINATION_CANDIDATES,
     TELEPORT_GENERATION_OCR_INTERVAL,
@@ -143,6 +146,7 @@ from src.tasks.map_trade.navigator_constants import (
 from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import masked_zncc
+from src.utils.network_spinner import network_spinner_visible
 
 FIELD_NAV_MENU_REFERENCE_POINT = (288, 112)
 # 战斗区编号可能读成希腊字母 Ι 或罗马数字，须在通用文本过滤前保留编号。
@@ -387,6 +391,8 @@ class SandboxNavigationMixin:
         target_number: int,
         timeout: float | None = None,
         interval: float = 0.5,
+        *,
+        retry_card_menu=None,
     ) -> NavigationResult:
         return self._wait_for_field_hud(
             timeout=self._loading_timeout() if timeout is None else float(timeout),
@@ -394,6 +400,7 @@ class SandboxNavigationMixin:
             success_message=f"Q_sp{target_number}",
             failure_message=f"剧情游戏卡{target_number}入场确认超时",
             handle_intermediate=True,
+            retry_card_menu=retry_card_menu,
         )
 
     def _wait_for_current_sandbox(
@@ -2503,6 +2510,7 @@ class SandboxNavigationMixin:
         failure_message: str,
         handle_intermediate: bool = False,
         retreat_field_battle: bool = False,
+        retry_card_menu=None,
     ) -> NavigationResult:
         """通过连续箱庭 HUD 画面确认入场，不依赖玩家的技能分组。
 
@@ -2516,6 +2524,10 @@ class SandboxNavigationMixin:
         hits = 0
         last_state = ScreenState.UNKNOWN
         confirmation_extended = False
+        saw_loading = False
+        card_menu_hits = 0
+        card_menu_retries = 0
+        last_card_click_at = started_at
         while True:
             if monotonic() > end_at:
                 if not hits or confirmation_extended:
@@ -2545,6 +2557,11 @@ class SandboxNavigationMixin:
                 if loading
                 else self.classify(frame)
             )
+            if loading or last_state == ScreenState.LOADING:
+                saw_loading = True
+                card_menu_hits = 0
+            elif last_state != ScreenState.CARD_MENU:
+                card_menu_hits = 0
             self._status("导航状态", last_state.value)
             if retreat_field_battle and last_state == ScreenState.UNKNOWN and frame is not None:
                 recovered = self._recover_navigation_battle(frame)
@@ -2563,6 +2580,30 @@ class SandboxNavigationMixin:
                 ):
                     end_at = min(max(end_at, monotonic() + stall), walk_cap)
                 if handle_intermediate and last_state != ScreenState.LOADING:
+                    if retry_card_menu is not None and last_state == ScreenState.CARD_MENU:
+                        if frame is not None and network_spinner_visible(frame):
+                            card_menu_hits = 0
+                            last_card_click_at = max(last_card_click_at, monotonic())
+                        elif not saw_loading and frame is not None:
+                            card_menu_hits += 1
+                            if (
+                                card_menu_retries < STORY_CARD_MAX_RETRIES
+                                and card_menu_hits >= STORY_CARD_RETRY_CONSECUTIVE_FRAMES
+                                and monotonic() - last_card_click_at
+                                >= STORY_CARD_RETRY_WAIT_SECONDS
+                            ):
+                                retried = retry_card_menu(frame)
+                                if retried is None:
+                                    return NavigationResult(
+                                        False,
+                                        ScreenState.CARD_MENU,
+                                        f"{failure_message}；卡带补点前角标未确认，停止补点",
+                                    )
+                                if retried:
+                                    card_menu_retries += 1
+                                    last_card_click_at = monotonic()
+                                    card_menu_hits = 0
+                                    continue
                     if self._handle_story_card_intermediate(frame):
                         continue
                     remaining = max(0.0, end_at - monotonic())

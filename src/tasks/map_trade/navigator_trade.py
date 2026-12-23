@@ -50,6 +50,10 @@ from src.tasks.map_trade.navigator_constants import (
     RETURN_HOME_TIMEOUT,
     SHOP_CLOSE_CLICK_INTERVAL,
     SHOP_CLOSE_CLICK_RETRIES,
+    STORY_CARD_MAX_RETRIES,
+    STORY_CARD_RETRY_CONSECUTIVE_FRAMES,
+    STORY_CARD_RETRY_WAIT_SECONDS,
+    TRADE_CARD_LEAVE_TIMEOUT,
 )
 from src.tasks.map_trade.trader_constants import (
     BUY_TO_SELL_SOLD_OUT_STABLE_HITS,
@@ -62,6 +66,7 @@ from src.tasks.map_trade.trader_constants import (
     SALE_OWNED_PATTERN,
 )
 from src.tasks.map_trade.vision import normalize_text
+from src.utils.network_spinner import network_spinner_visible
 
 
 class TradeNavigationMixin:
@@ -330,9 +335,59 @@ class TradeNavigationMixin:
             )
             if result.success or result.state != ScreenState.CARD_MENU:
                 break
-        return result
+        if not result.success:
+            return result
+        badge = getattr(self, "_last_trade_card_badge", None)
+        if badge is None:
+            return result
+        return self._confirm_left_trade_card_menu(card_id, badge)
+
+    def _confirm_left_trade_card_menu(self, card_id: str, badge) -> NavigationResult:
+        """Confirm a trade card click leaves the cartridge menu; retry only on clean menu frames."""
+        started_at = monotonic()
+        end_at = started_at + TRADE_CARD_LEAVE_TIMEOUT
+        last_click_at = started_at
+        card_menu_hits = 0
+        retries = 0
+        while monotonic() <= end_at:
+            frame = self.vision.capture()
+            if frame is None or self._black_frame(frame):
+                return NavigationResult(True, ScreenState.LOADING, card_id)
+            if not self._card_menu_visible(frame):
+                return NavigationResult(True, ScreenState.UNKNOWN, card_id)
+            if network_spinner_visible(frame):
+                card_menu_hits = 0
+                last_click_at = max(last_click_at, monotonic())
+            else:
+                card_menu_hits += 1
+                if (
+                    retries < STORY_CARD_MAX_RETRIES
+                    and card_menu_hits >= STORY_CARD_RETRY_CONSECUTIVE_FRAMES
+                    and monotonic() - last_click_at >= STORY_CARD_RETRY_WAIT_SECONDS
+                ):
+                    reconfirmed = self._confirm_story_badge_before_click(frame, badge)
+                    if reconfirmed is None:
+                        return NavigationResult(
+                            False,
+                            ScreenState.CARD_MENU,
+                            f"{card_id}卡带补点前角标未确认，停止补点",
+                        )
+                    reconfirmed_frame, badge = reconfirmed
+                    self._status("跑商卡带补点", f"仍在卡带页，补点{card_id}")
+                    self.vision.click_client(
+                        badge.best.result.center, reconfirmed_frame.shape, after_sleep=0.0,
+                    )
+                    retries += 1
+                    last_click_at = monotonic()
+                    card_menu_hits = 0
+                    continue
+            self.task.sleep(0.5)
+        return NavigationResult(
+            False, ScreenState.CARD_MENU, f"{card_id}点击后仍停留在卡带页",
+        )
 
     def _click_trade_card_once(self, card_id: str, *, after_sleep: float) -> NavigationResult:
+        self._last_trade_card_badge = None
         located = self._locate_story_card(card_id)
         if isinstance(located, NavigationResult):
             return located
@@ -346,6 +401,7 @@ class TradeNavigationMixin:
                 f"剧情游戏卡{located.card.number}点击前角标复核失败，已停止点击",
             )
         badge_frame, badge = confirmed
+        self._last_trade_card_badge = badge
         result = badge.best.result
         self._status(
             f"剧情游戏卡{located.card.number}角标点击中心",

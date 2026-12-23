@@ -248,3 +248,147 @@ class TelemetryTest(unittest.TestCase):
         code = ("import src, sys, openvino; "
                 "assert sys.modules['openvino_telemetry'] is None")
         subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True, timeout=60)
+
+
+class CardMenuRetryTest(unittest.TestCase):
+    def _nav(self, states, *, spinner_frames=(), clock_step=0.5):
+        now = [0.0]
+
+        def clock():
+            return now[0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        frame = np.full((36, 64, 3), 120, dtype=np.uint8)
+        index = [0]
+        seq = list(states)
+
+        def capture():
+            i = min(index[0], len(seq) - 1)
+            index[0] += 1
+            return seq[i][1] if isinstance(seq[i], tuple) else frame
+
+        def classify(_frame):
+            i = min(max(0, index[0] - 1), len(seq) - 1)
+            item = seq[i]
+            return item[0] if isinstance(item, tuple) else item
+
+        task = SimpleNamespace(
+            config={"加载页面等待秒数": 15.0},
+            sleep=sleep,
+            info_set=Mock(),
+            log_info=Mock(),
+            log_warning=Mock(),
+            _handle_recent_cartridge_special_pages=Mock(return_value=None),
+        )
+        vision = SimpleNamespace(capture=capture, click_client=Mock())
+        nav = Navigator(task, vision)
+        nav.classify = classify
+        nav._black_frame = lambda f: bool(np.max(f) < 5)
+        nav._field_battle_visible = Mock(return_value=False)
+        nav._auto_moving = Mock(return_value=False)
+        nav._handle_story_card_intermediate = Mock(return_value=False)
+        return nav, clock, now, index, spinner_frames
+
+    def test_story_card_menu_retry_limits_loading_spinner_and_recheck(self):
+        bright = np.full((36, 64, 3), 120, dtype=np.uint8)
+        black = np.zeros((36, 64, 3), dtype=np.uint8)
+        for case, states, retry_returns, spinner_at, want_ok, want_retries in (
+            ("second_click_enters",
+             [(ScreenState.CARD_MENU, bright)] * 8
+             + [(ScreenState.SANDBOX, bright)] * 3,
+             [True], (), True, 1),
+            ("third_click_enters",
+             [(ScreenState.CARD_MENU, bright)] * 16
+             + [(ScreenState.SANDBOX, bright)] * 3,
+             [True, True], (), True, 2),
+            ("never_leaves_caps_at_two",
+             [(ScreenState.CARD_MENU, bright)] * 40,
+             [True, True, True], (), False, 2),
+            ("slow_loading_never_retries",
+             [(ScreenState.CARD_MENU, bright)] * 2
+             + [(ScreenState.LOADING, black)] * 2
+             + [(ScreenState.CARD_MENU, bright)] * 10
+             + [(ScreenState.SANDBOX, bright)] * 3,
+             [True], (), True, 0),
+            ("spinner_blocks_retry_until_fresh_wait",
+             [(ScreenState.CARD_MENU, bright)] * 10
+             + [(ScreenState.SANDBOX, bright)] * 3,
+             [True], (0, 1, 2, 3, 4, 5, 6, 7), True, 0),
+            ("badge_recheck_failed_stops_immediately",
+             [(ScreenState.CARD_MENU, bright)] * 20,
+             [None], (), False, 1),
+        ):
+            with self.subTest(case=case):
+                nav, clock, _now, index, _ = self._nav(states)
+                calls = []
+
+                def retry_cb(_frame, *, _calls=calls, _rets=tuple(retry_returns)):
+                    _calls.append(clock())
+                    return _rets[min(len(_calls) - 1, len(_rets) - 1)]
+
+                def spinner(_frame, *, _at=frozenset(spinner_at), _idx=index):
+                    return (_idx[0] - 1) in _at
+
+                with (
+                    patch("src.tasks.map_trade.navigator_sandbox.monotonic", clock),
+                    patch("src.tasks.map_trade.navigator_sandbox.network_spinner_visible", spinner),
+                ):
+                    res = nav._wait_for_story_sandbox(
+                        12, timeout=15.0, interval=0.5, retry_card_menu=retry_cb,
+                    )
+                self.assertIs(want_ok, res.success)
+                self.assertEqual(want_retries, len(calls))
+
+    def test_wait_for_story_sandbox_without_callback_never_retries(self):
+        bright = np.full((36, 64, 3), 120, dtype=np.uint8)
+        nav, clock, _, _, _ = self._nav([(ScreenState.CARD_MENU, bright)] * 12)
+        with (
+            patch("src.tasks.map_trade.navigator_sandbox.monotonic", clock),
+            patch("src.tasks.map_trade.navigator_sandbox.network_spinner_visible",
+                  return_value=False),
+        ):
+            res = nav._wait_for_story_sandbox(12, timeout=5.0, interval=0.5)
+        self.assertFalse(res.success)
+        nav.vision.click_client.assert_not_called()
+
+    def test_trade_card_confirms_leaving_menu_with_bounded_retry(self):
+        bright = np.full((36, 64, 3), 120, dtype=np.uint8)
+        badge = SimpleNamespace(best=SimpleNamespace(result=SimpleNamespace(center=(500, 400))))
+        for case, menu_seq, reconfirm, want_ok, want_clicks in (
+            ("leaves_immediately", [False], (bright, badge), True, 0),
+            ("retries_once_then_leaves", [True] * 8 + [False], (bright, badge), True, 1),
+            ("badge_lost_stops", [True] * 12, None, False, 0),
+            ("stuck_caps_at_two", [True] * 30, (bright, badge), False, 2),
+        ):
+            with self.subTest(case=case):
+                now = [0.0]
+                idx = [0]
+
+                def clock():
+                    return now[0]
+
+                def sleep(s):
+                    now[0] += s
+
+                task = SimpleNamespace(sleep=sleep, info_set=Mock(), log_warning=Mock())
+                vision = SimpleNamespace(capture=lambda: bright, click_client=Mock())
+                nav = Navigator(task, vision)
+                nav._black_frame = Mock(return_value=False)
+
+                def visible(_f, *, _seq=menu_seq, _i=idx):
+                    val = _seq[min(_i[0], len(_seq) - 1)]
+                    _i[0] += 1
+                    return val
+
+                nav._card_menu_visible = visible
+                nav._confirm_story_badge_before_click = Mock(return_value=reconfirm)
+                with (
+                    patch("src.tasks.map_trade.navigator_trade.monotonic", clock),
+                    patch("src.tasks.map_trade.navigator_trade.network_spinner_visible",
+                          return_value=False),
+                ):
+                    res = nav._confirm_left_trade_card_menu("Q_sp6", badge)
+                self.assertIs(want_ok, res.success)
+                self.assertEqual(want_clicks, vision.click_client.call_count)

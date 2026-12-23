@@ -2111,7 +2111,23 @@ class StoryCardNavigationMixin:
         if not result.success:
             return result
         card = located.card
-        arrival = self._wait_for_story_sandbox(card.number)
+
+        def _retry_card_click(frame) -> bool | None:
+            reconfirmed = self._confirm_story_badge_before_click(frame, located.badge)
+            if reconfirmed is None:
+                self._status(
+                    "卡带补点",
+                    f"剧情游戏卡{card.number}补点前角标位置变化或未确认，停止补点",
+                )
+                return None
+            self._status("卡带补点", f"仍在卡带页，补点剧情游戏卡{card.number}")
+            retried = self.click_confirmed_story_card(
+                LocatedStoryCard(card, *reconfirmed),
+                after_sleep=0.0,
+            )
+            return True if retried.success else None
+
+        arrival = self._wait_for_story_sandbox(card.number, retry_card_menu=_retry_card_click)
         if arrival.success:
             if located.badge.recovery_mode == "event_static":
                 if self.current_collection_target(card) is None:

@@ -426,19 +426,7 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
             return ScreenState.AREA_MAP
         if map_page.mode == MapPageMode.SANDBOX_LARGE_MAP:
             return ScreenState.SANDBOX_MAP
-        card_text = normalize_text(
-            self.vision.simplify(
-                self.vision.ocr_text(
-                    frame,
-                    "界面分类卡带标题",
-                    relative_roi=CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI,
-                )
-            )
-        )
-        if "游戏卡珍藏" in card_text:
-            return ScreenState.CARD_MENU
-        layout = self._observe_layout(frame)
-        if layout and layout.selected:
+        if self._card_menu_visible(frame):
             return ScreenState.CARD_MENU
         cooking_text = normalize_text(
             self.vision.simplify(
@@ -490,6 +478,22 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
             if talents_passed:
                 return ScreenState.MERCHANT_DIALOG
         return self.classify(frame)
+
+    def _card_menu_visible(self, frame: np.ndarray) -> bool:
+        """Identify the cartridge selection menu without borrowing sandbox or merchant signals."""
+        card_text = normalize_text(
+            self.vision.simplify(
+                self.vision.ocr_text(
+                    frame,
+                    "界面分类卡带标题",
+                    relative_roi=CLASSIFY_CARD_MENU_TITLE_RELATIVE_ROI,
+                )
+            )
+        )
+        if "游戏卡珍藏" in card_text:
+            return True
+        layout = self._observe_layout(frame)
+        return bool(layout and layout.selected)
 
     @staticmethod
     def _shop_page_text(text: str) -> bool:
