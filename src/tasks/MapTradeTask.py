@@ -133,9 +133,13 @@ class MapAutomationTaskBase(BaseBD2Task):
             return "阈值必须是数字。"
         return None
 
+    def _latest_warning(self) -> str:
+        return str((getattr(self, "info", None) or {}).get("Warning") or "")
+
     def _run_phases(self, navigator, phases, *, return_home=None) -> bool:
         completed: list[str] = []
         failed: list[str] = []
+        reasons: list[str] = []
         partial_warnings: list[str] = []
         skipped: list[str] = []
         cancelled = False
@@ -151,6 +155,7 @@ class MapAutomationTaskBase(BaseBD2Task):
                     continue
                 self.info_set("当前阶段", name)
                 self.log_info(f"{self.task_log_name}：开始{name}。")
+                previous_warning = self._latest_warning()
                 try:
                     result = action()
                     success = bool(getattr(result, "success", result))
@@ -162,6 +167,11 @@ class MapAutomationTaskBase(BaseBD2Task):
                     else:
                         (completed if success else failed).append(name)
                     if not success:
+                        # 下面的通用警告会覆盖阶段自己写的原因，先取出来。
+                        warning = self._latest_warning()
+                        reason = message or (warning if warning != previous_warning else "")
+                        if reason:
+                            reasons.append(reason)
                         self._save_diagnostic(f"{self.diagnostic_prefix}_{name}_failed")
                         if getattr(result, "partial", False):
                             partial_warnings.append(message)
@@ -204,6 +214,7 @@ class MapAutomationTaskBase(BaseBD2Task):
 
         self.info_set("完成", "、".join(completed) or "-")
         self.info_set("失败", "、".join(failed) or "-")
+        self.info_set("失败原因", "；".join(reasons) or "-")
         self.info_set("跳过", "、".join(skipped) or "-")
         if failed:
             if len(partial_warnings) == len(failed):
@@ -249,6 +260,7 @@ class MapTradeTask(MapAutomationTaskBase):
         "未出售商品",
         "完成",
         "失败",
+        "失败原因",
         "跳过",
         "Log",
         "Warning",

@@ -19,7 +19,7 @@ from src.ui.text import tr
 
 def failure_detail(record):
     info = record.get("info", {})
-    return tr(str(next((info[k] for k in ("失败", "Error", "状态") if info.get(k) not in
+    return tr(str(next((info[k] for k in ("失败原因", "失败", "Error", "状态") if info.get(k) not in
                         (None, "", "-")), "任务执行失败")))
 
 
