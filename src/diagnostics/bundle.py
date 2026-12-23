@@ -172,7 +172,11 @@ class ReportBundleBuilder:
                 omissions.append("recent_log_unavailable")
 
             screenshot_meta: dict[str, Any] = {"included": False}
-            if include_screenshot and snapshot.frame is not None:
+            if snapshot.frame is None:
+                omissions.append("screenshot_unavailable")
+            elif not include_screenshot:
+                omissions.append("screenshot_declined")
+            else:
                 encoded, screenshot_meta = _encode_frame(snapshot.frame)
                 if encoded is not None:
                     screenshot_path = stage / "screenshots" / "current.webp"
@@ -181,10 +185,6 @@ class ReportBundleBuilder:
                     files.append(_file_record(stage, "screenshots/current.webp"))
                 else:
                     omissions.append("screenshot_exceeded_limit")
-            elif include_screenshot:
-                omissions.append("screenshot_unavailable")
-            else:
-                omissions.append("screenshot_declined")
 
             diagnostic_frames, diagnostic_omissions = self._diagnostic_frames(
                 stage,

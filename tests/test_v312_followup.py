@@ -873,3 +873,111 @@ class SessionInterruptionTest(unittest.TestCase):
         self.assertFalse(returned.retryable)
         self.assertIn("标题页", returned.message)
         self.assertNotIn("设置页", returned.message)
+
+
+class IdleReportCaptureTest(unittest.TestCase):
+    def test_idle_prepare_probes_live_frame_without_calling_blocking_get_frame(self):
+        import tempfile
+        import zipfile
+
+        from src.diagnostics.service import DiagnosticsManager
+
+        live_frame = np.full((36, 64, 3), 180, dtype=np.uint8)
+        probe_calls = []
+
+        class _ProbeCapture:
+            @staticmethod
+            def get_name():
+                return "Windows Graphics Capture"
+
+            @staticmethod
+            def get_frame():
+                raise AssertionError("prepare must not call blocking get_frame")
+
+            def get_frame_for_probe(self, timeout):
+                probe_calls.append(timeout)
+                return live_frame
+
+        executor = SimpleNamespace(
+            current_task=None,
+            paused=False,
+            nullable_frame=lambda: None,
+            can_capture=lambda: True,
+            pause=lambda: setattr(executor, "paused", True),
+            start=lambda: setattr(executor, "paused", False),
+            method=_ProbeCapture(),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manager = DiagnosticsManager(project_root=root, output_dir=root, app_version="test")
+            snapshot = manager.prepare(executor=executor)
+            self.assertEqual([1.0], probe_calls)
+            self.assertIsNotNone(snapshot.frame)
+            self.assertIsNot(snapshot.frame, live_frame)
+            self.assertEqual(0.0, snapshot.frame_age_seconds)
+            result = manager.build_report(snapshot, "空闲态问题报告测试", include_screenshot=True)
+            with zipfile.ZipFile(result.archive_path) as archive:
+                self.assertIn("screenshots/current.webp", archive.namelist())
+                self.assertTrue(result.manifest["capture"]["included"])
+
+    def test_idle_prepare_falls_back_to_recent_last_frame_and_rejects_stale_one(self):
+        import tempfile
+        import time
+
+        from src.diagnostics.service import DiagnosticsManager
+
+        cached = np.full((36, 64, 3), 90, dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manager = DiagnosticsManager(project_root=root, output_dir=root, app_version="test")
+
+            recent_exec = SimpleNamespace(
+                current_task=None,
+                paused=True,
+                nullable_frame=lambda: None,
+                _last_frame=cached,
+                _last_frame_time=time.time() - 8.0,
+            )
+            recent = manager.prepare(executor=recent_exec)
+            self.assertIsNotNone(recent.frame)
+            self.assertGreater(recent.frame_age_seconds, 1.0)
+            self.assertTrue(any("超过 1 秒" in w for w in recent.warnings))
+
+            stale_exec = SimpleNamespace(
+                current_task=None,
+                paused=True,
+                nullable_frame=lambda: None,
+                _last_frame=cached,
+                _last_frame_time=time.time() - 60.0,
+            )
+            stale = manager.prepare(executor=stale_exec)
+            self.assertIsNone(stale.frame)
+            self.assertTrue(any("未能获取当前游戏画面" in w for w in stale.warnings))
+
+    def test_missing_frame_records_screenshot_unavailable_even_when_include_is_false(self):
+        import json
+        import tempfile
+        import zipfile
+
+        from src.diagnostics.bundle import ReportBundleBuilder
+        from src.diagnostics.models import DiagnosticSnapshot
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            builder = ReportBundleBuilder(project_root=root, output_dir=root, app_version="test")
+            missing = DiagnosticSnapshot(captured_at="2026-12-23T23:00:00+09:00", frame=None)
+            res_missing = builder.build(missing, "无实时画面测试", include_screenshot=False)
+            with zipfile.ZipFile(res_missing.archive_path) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertIn("screenshot_unavailable", manifest["omissions"])
+                self.assertNotIn("screenshot_declined", manifest["omissions"])
+
+            present = DiagnosticSnapshot(
+                captured_at="2026-12-23T23:00:01+09:00",
+                frame=np.full((36, 64, 3), 128, dtype=np.uint8),
+            )
+            res_declined = builder.build(present, "主动关闭附带画面", include_screenshot=False)
+            with zipfile.ZipFile(res_declined.archive_path) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertIn("screenshot_declined", manifest["omissions"])
+                self.assertNotIn("screenshot_unavailable", manifest["omissions"])

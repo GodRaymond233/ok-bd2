@@ -27,6 +27,8 @@ _TASK_INFO_KEYS = (
     "游戏分辨率",
     "匹配错误",
 )
+_REPORT_PROBE_CAPTURE_SECONDS = 1.0
+_LAST_FRAME_FALLBACK_MAX_AGE_SECONDS = 30.0
 logger = logging.getLogger("ok")
 
 
@@ -88,14 +90,15 @@ class DiagnosticsManager:
     def _prepare(self, executor, device_manager, preferred_frame, preferred_frame_age_seconds):
         warnings: list[str] = []
         task_started_at = _task_started_at(executor)
+        method = _capture_method(executor, device_manager)
+        method_name = _capture_method_name(method)
         frame, frame_age = _capture_frame(
             executor,
             warnings,
             preferred_frame=preferred_frame,
             preferred_frame_age_seconds=preferred_frame_age_seconds,
+            capture_method=method,
         )
-        method = _capture_method(executor, device_manager)
-        method_name = _capture_method_name(method)
 
         executor_was_running = bool(executor is not None and not executor.paused)
         try:
@@ -167,12 +170,29 @@ def _task_started_at(executor) -> float | None:
     return started_at if started_at > 0 else None
 
 
+def _can_probe_idle_frame(executor) -> bool:
+    if executor is None:
+        return True
+    if getattr(executor, "current_task", None) is not None and not getattr(
+        executor, "paused", False
+    ):
+        return False
+    can_capture = getattr(executor, "can_capture", None)
+    if callable(can_capture):
+        try:
+            return bool(can_capture())
+        except Exception:
+            return False
+    return True
+
+
 def _capture_frame(
     executor,
     warnings: list[str],
     *,
     preferred_frame=None,
     preferred_frame_age_seconds: float | None = None,
+    capture_method=None,
 ):
     frame = None
     frame_age = None
@@ -196,8 +216,39 @@ def _capture_frame(
             warnings.append(f"读取最近游戏画面失败：{type(exc).__name__}")
             frame = None
 
+    if frame is None and capture_method is not None and _can_probe_idle_frame(executor):
+        probe = getattr(type(capture_method), "get_frame_for_probe", None)
+        if callable(probe):
+            try:
+                candidate = probe(capture_method, _REPORT_PROBE_CAPTURE_SECONDS)
+                if candidate is not None and callable(getattr(candidate, "copy", None)):
+                    frame = candidate.copy()
+                    frame_age = 0.0
+            except Exception as exc:
+                if type(exc).__name__ != "CaptureBusyException":
+                    warnings.append(f"探测当前游戏画面失败：{type(exc).__name__}")
+
+    if frame is None and executor is not None:
+        try:
+            candidate = getattr(executor, "_last_frame", None)
+            last_frame_time = float(getattr(executor, "_last_frame_time", 0.0) or 0.0)
+            if (
+                candidate is not None
+                and callable(getattr(candidate, "copy", None))
+                and last_frame_time > 0
+            ):
+                age = max(0.0, time.time() - last_frame_time)
+                if age <= _LAST_FRAME_FALLBACK_MAX_AGE_SECONDS:
+                    frame = candidate.copy()
+                    frame_age = age
+        except Exception as exc:
+            warnings.append(f"读取缓存游戏画面失败：{type(exc).__name__}")
+            frame = None
+
     if frame is not None and frame_age is not None and frame_age > 1.0:
         warnings.append("最近游戏画面已超过 1 秒，报告中会标记帧龄")
+    elif frame is None and (executor is not None or capture_method is not None):
+        warnings.append("未能获取当前游戏画面，报告将仅包含日志和已留存的故障截图")
     return frame, frame_age
 
 
