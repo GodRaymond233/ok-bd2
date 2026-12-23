@@ -133,6 +133,30 @@ class InputTest(unittest.TestCase):
                 interaction.require_pointer_idle((1, 2), hwnd)
             self.assertTrue(caught.exception.input_not_dispatched)
 
+    def test_idle_guard_names_its_trigger_and_keeps_exact_position_check(self):
+        interaction, _ = make_interaction()
+        interaction.hwnd_window = SimpleNamespace(hwnd=100, top_hwnd=0)
+        self.get_cursor.return_value = (990, 467)
+        with (patch.object(win_input.win32gui, "GetForegroundWindow", return_value=200),
+              patch.object(win_input.win32gui, "GetClassName", return_value="Overlay",
+                           create=True)):
+            for args, landed, pressed, detail in (
+                (((990, 467), 200), None, False, None),
+                (((989, 467), 200), (989, 467), False,
+                 "指针应在(989, 467)，实际(990, 467)，移动后立即读到(989, 467)"),
+                (((990, 467), 100), None, False, "前台由游戏窗口变为其他窗口[Overlay]"),
+                (((990, 467), 200), None, True, "鼠标按键或修饰键按下"),
+            ):
+                with self.subTest(detail=detail):
+                    interaction._mouse_buttons_down = lambda pressed=pressed: pressed
+                    if detail is None:
+                        interaction.require_pointer_idle(*args, landed=landed)
+                        continue
+                    with self.assertRaises(PointerInputInterrupted) as caught:
+                        interaction.require_pointer_idle(*args, landed=landed)
+                    self.assertIn(detail, str(caught.exception))
+                    self.assertTrue(caught.exception.input_not_dispatched)
+
     def test_invalid_window_context_blocks_pointer_dispatch(self):
         interaction, _ = make_interaction()
         interaction.hwnd_window = SimpleNamespace(top_hwnd=0, hwnd=0)
@@ -571,7 +595,10 @@ class InputTest(unittest.TestCase):
         wait.assert_called_once()
         self.assertEqual((40, 50), cursor[0])
         self.assertEqual((40, 50), interaction.cursor_position)
-        self.assertEqual(2, interaction.post.call_count)
+        self.assertEqual(
+            [win32con.WM_MOUSEMOVE, win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP],
+            [sent.args[0] for sent in interaction.post.call_args_list],
+        )
 
     def test_click_uses_live_window_origin_after_translation(self):
         interaction, _ = make_interaction()

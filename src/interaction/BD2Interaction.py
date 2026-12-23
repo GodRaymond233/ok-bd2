@@ -38,6 +38,10 @@ class InputTargetChanged(RuntimeError):
 class PointerInputInterrupted(InputTargetChanged):
     """Transient user input interrupted an action before its first mouse event."""
 
+    def __init__(self, detail="原因未记录"):
+        super().__init__(f"用户输入、指针位置或前台已变化，本次操作尚未发送（{detail}）")
+        self.detail = detail
+
 
 class UnsentInputRetry:
     """Keep the retry budget when an unsent error propagates to a higher layer."""
@@ -180,9 +184,11 @@ class BD2Interaction(PostMessageInteraction):
         key="left",
     ):
         with self._input_lock:
+            self.last_click_delivery = ""
             if self.background_click_enabled():
                 if x < 0:
                     x, y = round(self.capture.width * 0.5), round(self.capture.height * 0.5)
+                self.last_click_delivery = self._describe_delivery("后台")
                 return PostMessageInteraction.click(
                     self,
                     x,
@@ -206,8 +212,10 @@ class BD2Interaction(PostMessageInteraction):
                 abs_x, abs_y = self.client_to_screen(x, y)
                 foreground = win32gui.GetForegroundWindow()
                 self.place_cursor((abs_x, abs_y))
+                landed = GetCursorPos()
                 time.sleep(0.025)
-                self.require_pointer_idle((abs_x, abs_y), foreground)
+                self.last_click_delivery = self._describe_delivery("正式", (abs_x, abs_y))
+                self.require_pointer_idle((abs_x, abs_y), foreground, landed=landed)
 
             click_pos = win32api.MAKELONG(x, y)
             if key == "left":
@@ -222,6 +230,10 @@ class BD2Interaction(PostMessageInteraction):
                 btn_down = win32con.WM_RBUTTONDOWN
                 btn_mk = win32con.MK_RBUTTON
                 btn_up = win32con.WM_RBUTTONUP
+            if move:
+                # 点位被其他窗口盖住时，系统把移动消息交给上层窗口，游戏仍停在旧悬停位置。
+                # 在最后一次守卫之后、按下之前补发，守卫拒绝时仍然没有发出任何鼠标消息。
+                self.post(win32con.WM_MOUSEMOVE, 0, click_pos)
             try:
                 self.post(btn_down, btn_mk, click_pos)
                 time.sleep(max(down_time, MOUSE_PRESS_MIN_SECONDS))
@@ -476,13 +488,46 @@ class BD2Interaction(PostMessageInteraction):
                 previous = current
             self._wait_pointer_interval(wait, deadline)
 
-    def require_pointer_idle(self, position=None, foreground=None):
-        if self._user_pointer_input_active() or (
-            position is not None and GetCursorPos() != position
-        ) or (
-            foreground is not None and win32gui.GetForegroundWindow() != foreground
+    def require_pointer_idle(self, position=None, foreground=None, *, landed=None):
+        """Stop on any change; the detail only names the trigger and never relaxes the check."""
+        if self._user_pointer_input_active():
+            detail = "鼠标按键或修饰键按下"
+        elif position is not None and (actual := GetCursorPos()) != position:
+            detail = f"指针应在{position}，实际{actual}"
+            if landed is not None:
+                detail += f"，移动后立即读到{landed}"
+        elif foreground is not None and (
+            (current := win32gui.GetForegroundWindow()) != foreground
         ):
-            raise PointerInputInterrupted("用户输入、指针位置或前台已变化，本次操作尚未发送")
+            detail = f"前台由{self._window_label(foreground)}变为{self._window_label(current)}"
+        else:
+            return
+        raise PointerInputInterrupted(detail)
+
+    def _describe_delivery(self, mode, point=None):
+        """Summarize where a click goes. Diagnostics only: it never blocks or redirects input."""
+        try:
+            detail = f"{mode}，前台={self._window_label(win32gui.GetForegroundWindow())}"
+            if point is None:
+                return detail
+            hit = win32gui.WindowFromPoint(point)
+            root = win32gui.GetAncestor(hit, win32con.GA_ROOT) if hit else 0
+        except Exception:
+            return f"{mode}，窗口状态未知"
+        if not root:
+            return f"{detail}，点位窗口未知"
+        label = self._window_label(root)
+        return f"{detail}，点位" + ("可见" if label == "游戏窗口" else f"被{label}遮挡")
+
+    def _window_label(self, hwnd):
+        """Describe a window for diagnostics without reading its title or process."""
+        window = getattr(self, "hwnd_window", None)
+        if hwnd and hwnd in (getattr(window, "hwnd", None), getattr(window, "top_hwnd", None)):
+            return "游戏窗口"
+        try:
+            return f"其他窗口[{win32gui.GetClassName(hwnd)}]" if hwnd else "无前台窗口"
+        except Exception:
+            return "未知窗口"
 
     def _user_pointer_input_active(self):
         return self._mouse_buttons_down() or any(

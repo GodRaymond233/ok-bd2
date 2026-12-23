@@ -1,12 +1,65 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.interaction import BD2Interaction as win_input
 from src.tasks.ActivityDailyTask import ActivityDailyTask
 from src.tasks.map_trade.models import NavigationResult, ScreenState
 from src.tasks.MapTradeTask import MapTradeTask
 from src.utils.activity_screen import QUICK_BUTTON_BOUNDS, QUICK_BUTTON_TEXT_BOUNDS
+from tests import test_bd2_interaction as pointer
 from tests import test_equipment_and_activity_daily as activity
 from tests import test_home_and_modals as home
+
+win32con = win_input.win32con
+
+
+class ClickDeliveryTest(unittest.TestCase):
+    setUp = pointer.InputTest.setUp
+
+    def click(self, *, move=True, root=100, foreground=100, cursor=None):
+        interaction, _ = pointer.make_interaction()
+        interaction.hwnd_window = SimpleNamespace(hwnd=100, top_hwnd=0)
+        interaction.capture = SimpleNamespace(get_abs_cords=lambda x, y: (x, y))
+        interaction.try_activate = Mock()
+        interaction.post = Mock()
+        spot = [(1, 2)]
+        self.get_cursor.side_effect = lambda: cursor or spot[0]
+        self.set_cursor.side_effect = lambda point: spot.__setitem__(0, point)
+        with (patch.object(win_input.win32gui, "GetForegroundWindow", return_value=foreground),
+              patch.object(win_input.win32gui, "WindowFromPoint", return_value=root),
+              patch.object(win_input.win32gui, "GetAncestor", return_value=root),
+              patch.object(win_input.win32gui, "GetClassName", return_value="Cover"),
+              patch.object(win_input.time, "sleep")):
+            try:
+                interaction.click(10, 20, move=move)
+            except InputTargetChanged:
+                pass
+        return interaction, [sent.args for sent in interaction.post.call_args_list]
+
+    def test_move_precedes_press_at_the_same_point(self):
+        for root in (100, 300):
+            _, sent = self.click(root=root)
+            self.assertEqual([win32con.WM_MOUSEMOVE, win32con.WM_LBUTTONDOWN,
+                              win32con.WM_LBUTTONUP], [args[0] for args in sent])
+            self.assertEqual(0, sent[0][1])
+            self.assertEqual(sent[1][2], sent[0][2])
+
+    def test_refused_or_stationary_click_sends_no_move(self):
+        self.assertEqual([], self.click(cursor=(40, 50))[1])
+        self.assertEqual([win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP],
+                         [args[0] for args in self.click(move=False)[1]])
+
+    def test_delivery_names_focus_and_cover_without_changing_input(self):
+        for foreground, root, expected in (
+            (100, 100, "正式，前台=游戏窗口，点位可见"),
+            (200, 100, "正式，前台=其他窗口[Cover]，点位可见"),
+            (200, 300, "正式，前台=其他窗口[Cover]，点位被其他窗口[Cover]遮挡"),
+            (100, 0, "正式，前台=游戏窗口，点位窗口未知"),
+        ):
+            interaction, sent = self.click(foreground=foreground, root=root)
+            self.assertEqual(3, len(sent))
+            self.assertEqual(expected, interaction.last_click_delivery)
 
 
 class QuickButtonTest(unittest.TestCase):

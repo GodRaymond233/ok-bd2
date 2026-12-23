@@ -1513,7 +1513,9 @@ class BaseBD2Task(BaseTask):
                 ):
                     raise
                 if not interrupted:
-                    self.info_set("输入状态", "鼠标或焦点变化，等待稳定后重新核对目标")
+                    self.info_set(
+                        "输入状态", f"鼠标或焦点变化（{error.detail}），等待稳定后重新核对目标",
+                    )
                 interrupted = True
                 interaction.wait_for_pointer_settle(self._wait_for_input)
                 if relocate_on_interrupt:
@@ -1607,6 +1609,9 @@ class BaseBD2Task(BaseTask):
             )
         except Exception:
             click_log = f"{name or action_name}: target={x!r},{y!r}"
+        delivery = getattr(interaction, "last_click_delivery", "")
+        if isinstance(delivery, str) and delivery:
+            click_log += f"；{delivery}"
         self.info_set("鼠标点击", click_log)
         if require_fresh_target:
             self.info_set("输入投递", f"{click_log}；调用已返回，等待游戏结果确认")
