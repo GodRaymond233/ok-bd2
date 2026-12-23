@@ -26,6 +26,8 @@ from src.tasks.map_trade.trader_constants import (
     BUY_CONFIRM_POST_CLICK_DELAY,
     BUY_CONFIRM_PRE_CLICK_DELAY,
     BUY_CONFIRM_TIMEOUT,
+    BUY_REOPEN_MAX_OFFSET,
+    BUY_REOPEN_TIMEOUT,
     BUY_TO_SELL_INTERVAL,
     BUY_TO_SELL_POST_CLICK_DELAY,
     BUY_TO_SELL_PRE_CLICK_DELAY,
@@ -36,6 +38,7 @@ from src.tasks.map_trade.trader_constants import (
     SHOP_MODE_TITLE_REGION,
 )
 from src.tasks.map_trade.vision import normalize_text
+from src.utils.network_spinner import network_spinner_visible, wait_network_idle
 
 # 点击"购买全部收藏"后等待确认弹窗出现前的停顿。
 BUY_ALL_FAVORITES_CLICK_AFTER_SLEEP = 0.3
@@ -223,10 +226,7 @@ class BuyFlowMixin:
             "一键购买全部收藏按钮点击中心",
             f"center=({button_center[0]},{button_center[1]})",
         )
-        self.vision.click_client(
-            button_center, frame.shape, after_sleep=BUY_ALL_FAVORITES_CLICK_AFTER_SLEEP
-        )
-        if not self._wait_for_purchase_confirmation():
+        if not self._open_purchase_confirmation(button_center, frame, stock_date):
             self.task.log_warning(
                 "买：点击一键购买全部收藏后，未同时识别到确认标题和询问文字。"
             )
@@ -338,6 +338,54 @@ class BuyFlowMixin:
         )
         return False
 
+    def _open_purchase_confirmation(self, center, frame, stock_date) -> bool:
+        """Open the free confirmation dialog, repeating one unanswered click at most."""
+        shape = frame.shape
+        target = None if network_spinner_visible(frame) else center
+
+        def press():
+            nonlocal target
+            point, target = target or self._relocate_buy_all_favorites(center, stock_date), None
+            if point is None:
+                return False
+            self.vision.click_client(
+                point, shape, after_sleep=BUY_ALL_FAVORITES_CLICK_AFTER_SLEEP,
+            )
+            return True
+
+        if not retry_unsent_step(self.task, press):
+            return False
+        if self._wait_for_purchase_confirmation(BUY_REOPEN_TIMEOUT):
+            return True
+        self._status("一键购买全部收藏补点", "未见确认弹窗，重新核对按钮")
+        retry_unsent_step(self.task, press)
+        return self._wait_for_purchase_confirmation()
+
+    def _relocate_buy_all_favorites(self, center, stock_date):
+        """The same button on a fresh frame with no dialog, or None."""
+        wait_network_idle(self.vision.capture, self.task.sleep)
+        located = self._wait_for_buy_all_favorites_state(BUY_REOPEN_TIMEOUT)
+        if (located is None or located[0] is None
+                or purchase_stock_date(self._current_market_time()) != stock_date):
+            return None
+        point, frame = located
+        # The dialog title contains the button text, so a late dialog must not pass as the button.
+        if (self._purchase_confirmation_hits(frame)[0]
+                or any(abs(new - old) > BUY_REOPEN_MAX_OFFSET * size for new, old, size in zip(
+                    point, center, (frame.shape[1], frame.shape[0]), strict=True))):
+            return None
+        return point
+
+    def _purchase_confirmation_hits(self, frame) -> tuple[int, str]:
+        text = self.vision.ocr_text(
+            frame, "购买全部收藏确认", relative_roi=BUY_CONFIRM_DIALOG_REGION,
+        )
+        normalized = normalize_text(self.vision.simplify(text))
+        return sum(
+            normalize_text(self.vision.simplify(keyword)) in normalized
+            for keyword in BUY_CONFIRM_KEYWORDS
+        ), text
+
     def _wait_for_buy_all_favorites_state(
         self,
         timeout: float = BUY_ALL_FAVORITES_TIMEOUT,
@@ -411,18 +459,8 @@ class BuyFlowMixin:
         end_at = monotonic() + max(0.0, timeout)
         last_text = ""
         while True:
-            frame = self.vision.capture()
-            text = self.vision.ocr_text(
-                frame,
-                "购买全部收藏确认",
-                relative_roi=BUY_CONFIRM_DIALOG_REGION,
-            )
+            matched, text = self._purchase_confirmation_hits(self.vision.capture())
             last_text = text or last_text
-            normalized = normalize_text(self.vision.simplify(text))
-            matched = sum(
-                normalize_text(self.vision.simplify(keyword)) in normalized
-                for keyword in BUY_CONFIRM_KEYWORDS
-            )
             self._status(
                 "购买全部收藏确认 OCR命中",
                 f"{matched}/{len(BUY_CONFIRM_KEYWORDS)}",

@@ -137,6 +137,7 @@ class RecentCartridgeTest(unittest.TestCase):
         task.log_warning = Mock()
         task.capture_frame = Mock(return_value=np.zeros((size[1], size[0], 3), np.uint8))
         task._frame_confirms_home = Mock(return_value=True)
+        task._recent_entry_click_lost = Mock(return_value=False)
         self.now = 0.0
         self.clicks = []
         self.screen_index = 0
@@ -247,6 +248,7 @@ class RecentCartridgeTest(unittest.TestCase):
                     task.log_warning = Mock()
                     task.operate_click = Mock()
                     task._sleep_after_recognition = Mock()
+                    task._recent_entry_click_lost = Mock(return_value=False)
                     task._save_flow_diagnostic = Mock()
                     state = pvp if isinstance(pvp, Exception) else RecentCartridgeState(ocr_hit=pvp)
                     task._recent_cartridge_state = Mock(side_effect=[state, state])
@@ -1592,6 +1594,7 @@ class PVPTaskTest(unittest.TestCase):
                 trade.log_warning = Mock()
                 trade._recent_cartridge_state = Mock(return_value=RecentCartridgeState())
                 trade._sleep_after_recognition = Mock()
+                trade._recent_entry_click_lost = Mock(return_value=False)
                 trade.operate_click = Mock()
                 trade._handle_recent_cartridge_special_pages = Mock(
                     return_value=CartridgeSpecialPageResult.ABSENT)

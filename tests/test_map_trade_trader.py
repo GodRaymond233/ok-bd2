@@ -884,7 +884,11 @@ class PurchaseLedgerTest(StageHistoryTestCase):
                 trader.vision.click_client = Mock()
                 trader._wait_for_purchase_confirmation = Mock(return_value=True)
                 trader._wait_for_purchase_completion = Mock(return_value=True)
-                self.assertTrue(trader.buy_all_favorites())
+                # The recorded page also shows the request spinner, covered separately.
+                with patch(
+                    "src.tasks.map_trade.trader_buy.network_spinner_visible", return_value=False,
+                ):
+                    self.assertTrue(trader.buy_all_favorites())
                 self.assertEqual(int(submit), trader.vision.click_client.call_count)
                 self.assertEqual(int(submit), len(trader.task.clicks))
                 self.assertEqual(len(frames), trader.vision.ocr_boxes.call_count)
@@ -916,6 +920,7 @@ class PurchaseLedgerTest(StageHistoryTestCase):
                     return_value=scenario != "missing question"
                 )
                 trader._wait_for_purchase_completion = Mock(return_value=scenario == "confirmed")
+                trader._purchase_confirmation_hits = Mock(return_value=(0, ""))
                 trader.vision.click_client = Mock()
                 trader.task.operate_click = Mock()
                 if scenario in {"unsent", "unknown"}:
@@ -933,7 +938,10 @@ class PurchaseLedgerTest(StageHistoryTestCase):
                 self.assertEqual(
                     int(scenario != "missing question"), trader.task.operate_click.call_count
                 )
-                trader.vision.click_client.assert_called_once()
+                self.assertEqual(
+                    2 if scenario == "missing question" else 1,
+                    trader.vision.click_client.call_count,
+                )
                 if state == "pending":
                     trader.task.operate_click.reset_mock()
                     trader.vision.click_client.reset_mock()

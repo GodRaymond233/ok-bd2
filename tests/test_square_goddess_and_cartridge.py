@@ -107,6 +107,7 @@ class CartridgeFixtureTest(unittest.TestCase):
                 task = square_task()
                 task._sleep_after_recognition = Mock()
                 task._click_recent_cartridge_entry = Mock()
+                task._recent_entry_click_lost = Mock(return_value=False)
                 task._save_flow_diagnostic = task.log_warning = Mock()
                 pending = case not in ("manual", "unexpected_stop")
                 pvp = Mock()

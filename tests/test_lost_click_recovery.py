@@ -1,9 +1,26 @@
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
+
 from src.interaction.BD2Interaction import InputTargetChanged
+from src.tasks import run_history
+from src.tasks.BaseBD2Task import CartridgeSpecialPageResult
+from src.tasks.map_trade.calendar import UTC_PLUS_8
+from src.utils.network_spinner import (
+    NETWORK_IDLE_TIMEOUT,
+    network_spinner_visible,
+    wait_network_idle,
+)
 from tests import test_equipment_and_activity_daily as activity
+from tests import test_map_trade_trader as trader_tests
+from tests import test_pvp_task as pvp_tests
+
+SPINNER = trader_tests.load_bgr(trader_tests.FIXTURES / "trade_shop" / "before_purchase.png")
+CLEAR = np.zeros((1080, 1920, 3), np.uint8)
 
 
 class Clock:
@@ -15,6 +32,76 @@ class Clock:
 
     def sleep(self, seconds):
         self.now += seconds
+
+
+class SpinnerTest(unittest.TestCase):
+    def test_recorded_spinner_survives_scaling_and_compression(self):
+        for height in (720, 810, 900, 1080, 1440, 2160):
+            frame = cv2.resize(SPINNER, (height * 16 // 9, height), interpolation=cv2.INTER_AREA)
+            self.assertTrue(network_spinner_visible(frame), height)
+            packed = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 60])[1]
+            self.assertTrue(network_spinner_visible(cv2.imdecode(packed, 1)), height)
+
+    def test_health_bar_plain_ring_and_lone_star_are_not_the_spinner(self):
+        bar, ring, star = (np.full((1080, 1920, 3), 60, np.uint8) for _ in range(3))
+        cv2.rectangle(bar, (944, 421), (974, 423), (60, 220, 60), -1)
+        cv2.circle(ring, (960, 420), 21, (255, 255, 255), 2)
+        cv2.circle(star, (960, 420), 4, (255, 255, 255), -1)
+        for frame in (bar, ring, star, CLEAR):
+            self.assertFalse(network_spinner_visible(frame))
+
+    def test_wait_reports_absent_finished_and_timed_out(self):
+        for frames, expected in (([CLEAR], None), ([SPINNER, SPINNER, CLEAR, CLEAR], True),
+                                 ([SPINNER, CLEAR, SPINNER, CLEAR, CLEAR], True),
+                                 ([SPINNER], False)):
+            clock, shown = Clock(), iter(frames)
+            with patch("src.utils.network_spinner.monotonic", clock):
+                self.assertIs(expected, wait_network_idle(
+                    lambda: next(shown, frames[-1]), clock.sleep))
+            self.assertLessEqual(clock.now, NETWORK_IDLE_TIMEOUT + .5)
+
+
+class RecentEntryTest(unittest.TestCase):
+    def entry(self, home_until, frame=CLEAR):
+        """Home stays confirmed until the click that finally lands."""
+        case = pvp_tests.RecentCartridgeTest()
+        self.addCleanup(case.doCleanups)
+        task = case.make_task([pvp_tests.boxes("普通页面")])
+        del task._recent_entry_click_lost
+        task.capture_frame = Mock(return_value=frame)
+        task._frame_confirms_home = Mock(side_effect=lambda *_: len(case.clicks) < home_until)
+        return task, case
+
+    def test_home_that_never_reacts_is_clicked_again_within_a_fixed_budget(self):
+        for lands_on, clicks, opened, home_calls in (
+            (1, 1, True, 1), (2, 2, True, 1), (3, 3, True, 1), (5, 5, True, 2), (99, 6, False, 2),
+        ):
+            with self.subTest(lands_on=lands_on):
+                task, case = self.entry(lands_on)
+                home, quick = Mock(return_value=True), Mock(return_value=True)
+                self.assertEqual(opened, task.open_cartridge_quick_switcher(
+                    home, quick, lambda: True))
+                self.assertEqual(clicks, len(case.clicks))
+                self.assertEqual(home_calls, home.call_count)
+                self.assertEqual(int(opened), quick.call_count)
+                self.assertLess(case.now, 60)
+
+    def test_a_visible_request_or_any_other_page_prevents_the_extra_click(self):
+        task, case = self.entry(99, SPINNER)
+        self.assertFalse(task._recent_entry_click_lost(2.0))
+        self.assertGreater(case.now, NETWORK_IDLE_TIMEOUT)
+        task, case = self.entry(99)
+        self.assertTrue(task._recent_entry_click_lost(2.0))
+        self.assertGreaterEqual(case.now, 2.0)
+        task._frame_confirms_home = Mock(side_effect=[True, True, False])
+        self.assertFalse(task._recent_entry_click_lost(12.0))
+        for result in (CartridgeSpecialPageResult.REPEAT_RESULT_SEEN,
+                       CartridgeSpecialPageResult.BLOCKED):
+            task, _ = self.entry(99)
+            task._recent_entry_click_lost = Mock()
+            task._handle_recent_cartridge_special_pages = Mock(return_value=result)
+            task.open_cartridge_quick_switcher(lambda: True, Mock(), Mock())
+            task._recent_entry_click_lost.assert_not_called()
 
 
 class ActivityTest(unittest.TestCase):
@@ -91,3 +178,51 @@ class ActivityTest(unittest.TestCase):
                 task._ap = Mock(side_effect=[(5, 5), (5, 5), ap])
                 self.assertFalse(task._run_activity())
                 self.assertIn(text, task._stop.call_args.args[0])
+
+
+class PurchaseTest(trader_tests.StageHistoryTestCase):
+    def test_unanswered_shop_click_is_repeated_once_and_only_on_the_same_button(self):
+        for case, clicks, bought in (("answered", 1, True), ("lost", 2, True), ("dead", 2, False),
+                                     ("late", 1, True), ("sold", 1, False), ("moved", 1, False),
+                                     ("rollover", 1, False), ("unsent", 2, True)):
+            with self.subTest(case=case):
+                self.reset_stage_history()
+                clock = Clock()
+                trader = trader_tests.create_trader()
+                trader.task.log_info = trader.task.log_warning = Mock()
+                trader.task.sleep = clock.sleep
+                trader.task.operate_click = Mock()
+                trader.now_provider = lambda: datetime(2026, 12, 22, 12, tzinfo=UTC_PLUS_8)
+                sent = []
+
+                def dialog(sent=sent, case=case, clock=clock):
+                    return (bool(sent) and case in ("answered", "unsent")
+                            or len(sent) == 2 and case == "lost"
+                            or bool(sent) and case == "late"
+                            and trader._wait_for_buy_all_favorites_state.call_count > 1)
+
+                def click(point, _shape, after_sleep=0, case=case, sent=sent):
+                    if case == "unsent" and trader.vision.click_client.call_count == 1:
+                        raise InputTargetChanged("user pointer input")
+                    sent.append(point)
+                    if case == "rollover":
+                        trader.now_provider = lambda: datetime(2026, 12, 23, 9, tzinfo=UTC_PLUS_8)
+
+                def button(*_args, case=case, sent=sent):
+                    if case == "sold" and sent:
+                        return None, CLEAR
+                    if dialog():  # the dialog title carries the button text
+                        return (960, 380), CLEAR
+                    return ((1300, 1004) if case == "moved" and sent else (1445, 1004)), CLEAR
+
+                trader.vision.capture = lambda: CLEAR
+                trader.vision.click_client = Mock(side_effect=click)
+                trader._wait_for_buy_all_favorites_state = Mock(side_effect=button)
+                trader._purchase_confirmation_hits = lambda _f: (2 * dialog(), "")
+                trader._wait_for_purchase_completion = Mock(return_value=True)
+                with patch("src.tasks.map_trade.trader_buy.monotonic", clock):
+                    self.assertEqual(bought, trader.buy_all_favorites())
+                self.assertEqual(clicks, trader.vision.click_client.call_count)
+                self.assertEqual(int(bought), trader.task.operate_click.call_count)
+                record = run_history.read_stage(trader.task, "购买全部收藏")
+                self.assertEqual("done" if bought else None, record.get("state"))

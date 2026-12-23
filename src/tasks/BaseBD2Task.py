@@ -85,6 +85,11 @@ from src.utils.image_utils import (
     template_match_response,
     to_gray,
 )
+from src.utils.network_spinner import (
+    NETWORK_IDLE_FRAMES,
+    NETWORK_IDLE_TIMEOUT,
+    network_spinner_visible,
+)
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.repeated_action import RepeatedAction
 from src.utils.template_resolution import offline_template_scale
@@ -95,6 +100,8 @@ PROBE_OUTPUT_DIR = Path("probe_outputs")
 GREEN_MASK_TOLERANCE = 0
 CARTRIDGE_RECENT_ENTRY_POINT = (0.7875, 0.9111111111111111)
 RECENT_CARTRIDGE_SPECIAL_PAGE_SECONDS = 3.0
+# Observe home this long before each repeat; the second gap outlasts a slow request.
+RECENT_ENTRY_LOST_PAUSES = (2.0, 12.0)
 RECENT_CARTRIDGE_SPECIAL_PAGE_MAX_ACTIONS = 3
 FIEND_HUNT_REWARD_TITLE = "魔兽追踪者赛季奖励"
 FIEND_HUNT_REWARD_DISMISS_TEXT = "奖励已发放至背包"
@@ -2039,6 +2046,23 @@ class BaseBD2Task(BaseTask):
             lambda: self.operate_click(*CARTRIDGE_RECENT_ENTRY_POINT, after_sleep=0.0)
         )
 
+    def _recent_entry_click_lost(self, observe: float) -> bool:
+        """Whether home stayed on every frame and no request is in flight at the end."""
+        end_at = monotonic() + observe
+        limit = end_at + NETWORK_IDLE_TIMEOUT
+        clear = 0
+        while True:
+            frame = self.capture_frame()
+            if not self._frame_confirms_home(frame, "最近卡带点击后主页复核"):
+                return False
+            clear = 0 if network_spinner_visible(frame) else clear + 1
+            now = monotonic()
+            if now >= end_at and clear >= NETWORK_IDLE_FRAMES:
+                return True
+            if now >= limit:
+                return False
+            self.sleep(0.5)
+
     def open_cartridge_quick_switcher(
         self,
         ensure_home: Callable[[], bool],
@@ -2099,6 +2123,19 @@ class BaseBD2Task(BaseTask):
             special_pages = self._handle_recent_cartridge_special_pages(
                 allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
             )
+            for pause in RECENT_ENTRY_LOST_PAUSES:
+                if (special_pages is not CartridgeSpecialPageResult.ABSENT
+                        or not self._recent_entry_click_lost(pause)):
+                    break
+                self.info_set("当前阶段", "主页未响应最近卡带点击，重新点击")
+                self._click_recent_cartridge_entry()
+                special_pages = self._handle_recent_cartridge_special_pages(
+                    allow_pvp_pages=recent_cartridge_is_pvp, **entry_options,
+                )
+            else:
+                if (special_pages is CartridgeSpecialPageResult.ABSENT
+                        and self._recent_entry_click_lost(0.0)):
+                    continue
             if special_pages in (CartridgeSpecialPageResult.ABSENT,
                                  CartridgeSpecialPageResult.HANDLED):
                 self.info_set("当前阶段", "寻找快速切换按钮")
