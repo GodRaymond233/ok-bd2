@@ -95,7 +95,8 @@ class ActivityDailyTask(BaseBD2Task):
                            unknown_limit=10):
         """Retry a stable source control; after leaving it, only observe the transition."""
         started = monotonic()
-        deadline = started + (60 if view.loading else (10 if budget is None else budget))
+        first_budget = 10 if budget is None else budget
+        deadline = started + (60 if view.loading else first_budget)
         stable_since = unknown_since = last_point = None
         last_click = None
         attempts = target_frames = 0
@@ -127,7 +128,9 @@ class ActivityDailyTask(BaseBD2Task):
                     except InputTargetChanged as error:
                         if not retry.allow(error):
                             raise
+                        # An unsent click used none of the budget; retry.allow bounds the repeats.
                         stable_since = last_point = None
+                        deadline = max(deadline, monotonic() + first_budget)
                     else:
                         if not attempts and budget is None:
                             deadline = monotonic() + 60
@@ -475,14 +478,16 @@ class ActivityDailyTask(BaseBD2Task):
             return False
         expected = (before - amount, capacity)
         matching_frames = result_frames = clicks = 0
-        deadline = monotonic() + 16
+        deadline = self._active_time(monotonic) + 16
         submitted_cycle = evidence.get("cycle", _activity_cycle())
         retry = UnsentInputRetry()
 
         def relocate():
-            return self._read_activity().result[1] if monotonic() < deadline else None
+            if self._active_time(monotonic) >= deadline:
+                return None
+            return self._read_activity().result[1]
 
-        while monotonic() < deadline:
+        while self._active_time(monotonic) < deadline:
             if _activity_cycle() != submitted_cycle:
                 return False
             view = self._read_activity()
@@ -1067,9 +1072,13 @@ class ActivityDailyTask(BaseBD2Task):
         current = selected or self._read_activity()
         for mode in ("普通战斗", "挑战战斗"):
             menu = self._back_to_menu(current)
-            page = self._open_mode(menu, mode) if menu else None
-            if not page or self._ap(page) != ap:
-                return self._stop(f"{mode}列表或免费活动AP未通过复核")
+            if not menu:
+                return self._stop(f"未能退出活动战斗列表，未检查{mode}")
+            page = self._open_mode(menu, mode)
+            if not page:
+                return self._stop(f"未能打开{mode}列表")
+            if self._ap(page) != ap:
+                return self._stop(f"{mode}列表的活动AP发生变化或读数不明")
             status, current = self._frontier(page)
             if status == "frontier":
                 if not self._advance(current, ap, cycle):
