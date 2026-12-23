@@ -29,6 +29,7 @@ from src.tasks.task_notifications import (
 )
 from src.ui.text import tr
 from src.utils.activity_screen import ACTIVITY_DAILY_NAME, ACTIVITY_DESCRIPTION
+from src.utils.user_action_hint import USER_ACTION_KEY, read_user_action
 
 RUN_MODE_ALL = "all"
 RUN_MODE_INCOMPLETE = "incomplete"
@@ -103,6 +104,8 @@ class DailyBatchTask(BaseTask):
         "后台等待",
         "完成",
         "失败",
+        USER_ACTION_KEY,
+        "失败原因",
         "跳过",
         "Log",
         "Warning",
@@ -258,6 +261,8 @@ class DailyBatchTask(BaseTask):
         # 这些记录不再算「今日」，会漏关机。
         settled_for_run: list[str] = []
         failed: list[str] = []
+        user_actions: list[str] = []
+        failure_reasons: list[str] = []
         skipped: list[str] = []
         stop_remaining = False
         pvp = self.executor.get_task_by_class(PVPTask)
@@ -265,16 +270,33 @@ class DailyBatchTask(BaseTask):
         rewards_ran = False
         wait_failed = False
 
+        def record_child_failure(child_label: str, child_info: dict) -> None:
+            prefix = f"{child_label}："
+            action = read_user_action(child_info)
+            if action:
+                tagged = action if action.startswith(prefix) else f"{prefix}{action}"
+                if tagged not in user_actions:
+                    user_actions.append(tagged)
+            reason = str(child_info.get("失败原因") or "").strip()
+            if reason and reason != "-":
+                tagged = reason if reason.startswith(prefix) else f"{prefix}{reason}"
+                if tagged not in failure_reasons:
+                    failure_reasons.append(tagged)
+
         def publish_outcome() -> None:
             # Live per-child progress feeds the run panel's segments and
             # cells during the run; the same keys are written once more with
             # the final values after the loop.
             self.info_set("完成", "、".join(completed) or "-")
             self.info_set("失败", "、".join(failed) or "-")
+            self.info_set(USER_ACTION_KEY, "；".join(user_actions) or "-")
+            self.info_set("失败原因", "；".join(failure_reasons) or "-")
             self.info_set("跳过", "、".join(skipped) or "-")
 
         self.info_set("状态", "一键完成日常启动。")
         self.info_set("后台等待", "")
+        self.info_set(USER_ACTION_KEY, "-")
+        self.info_set("失败原因", "-")
         self.info_set(
             "运行模式",
             "仅执行今日未完成" if only_incomplete else "全部已启用子任务",
@@ -398,6 +420,7 @@ class DailyBatchTask(BaseTask):
                         self.log_info(f"一键完成日常：{child.config_key} 完成。")
                     else:
                         failed.append(child.config_key)
+                        record_child_failure(child.config_key, info)
                         publish_outcome()
                         self.log_warning(f"一键完成日常：{child.config_key} 失败。")
                 stop_remaining = child_result is False
@@ -413,6 +436,7 @@ class DailyBatchTask(BaseTask):
                 child_result = False
                 child_finished = time.time()
                 failed.append(child.config_key)
+                record_child_failure(child.config_key, task_info_snapshot(task))
                 publish_outcome()
                 stop_remaining = True
                 self.log_error(

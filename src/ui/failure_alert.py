@@ -15,12 +15,14 @@ from src.ui.report import ReportTab
 from src.ui.segment_bar import SegmentBar, daily_states
 from src.ui.task_icons import FAILURE_PROMPT_OPTION, GROUPS
 from src.ui.text import tr
+from src.utils.user_action_hint import USER_ACTION_KEY
 
 
 def failure_detail(record):
     info = record.get("info", {})
-    return tr(str(next((info[k] for k in ("失败原因", "失败", "Error", "状态") if info.get(k) not in
-                        (None, "", "-")), "任务执行失败")))
+    keys = (USER_ACTION_KEY, "失败原因", "Error", "失败", "状态")
+    return tr(str(next((info[k] for k in keys if info.get(k) not in (None, "", "-")),
+                       "任务执行失败")))
 
 
 class FailureState(QObject):

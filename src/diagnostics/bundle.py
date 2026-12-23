@@ -28,6 +28,7 @@ from src.diagnostics.log_collection import (
 from src.diagnostics.models import DiagnosticSnapshot, ReportResult
 from src.diagnostics.redaction import DiagnosticRedactor
 from src.diagnostics.runtime import FAILURE_FRAME_COUNT, FAILURE_FRAME_SUFFIXES, evidence_for
+from src.utils.user_action_hint import read_user_action
 
 SCHEMA_VERSION = 1
 MAX_DESCRIPTION_CHARS = 2000
@@ -106,13 +107,6 @@ class ReportBundleBuilder:
             if logs is None:
                 logs, events, failures = self.capture_logs(snapshot.captured_at)
             report_context = self._redact_mapping(snapshot.report_context)
-            summary = self._summary_text(report_id, snapshot, description)
-            source = report_context.get("source")
-            source_label = {
-                "failure_prompt": "任务失败后询问", "manual": "手动生成",
-                "interrupted_prepare": "报告准备中断后补报",
-            }.get(source, "未记录")
-            summary += f"\n报告入口：{source_label}\n"
             focus_run = report_context.get("failure_run")
             related = [f for f in failures if focus_run and (
                 f["run"] == focus_run or f.get("parent") == focus_run
@@ -122,6 +116,18 @@ class ReportBundleBuilder:
                 report_context["failure_evidence_available"] = bool(related)
             candidates = related if focus_run else failures
             latest = candidates[-1] if candidates else None
+            user_action = read_user_action(snapshot.task) or (
+                read_user_action(latest.get("info")) if latest else ""
+            )
+            summary = self._summary_text(
+                report_id, snapshot, description, user_action=user_action,
+            )
+            source = report_context.get("source")
+            source_label = {
+                "failure_prompt": "任务失败后询问", "manual": "手动生成",
+                "interrupted_prepare": "报告准备中断后补报",
+            }.get(source, "未记录")
+            summary += f"\n报告入口：{source_label}\n"
             if focus_run and not related:
                 summary += "\n选定故障的现场证据已不可用。其余故障记录仅供历史参考。\n"
             if latest:
@@ -429,11 +435,16 @@ class ReportBundleBuilder:
         report_id: str,
         snapshot: DiagnosticSnapshot,
         description: str,
+        *,
+        user_action: str = "",
     ) -> str:
         task_name = self.redactor.redact(snapshot.task.get("class", "未运行任务"))
         task_state = self.redactor.redact(snapshot.task.get("状态", "-"))
         phase = self.redactor.redact(snapshot.task.get("当前阶段", "-"))
+        action_text = self.redactor.redact(user_action) if user_action else ""
+        prefix = f"需要你处理：{action_text}\n" if action_text else ""
         return (
+            f"{prefix}"
             "ok-bd2 标准问题报告\n"
             f"报告编号：{report_id}\n"
             f"生成时间：{snapshot.captured_at}\n"

@@ -93,6 +93,7 @@ from src.utils.network_spinner import (
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.repeated_action import RepeatedAction
 from src.utils.template_resolution import offline_template_scale
+from src.utils.user_action_hint import report_user_action
 
 logger = Logger.get_logger(__name__)
 _BACKGROUND_HOME_TASK = ContextVar("bd2_background_home_task", default=None)
@@ -346,7 +347,10 @@ class BaseBD2Task(BaseTask):
         else:
             raise FrameContextUnstable("截图期间游戏窗口或输入环境反复变化，未取得可用游戏画面。")
         if frame is None:
-            raise GameFrameUnavailable(self._missing_frame_message())
+            message = self._missing_frame_message()
+            if "小于最低要求" in message:
+                report_user_action(self, message)
+            raise GameFrameUnavailable(message)
 
         observe_frame(self, frame)
         scene = getattr(self.executor, "scene", None)

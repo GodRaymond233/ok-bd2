@@ -67,6 +67,7 @@ from src.tasks.map_trade.trader_constants import (
 )
 from src.tasks.map_trade.vision import normalize_text
 from src.utils.network_spinner import network_spinner_visible
+from src.utils.user_action_hint import report_user_action
 
 
 class TradeNavigationMixin:
@@ -428,6 +429,11 @@ class TradeNavigationMixin:
                 return None
             if BARGAIN_SHORTAGE_KEYWORD in normalize_text(self.vision.simplify(text)):
                 self._status("砍价说明", BARGAIN_SHORTAGE_MESSAGE)
+                report_user_action(
+                    self.task,
+                    "天赋特效药不足，无法砍价进入商店",
+                    "请补充天赋特效药后重试",
+                )
                 return BARGAIN_SHORTAGE_MESSAGE
             last_text = text or last_text
             self.task.sleep(0.5)

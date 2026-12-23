@@ -147,6 +147,7 @@ from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import masked_zncc
 from src.utils.network_spinner import network_spinner_visible
+from src.utils.user_action_hint import report_user_action
 
 FIELD_NAV_MENU_REFERENCE_POINT = (288, 112)
 # 战斗区编号可能读成希腊字母 Ι 或罗马数字，须在通用文本过滤前保留编号。
@@ -2701,6 +2702,11 @@ class SandboxNavigationMixin:
                 if walk_state == "inventory_full":
                     self._click_auto_move_dialog_button(frame, "确认")
                     message = "消耗品背包已满，无法进入战斗区域；请清理背包后重新运行"
+                    report_user_action(
+                        self.task,
+                        "消耗品背包已满，无法进入战斗区域",
+                        "请清理消耗品背包后重新运行",
+                    )
                     self._status("导航状态", message)
                     self.task.log_warning(message)
                     raise RuntimeError(message)

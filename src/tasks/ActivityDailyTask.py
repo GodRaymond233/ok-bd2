@@ -30,6 +30,7 @@ from src.utils.activity_screen import (
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import crop_relative
 from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.user_action_hint import report_user_action
 
 STAGE_ROW_SPACING = 0.0915
 STAGE_ROW_OFFSETS = (0.0, -0.006, 0.006, -0.012, 0.012)
@@ -921,6 +922,11 @@ class ActivityDailyTask(BaseBD2Task):
                     challenge_15_cleared = True
                 self.info_set("活动找关", f"{mode}{stage}关不可速战，继续找下一档")
         if challenge_15_cleared:
+            report_user_action(
+                self,
+                "挑战战斗15关已通关但未满三星（未解锁快速战斗）",
+                "请手动补齐挑战目标后重试",
+            )
             return self._defer(
                 "挑战战斗15关已通关但未满三星（未解锁快速战斗），"
                 "且其余 15/10/5 关均不可速战，请手动补齐挑战目标",
@@ -1101,6 +1107,11 @@ class ActivityDailyTask(BaseBD2Task):
             if enabled:
                 return self._fight(final_view, point, ap, cycle)
             if getattr(final_view, "cleared_stage", False):
+                report_user_action(
+                    self,
+                    "挑战战斗15关已通关但未满三星（未解锁快速战斗）",
+                    "请手动补齐挑战目标后重试",
+                )
                 return self._defer(
                     "挑战战斗15关已通关但未满三星（未解锁快速战斗），请手动补齐挑战目标",
                     step=ADVANCE_STEP,

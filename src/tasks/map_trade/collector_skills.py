@@ -76,6 +76,7 @@ from src.tasks.map_trade.models import (
 from src.tasks.map_trade.vision import parse_used_limit
 from src.utils.image_utils import relative_roi_frame
 from src.utils.network_spinner import network_spinner_visible, wait_network_idle
+from src.utils.user_action_hint import report_user_action
 
 
 class SkillExecutionMixin:
@@ -810,6 +811,11 @@ class SkillExecutionMixin:
                 self._report_icon_detection(action, detection)
                 reason = detection.reason or "无详情"
                 reasons.append(f"{icon.name}={detection.state.value}（{reason}）")
+            report_user_action(
+                self.task,
+                "地图采集技能栏部分识别",
+                "请检查技能栏透明度及当前技能组配置",
+            )
             log_failure("地图采集：技能栏部分识别，请检查透明度及技能组：" + "，".join(reasons))
             try:
                 self.task.save_frame("collection_skill_menu_unconfirmed", frame)
@@ -1170,6 +1176,11 @@ class SkillExecutionMixin:
         can_click_search = detection.state is ActionIconState.AVAILABLE and detection.stable
         if not can_click_search:
             if detection.state is ActionIconState.ABSENT:
+                report_user_action(
+                    self.task,
+                    "未配置1号槽探查技能",
+                    "请在1号槽配置探查技能后重新运行",
+                )
                 message = "未识别到1号槽探查，请配置探查后重新运行"
             elif not detection.stable:
                 message = "探查图标未达到跨帧稳定确认"

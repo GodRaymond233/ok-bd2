@@ -71,6 +71,7 @@ class MapCollectionTask(MapAutomationTaskBase):
         "跑图周期",
         "完成",
         "失败",
+        "需要你处理",
         "失败原因",
         "跳过",
         "Log",

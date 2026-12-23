@@ -510,3 +510,159 @@ class BlankSaleListTest(unittest.TestCase):
             self.assertFalse(trader._sell_selected_entry(entry))
         save_mock.assert_not_called()
         self.assertIn("保留未决出售记录", trader._last_sale_reason)
+
+
+class UserActionHintTest(unittest.TestCase):
+    def test_priority_and_legacy_fallback(self):
+        from src.ui.failure_alert import failure_detail
+        from src.utils.user_action_hint import USER_ACTION_KEY
+
+        self.assertEqual(
+            "特效药不足；请补充后重试",
+            failure_detail({"info": {
+                USER_ACTION_KEY: "特效药不足；请补充后重试",
+                "失败原因": "卖：砍价失败",
+                "Error": "RuntimeError",
+                "失败": "卖",
+                "状态": "跑商部分流程未完成。",
+            }}),
+        )
+        self.assertEqual(
+            "RuntimeError: boom",
+            failure_detail({"info": {
+                USER_ACTION_KEY: "-",
+                "失败原因": "-",
+                "Error": "RuntimeError: boom",
+                "失败": "卖",
+                "状态": "跑商部分流程未完成。",
+            }}),
+        )
+        self.assertEqual("卖", failure_detail({"info": {"失败": "卖", "状态": "停止"}}))
+        self.assertEqual("任务执行失败", failure_detail({"info": {}}))
+
+    def test_later_warnings_do_not_overwrite_user_action_hint(self):
+        from src.ui.failure_alert import failure_detail
+        from src.utils.user_action_hint import USER_ACTION_KEY, report_user_action
+
+        task = object.__new__(MapTradeTask)
+        task.config, task.info = {}, {}
+        task.info_set, task.log_info = task.info.__setitem__, Mock()
+        task.log_warning = lambda text: task.info_set("Warning", text)
+        task._save_diagnostic = Mock()
+        home_result = NavigationResult(True, ScreenState.HOME)
+
+        def fail_sell():
+            report_user_action(task, "天赋特效药不足，无法砍价进入商店", "请补充天赋特效药后重试")
+            task.log_warning("卖：天赋特效药不足")
+            return False
+
+        self.assertFalse(task._run_phases(
+            Mock(), (("卖", "卖", fail_sell),), return_home=lambda: home_result,
+        ))
+        self.assertIn("停止后续阶段", task.info["Warning"])
+        self.assertEqual(
+            "天赋特效药不足，无法砍价进入商店；请补充天赋特效药后重试",
+            task.info[USER_ACTION_KEY],
+        )
+        self.assertEqual(task.info[USER_ACTION_KEY], failure_detail({"info": task.info}))
+
+    def test_daily_batch_propagates_child_user_action_on_failure_and_exception(self):
+        from src.tasks.DailyBatchTask import DailyBatchChild, DailyBatchTask
+        from src.ui.failure_alert import failure_detail
+        from src.utils.user_action_hint import USER_ACTION_KEY, report_user_action
+
+        for raise_exc in (False, True):
+            with self.subTest(raise_exc=raise_exc):
+                batch = object.__new__(DailyBatchTask)
+                batch.info = {}
+                batch.info_set = batch.info.__setitem__
+                batch.log_info = Mock()
+                batch.log_warning = Mock()
+                batch.log_error = Mock()
+                batch.config = {"启用": True, "跑商": True}
+                batch._skip_reasons = {}
+                batch._requested_run_mode = "all"
+                batch._power_requested = Mock(return_value=False)
+
+                class FakeChild:
+                    name = "每日跑商"
+
+                    def __init__(self):
+                        self.config = {}
+                        self.info = {}
+
+                    def info_clear(self):
+                        self.info.clear()
+
+                    def info_set(self, key, value):
+                        self.info[key] = value
+
+                    def run(self):
+                        report_user_action(self, "天赋特效药不足", "请补充天赋特效药后重试")
+                        self.info_set("失败原因", "卖：天赋特效药不足")
+                        if raise_exc:
+                            raise RuntimeError("stop")
+                        return False
+
+                child = FakeChild()
+                batch.child_tasks = (DailyBatchChild("跑商", FakeChild),)
+                batch._executor = SimpleNamespace(
+                    get_task_by_class=lambda cls: child if cls is FakeChild else None,
+                    reset_scene=Mock(),
+                )
+                with (
+                    patch("src.tasks.run_history.default_store",
+                          return_value=SimpleNamespace(
+                              record_task_done=Mock(),
+                              last_run=Mock(return_value=None),
+                              is_completed=Mock(return_value=False),
+                          )),
+                    patch("src.tasks.scheduler.default_store",
+                          return_value=SimpleNamespace(
+                              delay_after_record=Mock(),
+                              is_due=Mock(return_value=True),
+                          )),
+                ):
+                    self.assertFalse(DailyBatchTask.run.__wrapped__(batch, "all"))
+                self.assertEqual(
+                    "跑商：天赋特效药不足；请补充天赋特效药后重试",
+                    batch.info[USER_ACTION_KEY],
+                )
+                self.assertEqual(
+                    "跑商：天赋特效药不足；请补充天赋特效药后重试",
+                    failure_detail({"info": batch.info}),
+                )
+
+    def test_summary_text_prepends_redacted_user_action(self):
+        import tempfile
+
+        from src.diagnostics.bundle import ReportBundleBuilder
+        from src.diagnostics.models import DiagnosticSnapshot
+        from src.utils.user_action_hint import USER_ACTION_KEY
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builder = ReportBundleBuilder(project_root=root, output_dir=root, app_version="3.1.2")
+            snap = DiagnosticSnapshot(
+                captured_at="2026-12-23T20:00:00+08:00",
+                frame=None,
+                frame_age_seconds=None,
+                capture_method="wgc",
+                task={
+                    "class": "MapTradeTask",
+                    "状态": "跑商部分流程未完成。",
+                    USER_ACTION_KEY: "天赋特效药不足；请补充 C:\\Users\\Alice\\bag 后重试",
+                },
+                executor_was_running=False,
+                safe_point_reached=True,
+                warnings=(),
+            )
+            text = builder._summary_text(
+                "RPT-1", snap, "跑商失败", user_action=snap.task[USER_ACTION_KEY],
+            )
+            first_line = text.splitlines()[0]
+            self.assertTrue(first_line.startswith("需要你处理：天赋特效药不足；请补充"))
+            self.assertNotIn("Alice", first_line)
+
+            plain = builder._summary_text("RPT-2", snap, "跑商失败")
+            self.assertTrue(plain.startswith("ok-bd2 标准问题报告"))
