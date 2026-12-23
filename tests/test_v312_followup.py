@@ -666,3 +666,130 @@ class UserActionHintTest(unittest.TestCase):
 
             plain = builder._summary_text("RPT-2", snap, "跑商失败")
             self.assertTrue(plain.startswith("ok-bd2 标准问题报告"))
+
+
+class TaskFilterWrapTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _build_page(self):
+        from ok.ui.qt.kit.labels import Label
+        from ok.ui.qt.kit.tabs import TabStrip
+        from ok.ui.qt.kit.theme import theme
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+        page = QWidget()
+        page.title_label = Label("任务", "display")
+        page.filter_tabs = TabStrip("pill")
+        tabs = (
+            ("all", "全部", 33),
+            ("onetime", "手动", 31),
+            ("trigger", "触发任务", 2),
+            None,
+            ("group:daily", "日常/周常", 8),
+            ("group:farm", "自动刷级", 3),
+            ("group:claim", "领奖与互动", 2),
+            ("group:test", "测试", 9),
+            ("group:lab", "上游扩展", 10),
+            ("group:start", "启动", 1),
+        )
+        for entry in tabs:
+            if entry is None:
+                page.filter_tabs.add_separator()
+            else:
+                page.filter_tabs.add_tab(*entry, icon="bolt")
+        top = QHBoxLayout()
+        top.setSpacing(16)
+        top.addWidget(page.title_label)
+        top.addWidget(page.filter_tabs)
+        top.addStretch(1)
+        page.body_placeholder = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(16)
+        root.addLayout(top)
+        root.addWidget(page.body_placeholder, 1)
+        theme.install(page)
+        return page
+
+    def test_tabs_wrap_without_clipping_and_survive_rebuild(self):
+        from src.ui.task_filter_wrap import TabFlowLayout, apply_filter_wrap
+
+        page = self._build_page()
+        self.addCleanup(page.deleteLater)
+        self.assertTrue(apply_filter_wrap(page))
+        self.assertTrue(apply_filter_wrap(page))
+        self.assertIsInstance(page.filter_tabs.layout(), TabFlowLayout)
+
+        # Narrow width (similar to 1280px minus sidebar): wraps into rows, zero clipping
+        page.resize(980, 600)
+        page.show()
+        self.app.processEvents()
+        items = [page.filter_tabs.item(k) for k in page.filter_tabs.keys()]
+        ys = sorted({item.geometry().y() for item in items})
+        self.assertGreaterEqual(len(ys), 2)
+        for item in items:
+            self.assertGreaterEqual(item.width(), item.sizeHint().width())
+            self.assertGreaterEqual(item.text_label.width(), item.text_label.sizeHint().width())
+            self.assertGreaterEqual(item.count_label.width(), item.count_label.sizeHint().width())
+        self.assertGreaterEqual(page.filter_tabs.height(), 64)
+        self.assertGreaterEqual(
+            page.body_placeholder.geometry().top(),
+            page.filter_tabs.geometry().bottom(),
+        )
+        # Selecting a tab on row 2 aligns the indicator rect with row 2
+        row2_item = next(item for item in items if item.geometry().y() == ys[-1])
+        page.filter_tabs.set_current(row2_item.key)
+        self.app.processEvents()
+        self.assertEqual(
+            row2_item.geometry().y(),
+            round(page.filter_tabs._indicator_rect(row2_item).y()),
+        )
+
+        # Wide width: collapses cleanly back to a single compact row with visible separator
+        page.resize(1500, 600)
+        self.app.processEvents()
+        ys_wide = {item.geometry().y() for item in items}
+        self.assertEqual(1, len(ys_wide))
+        self.assertLessEqual(page.filter_tabs.height(), 42)
+        seps = [
+            page.filter_tabs.layout().itemAt(i).widget()
+            for i in range(page.filter_tabs.layout().count())
+            if page.filter_tabs.layout().itemAt(i).widget().objectName() == "tabSeparator"
+        ]
+        self.assertEqual(1, len(seps))
+        self.assertTrue(seps[0].isVisible())
+
+        # Rebuilding tabs via TabStrip.clear() + add_tab() preserves flow wrapping
+        page.filter_tabs.clear()
+        rebuilt = (("all", "全部", 33), ("onetime", "手动", 31), ("trigger", "触发任务", 2))
+        for key, label, cnt in rebuilt:
+            page.filter_tabs.add_tab(key, label, cnt, icon="bolt")
+        page.filter_tabs.add_separator()
+        page.filter_tabs.add_tab("group:daily", "日常/周常", 8, icon="bolt")
+        # Force wrap exactly between the 3rd tab and group:daily using live sizeHints
+        first_three_w = (
+            sum(page.filter_tabs.item(k).sizeHint().width() for k, _, _ in rebuilt)
+            + 4 * 2
+            + 6
+        )
+        chrome_w = 40 + page.title_label.sizeHint().width() + 16
+        page.resize(chrome_w + first_three_w + 12, 600)
+        self.app.processEvents()
+        self.assertGreater(
+            page.filter_tabs.item("group:daily").geometry().y(),
+            page.filter_tabs.item("trigger").geometry().y(),
+        )
+        seps_after = [
+            page.filter_tabs.layout().itemAt(i).widget()
+            for i in range(page.filter_tabs.layout().count())
+            if page.filter_tabs.layout().itemAt(i).widget().objectName() == "tabSeparator"
+        ]
+        self.assertEqual(1, len(seps_after))
+        self.assertFalse(seps_after[0].isVisible())
