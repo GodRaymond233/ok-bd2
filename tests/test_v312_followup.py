@@ -392,3 +392,121 @@ class CardMenuRetryTest(unittest.TestCase):
                     res = nav._confirm_left_trade_card_menu("Q_sp6", badge)
                 self.assertIs(want_ok, res.success)
                 self.assertEqual(want_clicks, vision.click_client.call_count)
+
+
+class BlankSaleListTest(unittest.TestCase):
+    def _sale_trader(self, grid_seq, *, title="出售", dialog="", spinner=False):
+        from tests import test_map_trade_trader as trade_test
+
+        trader = trade_test.create_trader()
+        trader.task.sleep = Mock()
+        trader.task.log_info = Mock()
+        trader.task.log_warning = Mock()
+        trader.task.info_set = Mock()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        trader.vision.capture = Mock(return_value=frame)
+        grids = iter(grid_seq)
+        last_grid = [grid_seq[-1]]
+
+        def ocr_text(_frame, name, **_kwargs):
+            if "商品区" in name:
+                val = next(grids, last_grid[0])
+                last_grid[0] = val
+                return val
+            if "标题" in name or "继续页面" in name:
+                return title
+            if "弹窗" in name:
+                return dialog
+            return ""
+
+        trader.vision.ocr_text = ocr_text
+        return trader, spinner
+
+    def test_blank_grid_refreshes_once_and_recovers_or_fails_safely(self):
+        # 空白后刷新恢复
+        trader, _ = self._sale_trader(["", "", "", "食物"])
+        trader.refresh_shop_cartridge = Mock(return_value=True)
+        with patch("src.tasks.map_trade.trader_sell.network_spinner_visible", return_value=False):
+            self.assertTrue(trader._ensure_cartridge_goods_loaded("S5"))
+        trader.refresh_shop_cartridge.assert_called_once_with("S5")
+        self.assertTrue(trader._sale_goods_ready)
+
+        # 转圈时不触发刷新
+        trader, _ = self._sale_trader(["", "", ""])
+        trader.refresh_shop_cartridge = Mock(return_value=True)
+        with patch("src.tasks.map_trade.trader_sell.network_spinner_visible", return_value=True):
+            self.assertFalse(trader._ensure_cartridge_goods_loaded("S5"))
+        trader.refresh_shop_cartridge.assert_not_called()
+        self.assertEqual("unreadable", trader._last_sale_grid_state)
+
+        # 刷新后仍空白：同卡带最多刷新一次，无未决出售时继续下一张卡带
+        from src.tasks import run_history
+        from src.tasks.map_trade.models import CalendarEntry
+
+        trader, _ = self._sale_trader(["", "", "", "", "", "", "食物"])
+        trader.select_shop_tab = Mock(return_value=True)
+        trader.refresh_shop_cartridge = Mock(return_value=True)
+        trader._sell_selected_entry = Mock(return_value=True)
+        entries = [
+            CalendarEntry("兽肉", "S3"),
+            CalendarEntry("小麦", "S3"),
+            CalendarEntry("海苔", "S13"),
+        ]
+        store = SimpleNamespace(pending_stages=Mock(return_value=[]))
+        with (
+            patch.object(run_history, "default_store", return_value=store),
+            patch("src.tasks.map_trade.trader_sell.network_spinner_visible", return_value=False),
+        ):
+            self.assertFalse(trader._sell_resolved_entries(entries))
+        trader.refresh_shop_cartridge.assert_called_once_with("S3")
+        self.assertEqual("未出售：出售清单未加载", trader._sale_not_sold[entries[0]])
+        self.assertEqual("未出售：出售清单未加载", trader._sale_not_sold[entries[1]])
+        trader._sell_selected_entry.assert_called_once_with(entries[2])
+
+    def test_blank_grid_never_settles_pending_sale(self):
+        from src.tasks import run_history
+        from src.tasks.map_trade.models import CalendarEntry
+        from tests import test_map_trade_trader as trade_test
+
+        entry = CalendarEntry("兽肉", "S3")
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        # 1) 真实搜索路径：标题区有 OCR 框但商品区完全空白 -> 不置 empty、不结清 pending
+        clock = trade_test.FakeClock()
+        trader = trade_test.sale_harness()
+        trader.task.sleep = clock.sleep
+        trader.vision.capture = Mock(return_value=frame)
+        # 坐标 (260, 50) 位于顶部标题栏，落在 SALE_ITEMS_GRID_REGION 外
+        trader.vision.ocr_boxes = Mock(return_value=[trade_test.text_box("出售", 260, 40, 60, 24)])
+        stage = "出售:S3:兽肉"
+        saved = {"state": "pending", "evidence": {"owned": 100, "selected": 10}}
+        save_mock = Mock()
+        with (
+            patch("src.tasks.map_trade.trader_sell.monotonic", clock),
+            patch.object(run_history, "read_stage", return_value=saved),
+            patch.object(run_history, "save_stage", save_mock),
+            patch.object(run_history, "default_store",
+                         return_value=SimpleNamespace(pending_stages=Mock(return_value=[stage]))),
+        ):
+            self.assertFalse(trader._sell_selected_entry(entry))
+        save_mock.assert_not_called()
+        self.assertFalse(trader._last_sale_unavailable)
+        self.assertIn("出售清单未加载", trader._last_sale_reason)
+        self.assertFalse(trader._sale_goods_ready)
+
+        # 2) _sale_goods_ready=False 时即使 _last_sale_page_empty=True 也不得结清 pending
+        trader._sale_goods_ready = False
+
+        def force_empty(_entry):
+            trader._last_sale_page_empty = True
+            return None
+
+        trader._wait_sale_item_candidates = force_empty
+        with (
+            patch.object(run_history, "read_stage", return_value=saved),
+            patch.object(run_history, "save_stage", save_mock),
+            patch.object(run_history, "default_store",
+                         return_value=SimpleNamespace(pending_stages=Mock(return_value=[stage]))),
+        ):
+            self.assertFalse(trader._sell_selected_entry(entry))
+        save_mock.assert_not_called()
+        self.assertIn("保留未决出售记录", trader._last_sale_reason)

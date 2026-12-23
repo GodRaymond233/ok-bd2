@@ -64,7 +64,10 @@ class Trader(
         self._last_sale_reason = ""
         self._last_sale_name_seen = False
         self._last_sale_ocr_output = False
+        self._last_sale_grid_ocr_output = False
         self._last_sale_page_empty = False
+        self._sale_goods_ready: bool | None = None
+        self._last_sale_grid_state = ""
         self._sale_entries_override: list[CalendarEntry] | None = None
         self._last_sale_toast_id: int | None = None
         self._sale_title_catalog_cache: dict[str, set[str]] | None = None

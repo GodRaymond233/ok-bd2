@@ -388,16 +388,25 @@ class SaleLedgerTest(StageHistoryTestCase):
                 trader.task.operate_click.assert_not_called()
 
     def test_mixed_sale_grid_waits_only_for_empty_frames(self):
-        for grid in ("料理/食材 食物 材料", "料理/食材 材料", "食物", "材料", ""):
-            trader = create_trader()
-            trader.task.sleep = Mock()
-            trader.task.log_info = Mock()
-            trader.refresh_shop_cartridge = Mock()
-            trader.vision.capture = Mock()
-            trader.vision.ocr_text = Mock(return_value=grid)
-            self.assertTrue(trader._ensure_cartridge_goods_loaded("S5"))
-            self.assertEqual(trader.task.sleep.call_count, 0 if grid else 2)
-            trader.refresh_shop_cartridge.assert_not_called()
+        for grid, expected in (
+            ("料理/食材 食物 材料", True),
+            ("料理/食材 材料", True),
+            ("食物", True),
+            ("材料", True),
+            ("兽肉", True),
+            ("", False),
+        ):
+            with self.subTest(grid=grid):
+                trader = create_trader()
+                trader.task.sleep = Mock()
+                trader.task.log_info = Mock()
+                trader.task.log_warning = Mock()
+                trader.refresh_shop_cartridge = Mock()
+                trader.vision.capture = Mock()
+                trader.vision.ocr_text = Mock(return_value=grid)
+                self.assertIs(expected, trader._ensure_cartridge_goods_loaded("S5"))
+                self.assertEqual(trader.task.sleep.call_count, 0 if grid else 2)
+                trader.refresh_shop_cartridge.assert_not_called()
 
     def test_failed_item_continues_only_from_a_clean_sale_list_without_pending_sales(self):
         entries = [CalendarEntry("兽肉", "S3"), CalendarEntry("海苔", "S13"),

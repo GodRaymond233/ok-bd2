@@ -67,11 +67,17 @@ from src.tasks.map_trade.trader_pricing import parse_sale_reserves, sale_item_id
 from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import relative_roi_frame, to_gray
+from src.utils.network_spinner import network_spinner_visible
 from src.utils.task_vision import reference_view
 
 # 等待单个日历条目全部可售卡片 OCR 确认的总时长与轮询间隔。
 SALE_ITEM_CANDIDATES_WAIT_TIMEOUT = 8.0
 SALE_ITEM_CANDIDATES_POLL_INTERVAL = 0.5
+SALE_BLOCKING_DIALOG_KEYWORDS = ("拥有", "可购买", "取消", "确认", "确定")
+
+
+def _frame_has_spinner(frame) -> bool:
+    return isinstance(frame, np.ndarray) and network_spinner_visible(frame)
 
 
 @dataclass(frozen=True)
@@ -305,22 +311,66 @@ class SellFlowMixin:
         except KeyError:
             return len(SHOP_CARTRIDGE_ROW_INDEX)
 
-    def _ensure_cartridge_goods_loaded(self, shop: str) -> bool:
-        for attempt in range(3):
+    def _inspect_sale_grid_state(self, shop: str, attempts: int = 3) -> str:
+        """Classify the current cartridge's sale grid as ready, blank, or unreadable."""
+        blank_hits = 0
+        for attempt in range(attempts):
             if attempt:
                 self.task.sleep(0.4)
+            frame = self.vision.capture()
             text = self.vision.ocr_text(
-                self.vision.capture(), f"卡带{shop}商品区", relative_roi=SALE_ITEMS_GRID_REGION,
+                frame, f"卡带{shop}商品区", relative_roi=SALE_ITEMS_GRID_REGION,
             )
             normalized = normalize_text(text)
-            if any(keyword in normalized for keyword in SALE_GRID_READY_KEYWORDS):
-                self.task.log_info(f"卖：卡带{shop}已识别商品列表。")
-                return True
-        return True
+            if normalized:
+                if any(keyword in normalized for keyword in SALE_GRID_READY_KEYWORDS):
+                    self.task.log_info(f"卖：卡带{shop}已识别商品列表。")
+                else:
+                    self.task.log_info(f"卖：卡带{shop}商品区已识别文字，继续检查商品。")
+                return "ready"
+            if _frame_has_spinner(frame):
+                blank_hits = 0
+                continue
+            title = self._normal(self.vision.ocr_text(
+                frame, f"卡带{shop}出售页标题", relative_roi=SHOP_MODE_TITLE_REGION,
+            ))
+            dialog = self._normal(self.vision.ocr_text(
+                frame, f"卡带{shop}出售弹窗", relative_roi=SALE_DIALOG_REGION,
+            ))
+            if "出售" in title and not any(
+                word in dialog for word in SALE_BLOCKING_DIALOG_KEYWORDS
+            ):
+                blank_hits += 1
+            else:
+                blank_hits = 0
+        return "blank" if blank_hits >= attempts else "unreadable"
+
+    def _ensure_cartridge_goods_loaded(self, shop: str) -> bool:
+        self._sale_goods_ready = False
+        state = self._inspect_sale_grid_state(shop)
+        self._last_sale_grid_state = state
+        if state == "ready":
+            self._sale_goods_ready = True
+            return True
+        if state != "blank":
+            self.task.log_warning(f"卖：卡带{shop}出售页状态无法确认，停止误判商品已售完。")
+            return False
+        self.task.log_warning(f"卖：卡带{shop}出售清单连续空白，尝试切换相邻卡带刷新一次。")
+        if not self.refresh_shop_cartridge(shop):
+            self.task.log_warning(f"卖：卡带{shop}切换相邻卡带刷新失败。")
+            return False
+        refreshed = self._inspect_sale_grid_state(shop)
+        self._last_sale_grid_state = refreshed
+        if refreshed == "ready":
+            self._sale_goods_ready = True
+            return True
+        self.task.log_warning(f"卖：卡带{shop}刷新后出售清单仍未加载（状态={refreshed}）。")
+        return False
 
     def _sell_resolved_entries(self, entries: list[CalendarEntry]) -> bool:
 
         failed = []
+        failed_shops: dict[str, str] = {}
         selected_shop = ""
         # 出售会话内卡带列表只向下滚：按卡带全局顺序排序，不依赖价表书写顺序。
         entries = sorted(entries, key=self._sell_entry_cartridge_order)
@@ -334,18 +384,37 @@ class SellFlowMixin:
                     self._record_not_sold(remaining, "未出售：价表已刷新，请重新执行出售")
                 self.task.log_warning("卖：最高价日期已变化，停止使用本轮旧价表。")
                 break
+            if entry.shop in failed_shops:
+                failed.append(entry)
+                self._record_not_sold(entry, failed_shops[entry.shop])
+                continue
             if entry.shop != selected_shop:
+                self._sale_goods_ready = False
+                self._last_sale_grid_state = ""
                 if not self.select_shop_tab(entry.shop):
                     failed.append(entry)
                     self._record_not_sold(entry, "未出售：商店卡带选择失败")
                     selected_shop = ""
                     continue
                 if not self._ensure_cartridge_goods_loaded(entry.shop):
+                    reason = (
+                        "未出售：出售清单未加载"
+                        if self._last_sale_grid_state == "blank"
+                        else "未出售：商店卡带刷新失败"
+                    )
                     failed.append(entry)
-                    self._record_not_sold(entry, "未出售：商店卡带刷新失败")
+                    self._record_not_sold(entry, reason)
+                    selected_shop = ""
+                    failed_shops[entry.shop] = reason
+                    if self._sale_list_ready_to_continue(allow_blank_grid=True):
+                        self.task.log_warning(
+                            f"卖：卡带{entry.shop}出售清单未加载，当前出售页正常且无未决出售，继续其余卡带。"
+                        )
+                        continue
                     for remaining in entries[index + 1:]:
                         self._record_not_sold(remaining, "未出售：前序卡带刷新失败，未执行")
                     break
+                self._sale_goods_ready = True
                 selected_shop = entry.shop
             if not self._sell_selected_entry(entry):
                 if self._last_sale_unavailable:
@@ -369,24 +438,29 @@ class SellFlowMixin:
             self.task.log_warning("最高价出售失败：" + "、".join(entry.item for entry in failed))
         return not failed
 
-    def _sale_list_ready_to_continue(self) -> bool:
+    def _sale_list_ready_to_continue(self, *, allow_blank_grid: bool = False) -> bool:
         from src.tasks import run_history
 
         store = run_history.default_store()
         if store.pending_stages(run_history.stage_owner(self.task), "出售:"):
             return False
         frame = self.vision.capture()
+        if _frame_has_spinner(frame):
+            return False
         title = self._normal(self.vision.ocr_text(
             frame, "出售继续页面", relative_roi=SHOP_MODE_TITLE_REGION,
         ))
         dialog = self._normal(self.vision.ocr_text(
             frame, "出售继续弹窗", relative_roi=SALE_DIALOG_REGION,
         ))
+        if "出售" not in title or any(word in dialog for word in SALE_BLOCKING_DIALOG_KEYWORDS):
+            return False
+        if allow_blank_grid:
+            return True
         grid = self._normal(self.vision.ocr_text(
             frame, "出售继续商品区", relative_roi=SALE_ITEMS_GRID_REGION,
         ))
-        return ("出售" in title and any(keyword in grid for keyword in SALE_GRID_READY_KEYWORDS)
-                and not any(word in dialog for word in ("拥有", "可购买", "取消", "确认", "确定")))
+        return any(keyword in grid for keyword in SALE_GRID_READY_KEYWORDS)
 
     def _sale_date_current(self) -> bool:
         active_date = getattr(self, "_sale_calendar_date", None)
@@ -435,7 +509,15 @@ class SellFlowMixin:
                 if checkpoint is None:
                     return False
                 pending = run_history.read_stage(self.task, checkpoint).get("state") == "pending"
+                goods_ready = getattr(self, "_sale_goods_ready", True) is not False
                 if self._last_sale_page_empty and pending:
+                    if not goods_ready:
+                        self._last_sale_unavailable = False
+                        self._last_sale_reason = "未出售：出售清单未加载，保留未决出售记录"
+                        self.task.log_warning(
+                            f"卖：{entry.item}出售清单未就绪，禁止结清未决出售记录。"
+                        )
+                        return False
                     run_history.save_stage(self.task, checkpoint, "done",
                                            evidence={"result": "已确认商品无剩余库存"})
                     self._record_not_sold(entry, "前次提交后商品已无剩余库存，出售数量未确认")
@@ -716,7 +798,7 @@ class SellFlowMixin:
             last_reason = self._last_sale_reason or ""
             if self._last_sale_name_seen:
                 empty_name_hits = 0
-            elif self._last_sale_ocr_output:
+            elif self._last_sale_ocr_output and self._last_sale_grid_ocr_output:
                 empty_name_hits += 1
             else:
                 empty_name_hits = 0
@@ -952,6 +1034,7 @@ class SellFlowMixin:
         self._sale_reference_view = None
         saw_item_name = False
         saw_ocr_output = False
+        saw_grid_ocr_output = False
         specific_local_failure = False
         last_reason = ""
         gray_frame: np.ndarray | None = None
@@ -963,12 +1046,16 @@ class SellFlowMixin:
         marker_hits = 0
         self._last_sale_name_seen = False
         self._last_sale_ocr_output = False
+        self._last_sale_grid_ocr_output = False
 
         for target_height in SALE_FULL_PAGE_OCR_TARGET_HEIGHTS:
-            name_boxes, has_ambiguous_name, has_ocr_output = self._find_sale_name_candidates(
-                frame, normalized_names, catalog, target_height,
+            name_boxes, has_ambiguous_name, has_ocr_output, has_grid_text = (
+                self._find_sale_name_candidates(
+                    frame, normalized_names, catalog, target_height,
+                )
             )
             saw_ocr_output = saw_ocr_output or has_ocr_output
+            saw_grid_ocr_output = saw_grid_ocr_output or has_grid_text
             if has_ambiguous_name:
                 saw_item_name = True
                 specific_local_failure = True
@@ -1024,6 +1111,8 @@ class SellFlowMixin:
             if candidates:
                 self._last_sale_name_seen = True
                 self._last_sale_ocr_output = saw_ocr_output
+                self._last_sale_grid_ocr_output = True
+                self._sale_goods_ready = True
                 self._last_sale_page_empty = False
                 self._last_sale_unavailable = False
                 self._last_sale_reason = ""
@@ -1050,12 +1139,17 @@ class SellFlowMixin:
         )
         self._last_sale_name_seen = saw_item_name
         self._last_sale_ocr_output = saw_ocr_output
+        self._last_sale_grid_ocr_output = saw_grid_ocr_output
         self._last_sale_page_empty = False
         if not saw_ocr_output:
             self._last_sale_unavailable = False
             self._last_sale_reason = "全画面OCR未返回任何文本"
+        elif not saw_grid_ocr_output:
+            self._sale_goods_ready = False
+            self._last_sale_unavailable = False
+            self._last_sale_reason = "出售清单未加载（商品区未识别到任何文本）"
         else:
-            # OCR returned page text, but every height missed this item name: the
+            # OCR returned grid text, but every height missed this item name: the
             # caller may treat the entry as unavailable. Once the name is seen,
             # any local template or geometry miss remains a recognition failure.
             self._last_sale_unavailable = not saw_item_name
@@ -1076,15 +1170,17 @@ class SellFlowMixin:
         boxes = self.vision.ocr_boxes(frame, "出售商品列表", target_height=target_height)
         candidates = []
         has_ambiguous_name = False
+        has_grid_text = False
         for box in boxes:
             if not self._is_in_sale_grid(box, frame.shape):
                 continue
+            has_grid_text = True
             matched = self._sale_box_name_matches(box, frame, normalized_names, catalog)
             if matched is None:
                 has_ambiguous_name = True
             elif matched:
                 candidates.append(box)
-        return candidates, has_ambiguous_name, bool(boxes)
+        return candidates, has_ambiguous_name, bool(boxes), has_grid_text
 
     def _sale_marker_candidates(self, frame, search_roi, gray_frame, cache):
         """Reuse overlapping searches while restricting every marker to the current item's ROI."""
