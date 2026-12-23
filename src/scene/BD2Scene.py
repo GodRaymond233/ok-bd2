@@ -5,11 +5,14 @@ from types import SimpleNamespace
 
 from ok import BaseScene, Logger
 from ok.feature.FeatureSet import resize_image
+from ok.task.exceptions import CaptureBusyException
 
 from src.tasks.map_trade.vision import Vision
 from src.utils.home_confirmation import read_home_signals
 
 logger = Logger.get_logger(__name__)
+IDLE_CAPTURE_SECONDS = 1.0
+IDLE_CAPTURE_BACKOFF = (4, 8, 16, 30)
 
 
 class BD2Scene(BaseScene):
@@ -18,6 +21,8 @@ class BD2Scene(BaseScene):
         self._logged_in = False
         self._in_combat = None
         self._next_home_sample = 0.0
+        self._next_idle_capture = 0.0
+        self._idle_capture_misses = 0
         self._home_observation = None
         self._pending_home_sample = None
         self._home_revision = 0
@@ -72,6 +77,8 @@ class BD2Scene(BaseScene):
             return
         if current is None and login.login_pending:
             return
+        if frame is None and now < self._next_idle_capture:
+            return
         self._next_home_sample = now + 2.0
         future = Future()
         config = dict(login.config)
@@ -83,7 +90,7 @@ class BD2Scene(BaseScene):
             title = False
             try:
                 if image is None and executor.can_capture():
-                    image = capture.get_frame(busy_wait=0)
+                    image = self._idle_frame(capture)
                 if image is not None:
                     backend = login.ocr_fun("home_observer")
 
@@ -116,6 +123,24 @@ class BD2Scene(BaseScene):
         Thread(target=sample, args=(frame.copy() if frame is not None else None,),
                name="BD2HomeObserver", daemon=True).start()
         self._pending_home_sample = future, context, now
+
+    def _idle_frame(self, capture):
+        """Bound the idle capture and back off while the game provides no frame."""
+        try:
+            probe = getattr(type(capture), "get_frame_for_probe", None)
+            image = (probe(capture, IDLE_CAPTURE_SECONDS) if probe
+                     else capture.get_frame(busy_wait=0))
+        except CaptureBusyException:
+            return None
+        if image is None:
+            self._next_idle_capture = monotonic() + IDLE_CAPTURE_BACKOFF[self._idle_capture_misses]
+            self._idle_capture_misses = min(
+                self._idle_capture_misses + 1, len(IDLE_CAPTURE_BACKOFF) - 1,
+            )
+        else:
+            self._idle_capture_misses = 0
+            self._next_idle_capture = 0.0
+        return image
 
     def reset(self):
         self._in_combat = None

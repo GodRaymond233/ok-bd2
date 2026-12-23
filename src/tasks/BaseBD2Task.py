@@ -15,6 +15,7 @@ from ok.device.interaction_methods.child_session import ChildSessionInteraction
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from PIL import Image
 
+from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE
 from src.diagnostics.runtime import (
     FAILURE_FRAME_SUFFIXES,
     capture_failure_frame,
@@ -336,7 +337,7 @@ class BaseBD2Task(BaseTask):
         else:
             raise FrameContextUnstable("截图期间游戏窗口或输入环境反复变化，未取得可用游戏画面。")
         if frame is None:
-            raise GameFrameUnavailable("未能从 BD2 截取画面。")
+            raise GameFrameUnavailable(self._missing_frame_message())
 
         observe_frame(self, frame)
         scene = getattr(self.executor, "scene", None)
@@ -349,6 +350,21 @@ class BaseBD2Task(BaseTask):
         if screenshot_name:
             self.save_frame(screenshot_name, frame)
         return frame
+
+    def _missing_frame_message(self) -> str:
+        """Name an undersized client area, because WGC refuses it until it is restored."""
+        message = "未能从 BD2 截取画面。"
+        window = getattr(getattr(self.executor, "device_manager", None), "hwnd_window", None)
+        width, height = getattr(window, "width", 0), getattr(window, "height", 0)
+        if not all(type(value) is int and value > 0 for value in (width, height)):
+            return message
+        min_width, min_height = WGC_MIN_CAPTURE_SIZE
+        if width >= min_width and height >= min_height:
+            return message
+        return (
+            f"{message}游戏画面当前为 {width}×{height}，小于最低要求 {min_width}×{min_height}。"
+            "请把游戏窗口恢复到 1920×1080 后重新开始任务。"
+        )
 
     def _input_target_context(self):
         interaction = getattr(self.executor, "interaction", None)

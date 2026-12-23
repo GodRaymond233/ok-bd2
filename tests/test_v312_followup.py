@@ -2,8 +2,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from src.interaction import BD2Interaction as win_input
+from src.scene.BD2Scene import IDLE_CAPTURE_SECONDS, BD2Scene
 from src.tasks.ActivityDailyTask import ActivityDailyTask
+from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.map_trade.models import NavigationResult, ScreenState
 from src.tasks.MapTradeTask import MapTradeTask
 from src.utils.activity_screen import QUICK_BUTTON_BOUNDS, QUICK_BUTTON_TEXT_BOUNDS
@@ -60,6 +64,38 @@ class ClickDeliveryTest(unittest.TestCase):
             interaction, sent = self.click(foreground=foreground, root=root)
             self.assertEqual(3, len(sent))
             self.assertEqual(expected, interaction.last_click_delivery)
+
+
+class CaptureTest(unittest.TestCase):
+    def test_missing_frame_names_only_an_undersized_window(self):
+        task = object.__new__(BaseBD2Task)
+        for size, named in (((1279, 719), True), ((1280, 719), True), ((1280, 720), False),
+                            ((1920, 1080), False), ((0, 0), False)):
+            window = SimpleNamespace(width=size[0], height=size[1])
+            task._executor = SimpleNamespace(device_manager=SimpleNamespace(hwnd_window=window))
+            message = task._missing_frame_message()
+            self.assertTrue(message.startswith("未能从 BD2 截取画面。"))
+            self.assertEqual(named, f"{size[0]}×{size[1]}" in message)
+
+    def test_idle_probe_is_bounded_and_backs_off_until_a_frame_returns(self):
+        class Probe:
+            frame, calls = None, []
+
+            def get_frame_for_probe(self, timeout):
+                self.calls.append(timeout)
+                return self.frame
+
+        scene, probe, delays = BD2Scene(), Probe(), []
+        with patch("src.scene.BD2Scene.monotonic", return_value=100.0):
+            for _ in range(6):
+                self.assertIsNone(scene._idle_frame(probe))
+                delays.append(scene._next_idle_capture - 100.0)
+            probe.frame = np.zeros((20, 20, 3), np.uint8)
+            self.assertIs(probe.frame, scene._idle_frame(probe))
+        self.assertEqual([4, 8, 16, 30, 30, 30], delays)
+        self.assertEqual(0, scene._next_idle_capture)
+        self.assertEqual({IDLE_CAPTURE_SECONDS}, set(probe.calls))
+        self.assertEqual(0, scene._idle_capture_misses)
 
 
 class QuickButtonTest(unittest.TestCase):
