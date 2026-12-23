@@ -21,6 +21,7 @@ from src.utils.activity_screen import (
     MODES,
     QUICK_BATTLE_STEP,
     QUICK_BUTTON_BOUNDS,
+    QUICK_BUTTON_TEXT_BOUNDS,
     QUICK_ONLY,
     STAGE_LIST,
     STAGES,
@@ -151,7 +152,7 @@ class ActivityDailyTask(BaseBD2Task):
         self.info_set("活动战斗入口", f"{name}：加载或页面切换超时")
         return None
 
-    def _region(self, view, bounds, name):
+    def _region(self, view, bounds, name, threshold=0.55):
         x, y, to_x, to_y = bounds
         boxes = self.ocr(
             x=x,
@@ -159,7 +160,7 @@ class ActivityDailyTask(BaseBD2Task):
             to_x=to_x,
             to_y=to_y,
             frame=view.frame,
-            threshold=0.55,
+            threshold=threshold,
             name=name,
         )
         return ActivityScreen(view.frame, boxes)
@@ -420,9 +421,10 @@ class ActivityDailyTask(BaseBD2Task):
 
     def _quick_stage(self, target):
         previous_button = None
+        unread = ""
 
         def stable(view):
-            nonlocal previous_button
+            nonlocal previous_button, unread
             button = None
             if view.stage_page == target:
                 button = (
@@ -430,19 +432,14 @@ class ActivityDailyTask(BaseBD2Task):
                     or self._region(view, QUICK_BUTTON_BOUNDS, "活动快速战斗按钮").quick_button()
                 )
                 if button is None:
-                    narrow_boxes = self.ocr(
-                        x=0.535, y=0.885, to_x=0.675, to_y=0.955,
-                        frame=view.frame, threshold=0.45, name="活动快速战斗文字复核",
+                    narrow = self._region(
+                        view, QUICK_BUTTON_TEXT_BOUNDS, "活动快速战斗文字复核", threshold=0.45,
                     )
-                    narrow = ActivityScreen(view.frame, narrow_boxes)
                     button = narrow.quick_button()
                     if button is None:
-                        self.info_set(
-                            "活动速战复核",
-                            f"page={view.stage_page} labels={[t for t, _ in narrow.labels]}",
-                        )
+                        unread = f"按钮未读出，文字={[text for text, _ in narrow.labels]}"
             else:
-                self.info_set("活动速战复核", f"page={view.stage_page} target={target}")
+                unread = f"关卡页={view.stage_page}，目标={target}"
             confirmed = (
                 button is not None
                 and previous_button is not None
@@ -452,7 +449,10 @@ class ActivityDailyTask(BaseBD2Task):
             return confirmed
 
         view = self._wait_activity(stable, timeout=4)
-        return (view, previous_button) if view else None
+        if view is None:
+            self.info_set("活动速战复核", unread or "按钮状态未连续两帧一致")
+            return None
+        return view, previous_button
 
     def _battle_dialog(self, target, point):
         self.operate_click(*point, name="打开活动快速战斗", after_sleep=0.65)
