@@ -21,7 +21,7 @@ ADVANCE_STEP = "活动普通推关"
 HOME_BANNER_ROI = (0.68, 0.42, 0.99, 0.85)
 STAGE_LIST = (0.122, 0.09, 0.158, 0.995)
 AP_COUNTER = (0.86, 0.016, 0.956, 0.082)
-QUICK_BUTTON_BOUNDS = (0.49, 0.88, 0.67, 0.96)
+QUICK_BUTTON_BOUNDS = (0.49, 0.88, 0.68, 0.96)
 FREE_AP_SWITCH = (0.650, 0.351)
 MENU_BACK_POINT = (0.090, 0.046)
 BATTLE_BACK_POINT = (0.087, 0.045)
@@ -221,7 +221,7 @@ class ActivityScreen:
         return None
 
     def quick_button(self):
-        _, point = self.find("快速战斗", QUICK_BUTTON_BOUNDS)
+        _, point = self.find(r".{0,3}快速战斗.{0,2}", QUICK_BUTTON_BOUNDS)
         if point:
             fill = self.brightness(point[0], point[1] - 0.015)
             if fill >= 165:

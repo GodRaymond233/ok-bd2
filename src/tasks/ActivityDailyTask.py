@@ -429,6 +429,20 @@ class ActivityDailyTask(BaseBD2Task):
                     view.quick_button()
                     or self._region(view, QUICK_BUTTON_BOUNDS, "活动快速战斗按钮").quick_button()
                 )
+                if button is None:
+                    narrow_boxes = self.ocr(
+                        x=0.535, y=0.885, to_x=0.675, to_y=0.955,
+                        frame=view.frame, threshold=0.45, name="活动快速战斗文字复核",
+                    )
+                    narrow = ActivityScreen(view.frame, narrow_boxes)
+                    button = narrow.quick_button()
+                    if button is None:
+                        self.info_set(
+                            "活动速战复核",
+                            f"page={view.stage_page} labels={[t for t, _ in narrow.labels]}",
+                        )
+            else:
+                self.info_set("活动速战复核", f"page={view.stage_page} target={target}")
             confirmed = (
                 button is not None
                 and previous_button is not None
