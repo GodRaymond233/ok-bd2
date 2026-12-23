@@ -1991,14 +1991,19 @@ class StoryCardNavigationMixin:
                 )
             )
         )
-        if "确认" in confirmation and self.vision.click_ocr(
-            [r"确认"],
-            roi=FIRST_CARD_CONFIRM_REGION,
-            after_sleep=0.8,
-            name="首次卡带确认",
-        ):
-            self._status("导航状态", "确认首次卡带对话")
-            return True
+        if "确认" in confirmation:
+            disconnect_check = getattr(self, "_detect_game_disconnect_dialog", None)
+            if callable(disconnect_check) and disconnect_check(frame) is not None:
+                self._status("导航状态", "检测到服务器断线弹窗，停止误点确认")
+                return False
+            if self.vision.click_ocr(
+                [r"确认"],
+                roi=FIRST_CARD_CONFIRM_REGION,
+                after_sleep=0.8,
+                name="首次卡带确认",
+            ):
+                self._status("导航状态", "确认首次卡带对话")
+                return True
         return False
 
 

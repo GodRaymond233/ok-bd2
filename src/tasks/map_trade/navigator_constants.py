@@ -731,6 +731,17 @@ FIRST_CARD_SKIP_TEMPLATE = TemplateSpec(
     roi=(1372, 14, 398, 102),
 )
 FIRST_CARD_CONFIRM_REGION = (939, 552, 279, 440)
+# 居中系统断线/重启提示框与登录标题页（相对比例坐标，不跨状态混用）。
+GAME_DISCONNECT_DIALOG_RELATIVE_ROI = (0.25, 0.25, 0.75, 0.75)
+GAME_DISCONNECT_KEYWORD_GROUPS = (
+    ("与服务器断开连接",),
+    ("服务器", "断开连接"),
+    ("断开连接", "重新开始游戏"),
+)
+GAME_TITLE_SCREEN_RELATIVE_ROI = (0.48, 0.22, 0.96, 0.88)
+GAME_TITLE_BRAND_KEYWORDS = ("棕色尘埃2", "browndust")
+GAME_TITLE_STATUS_KEYWORDS = ("touchtostart", "游戏启动中", "正在确认下载容量")
+GAME_SESSION_INTERRUPTED_STABLE_HITS = 2
 
 
 CHARACTER_BADGE_WINDOW = 34

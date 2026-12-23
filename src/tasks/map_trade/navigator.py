@@ -33,6 +33,11 @@ from src.tasks.map_trade.navigator_constants import (
     FIRST_CARD_CONFIRM_REGION,
     FIRST_CARD_INSERT_REGION,
     FIRST_CARD_SKIP_TEMPLATE,
+    GAME_DISCONNECT_DIALOG_RELATIVE_ROI,
+    GAME_DISCONNECT_KEYWORD_GROUPS,
+    GAME_TITLE_BRAND_KEYWORDS,
+    GAME_TITLE_SCREEN_RELATIVE_ROI,
+    GAME_TITLE_STATUS_KEYWORDS,
     LOADING_TEMPLATE,
     MERCHANT_CLICK_LOCATION_FAILURE_MESSAGE,
     MERCHANT_CLICK_LOCATION_TEMPLATE,
@@ -602,3 +607,83 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
             self.task.info_set(key, value)
         except AttributeError:
             pass
+
+    @staticmethod
+    def _is_disconnect_dialog_text(normalized_text: str) -> bool:
+        if not normalized_text:
+            return False
+        return any(
+            all(keyword in normalized_text for keyword in group)
+            for group in GAME_DISCONNECT_KEYWORD_GROUPS
+        )
+
+    @staticmethod
+    def _is_title_screen_text(normalized_text: str) -> bool:
+        if not normalized_text:
+            return False
+        compact = normalized_text.lower().replace("0", "o")
+        if "touchtostart" in compact:
+            return True
+        has_brand = any(keyword in compact for keyword in GAME_TITLE_BRAND_KEYWORDS)
+        if not has_brand:
+            return False
+        if any(keyword in compact for keyword in GAME_TITLE_STATUS_KEYWORDS):
+            return True
+        return "touch" in compact and "start" in compact
+
+    def _safe_region_ocr(
+        self,
+        frame: np.ndarray | None,
+        name: str,
+        relative_roi: tuple[float, float, float, float],
+    ) -> tuple[str, str]:
+        if frame is None:
+            return "", ""
+        ocr_text = getattr(self.vision, "ocr_text", None)
+        if not callable(ocr_text):
+            return "", ""
+        try:
+            raw = ocr_text(frame, name, relative_roi=relative_roi)
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception:
+            return "", ""
+        if not isinstance(raw, str) or not raw.strip():
+            return "", ""
+        simplify = getattr(self.vision, "simplify", None)
+        simplified = simplify(raw) if callable(simplify) else raw
+        if not isinstance(simplified, str):
+            simplified = raw
+        return raw.strip(), normalize_text(simplified)
+
+    def _detect_game_disconnect_dialog(self, frame: np.ndarray | None) -> str | None:
+        raw, normalized = self._safe_region_ocr(
+            frame,
+            "游戏断线弹窗",
+            GAME_DISCONNECT_DIALOG_RELATIVE_ROI,
+        )
+        if not self._is_disconnect_dialog_text(normalized):
+            return None
+        self._status("游戏连接中断", raw)
+        return "游戏与服务器断开连接，需重新登录回到主页后重试"
+
+    def _detect_game_session_interruption(
+        self,
+        frame: np.ndarray | None,
+    ) -> tuple[str, str] | None:
+        disconnect_reason = self._detect_game_disconnect_dialog(frame)
+        if disconnect_reason is not None:
+            return "disconnect", disconnect_reason
+        raw, normalized = self._safe_region_ocr(
+            frame,
+            "游戏启动标题页",
+            GAME_TITLE_SCREEN_RELATIVE_ROI,
+        )
+        if self._is_title_screen_text(normalized):
+            self._status("游戏连接中断", f"已退回标题页：{raw}")
+            return (
+                "title_screen",
+                "游戏已退回启动/登录标题页，无法继续当前任务，"
+                "请等待自动登录或手动回到主页后重试",
+            )
+        return None

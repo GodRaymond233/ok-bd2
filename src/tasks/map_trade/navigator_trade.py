@@ -649,6 +649,14 @@ class TradeNavigationMixin:
             if state == ScreenState.HOME:
                 return NavigationResult(True, state)
         if state != ScreenState.SANDBOX:
+            if state == ScreenState.UNKNOWN:
+                detector = getattr(self, "_detect_game_session_interruption", None)
+                if callable(detector):
+                    interrupted = detector(self.vision.capture())
+                    if interrupted is not None:
+                        _kind, reason = interrupted
+                        report_user_action(self.task, reason)
+                        return NavigationResult(False, state, reason, retryable=False)
             return NavigationResult(
                 False,
                 state,

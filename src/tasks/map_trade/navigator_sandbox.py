@@ -60,6 +60,7 @@ from src.tasks.map_trade.navigator_constants import (
     AUTO_MOVE_IDLE_READS,
     FIELD_HUD_CONFIRMATION_GRACE_SECONDS,
     FIELD_MAP_CLOSE_TIMEOUT,
+    GAME_SESSION_INTERRUPTED_STABLE_HITS,
     HAND_TEMPLATE,
     HUNTING_GROUND_NAV_ENTRY,
     MAP_PAGE_MODE_STABLE_HITS,
@@ -2529,6 +2530,8 @@ class SandboxNavigationMixin:
         card_menu_hits = 0
         card_menu_retries = 0
         last_card_click_at = started_at
+        interrupted_hits = 0
+        last_interrupted_kind = ""
         while True:
             if monotonic() > end_at:
                 if not hits or confirmation_extended:
@@ -2569,11 +2572,37 @@ class SandboxNavigationMixin:
                 if recovered is not None:
                     return recovered
             if last_state == ScreenState.SANDBOX:
+                interrupted_hits = 0
+                last_interrupted_kind = ""
                 hits += 1
                 if hits >= TRADE_CARD_SANDBOX_HITS:
                     return NavigationResult(True, last_state, success_message)
             else:
                 hits = 0
+                interrupted = None
+                if last_state == ScreenState.UNKNOWN and not loading and frame is not None:
+                    detector = getattr(self, "_detect_game_session_interruption", None)
+                    if callable(detector):
+                        interrupted = detector(frame)
+                if interrupted is not None:
+                    kind, reason = interrupted
+                    interrupted_hits = (
+                        interrupted_hits + 1 if kind == last_interrupted_kind else 1
+                    )
+                    last_interrupted_kind = kind
+                    if interrupted_hits >= GAME_SESSION_INTERRUPTED_STABLE_HITS:
+                        report_user_action(self.task, reason)
+                        return NavigationResult(
+                            False,
+                            ScreenState.UNKNOWN,
+                            f"{failure_message}；{reason}",
+                            retryable=False,
+                        )
+                    if interval > 0:
+                        self.task.sleep(interval)
+                    continue
+                interrupted_hits = 0
+                last_interrupted_kind = ""
                 if (
                     last_state != ScreenState.LOADING
                     and frame is not None

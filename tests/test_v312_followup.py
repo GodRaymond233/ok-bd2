@@ -793,3 +793,83 @@ class TaskFilterWrapTest(unittest.TestCase):
         ]
         self.assertEqual(1, len(seps_after))
         self.assertFalse(seps_after[0].isVisible())
+
+
+class SessionInterruptionTest(unittest.TestCase):
+    @staticmethod
+    def _navigator(ocr_map):
+        info = {}
+        task = SimpleNamespace(
+            info=info,
+            info_set=info.__setitem__,
+            sleep=lambda _s: None,
+            config={},
+            log_warning=Mock(),
+        )
+        frame = np.full((1080, 1920, 3), 120, dtype=np.uint8)
+        vision = SimpleNamespace(
+            capture=lambda: frame,
+            ocr_text=lambda _frame, name, **_kwargs: ocr_map.get(name, ""),
+            simplify=lambda text: text,
+            match=lambda *_args, **_kwargs: SimpleNamespace(score=-1.0, center=(0, 0)),
+            passes=lambda *_args, **_kwargs: False,
+            click_ocr=Mock(return_value=True),
+        )
+        nav = Navigator(task, vision)
+        nav._black_frame = lambda _f: False
+        nav._field_battle_visible = lambda _f: False
+        nav._auto_moving = lambda _f: False
+        nav._recover_return_home_battle = lambda: False
+        nav.classify = lambda _f=None: ScreenState.UNKNOWN
+        return nav, task, vision, frame
+
+    def test_disconnect_dialog_blocks_first_card_confirm_click_and_stops_wait_early(self):
+        nav, task, vision, frame = self._navigator(
+            {
+                "首次卡带确认": "确认",
+                "游戏断线弹窗": "说明 与服务器断开连接。 重新开始游戏（-8） 确认",
+            }
+        )
+        self.assertFalse(nav._handle_story_card_intermediate(frame))
+        vision.click_ocr.assert_not_called()
+
+        result = nav._wait_for_field_hud(
+            timeout=45.0,
+            interval=0.0,
+            success_message="Q_sp9",
+            failure_message="剧情游戏卡9入场确认超时",
+            handle_intermediate=True,
+        )
+        self.assertFalse(result.success)
+        self.assertFalse(result.retryable)
+        self.assertEqual(ScreenState.UNKNOWN, result.state)
+        self.assertIn("断开连接", result.message)
+        self.assertIn("断开连接", task.info["需要你处理"])
+        vision.click_ocr.assert_not_called()
+
+    def test_title_screen_stops_wait_and_return_home_without_settings_hint(self):
+        self.assertFalse(Navigator._is_title_screen_text("browndustii棕色尘埃2"))
+        self.assertTrue(Navigator._is_title_screen_text("browndustii棕色尘埃2touchtostart"))
+        self.assertTrue(Navigator._is_title_screen_text("棕色尘埃2游戏启动中"))
+        self.assertTrue(Navigator._is_title_screen_text("棕色尘埃2正在确认下载容量"))
+
+        nav, task, _vision, _frame = self._navigator(
+            {"游戏启动标题页": "BROWNDUSTII 棕色尘埃2 TOUCH TO START"}
+        )
+        wait_result = nav._wait_for_field_hud(
+            timeout=45.0,
+            interval=0.0,
+            success_message="Q_sp9",
+            failure_message="剧情游戏卡9入场确认超时",
+            handle_intermediate=True,
+        )
+        self.assertFalse(wait_result.success)
+        self.assertFalse(wait_result.retryable)
+        self.assertIn("标题页", wait_result.message)
+        self.assertIn("标题页", task.info["需要你处理"])
+
+        returned = nav.return_home()
+        self.assertFalse(returned.success)
+        self.assertFalse(returned.retryable)
+        self.assertIn("标题页", returned.message)
+        self.assertNotIn("设置页", returned.message)
