@@ -22,8 +22,6 @@ class DoomBookTask(CartridgeChallengeTask):
     description_text = "用当前阵容运行一次末日之书战斗。"
     title_labels = ("末日之书",)
     task_icon = TaskIcon.FLAG
-    status_keys = ["状态", "Log", "Warning", "Error"]
-
     def _on_doom_cartridge(self, frame, labels):
         return self._on_field(labels) or self._on_page(labels)
 

@@ -25,34 +25,6 @@ UPGRADE_PROMPT = "升星"
 
 
 class BargainLevelTask(BaseBD2Task):
-    status_keys = [
-        "启用",
-        "状态",
-        "当前阶段",
-        "完成循环数",
-        "砍价提示 OCR",
-        "bargain_prompt 关键字",
-        "一键购买 OCR",
-        "bargain_collection 关键字",
-        "关闭商店 OCR",
-        "bargain_close_shop 关键字",
-        "升星检测 OCR",
-        "bargain_upgrade 关键字",
-        "结果",
-        "砍价 OCR 阈值",
-        "步骤 OCR 等待秒数",
-        "OCR 识别间隔秒数",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-    status_key_labels = {
-        "bargain_prompt 关键字": "砍价提示关键字",
-        "bargain_collection 关键字": "收藏页面关键字",
-        "bargain_close_shop 关键字": "关闭商店关键字",
-        "bargain_upgrade 关键字": "升星关键字",
-    }
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "刷砍价等级"

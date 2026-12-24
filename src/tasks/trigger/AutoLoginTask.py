@@ -82,47 +82,6 @@ def touch_prompt_point(frame, boxes):
 
 
 class AutoLoginTask(BaseBD2Task):
-    status_keys = [
-        "阶段",
-        "内部状态",
-        "最后动作",
-        "状态",
-        "BrownDustX",
-        "BrownDustX 阈值",
-        "BrownDustX 像素",
-        "BrownDustX 像素阈值",
-        "BrownDustX OCR",
-        "BrownDustX Confirm",
-        "BrownDustX Confirm 阈值",
-        "BrownDustX Confirm 像素",
-        "BrownDustX Confirm 像素阈值",
-        "BrownDustX Confirm OCR",
-        "BrownDustX Confirm 点击",
-        "登录页 OCR",
-        "更新下载",
-        "下载进度",
-        "更新下载点击",
-        "TOUCH TO START",
-        "TOUCH TO START 阈值",
-        "加载页面",
-        "加载页面阈值",
-        "主页左列命中数",
-        "主页亮度 p95",
-        "主页抽抽乐 OCR",
-        "主页 UI 等待宽限秒数",
-        "主页连续确认秒数",
-        "BDXConfirm 点击 X 百分比",
-        "BDXConfirm 点击 Y 百分比",
-        "登录按钮点击 X 百分比",
-        "登录按钮点击 Y 百分比",
-        "主页弹窗",
-        "整页退出",
-        "匹配错误",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.group_name = "启动"
@@ -146,8 +105,6 @@ class AutoLoginTask(BaseBD2Task):
                 "主页连续确认秒数": 3.0,
                 "登录后主页总等待秒数": 300.0,
                 "登录超时重试间隔秒数": 60.0,
-                "BDXConfirm 点击 X 百分比": 50.0,
-                "BDXConfirm 点击 Y 百分比": 67.5926,
                 "登录按钮点击 X 百分比": 72.2396,
                 "登录按钮点击 Y 百分比": 65.0926,
                 # 游戏已登录但不在主界面（如格鲁菲餐厅）时，自动返回主页。
@@ -163,7 +120,6 @@ class AutoLoginTask(BaseBD2Task):
             if key.endswith("百分比"):
                 self.config_type[key] = {"hidden": True}
         self._templates: dict[str, np.ndarray] = {}
-        self._template_masks: dict[str, np.ndarray | None] = {}
         self._state = "waiting"
         self._home_bright_since: float | None = None
         self._login_clicked_at: float | None = None
@@ -176,7 +132,6 @@ class AutoLoginTask(BaseBD2Task):
         self._esc_hold_until = 0.0
         self._esc_home_user_notified_at = 0.0
         self._session_window = None
-        self.halted_window = None
         self._touch_candidate = None
         self._login_retry_used = False
         self._missing_template_names: set[str] = set()
@@ -193,7 +148,6 @@ class AutoLoginTask(BaseBD2Task):
         self._set_action("自动登录已启用，等待启动游戏后的画面识别。")
 
     def enable(self):
-        self.resume_session()
         was_enabled = self._enabled
         super().enable()
         self.config["_enabled"] = True
@@ -201,7 +155,6 @@ class AutoLoginTask(BaseBD2Task):
             self._reset_login_state("自动登录已重新启用，等待启动游戏后的画面识别。")
 
     def disable(self):
-        self.resume_session()
         super().disable()
         self.config["_enabled"] = False
         # 用户停用自动登录后不再有人放行挂起的批次，立即放行让其自行确认主页。
@@ -210,11 +163,6 @@ class AutoLoginTask(BaseBD2Task):
     def should_trigger(self):
         if not super().should_trigger():
             return False
-        if self.halted_window is not None:
-            window = self._game_window()
-            if not all(window) or window == self.halted_window:
-                return False
-            self.resume_session()
         self._sync_session_window()
         return not self._finished and monotonic() >= self._login_retry_not_before
 
@@ -245,25 +193,9 @@ class AutoLoginTask(BaseBD2Task):
     @property
     def login_pending(self):
         window = self._game_window()
-        return self._enabled and self.halted_window is None and (
+        return self._enabled and (
             not self._finished or (all(window) and self._session_window != window)
         )
-
-    def halt_session(self):
-        self.halted_window = self._game_window()
-        self._set_stage("本次自动登录已停止")
-
-    def resume_session(self):
-        if self.halted_window is not None:
-            self._reset_login_state()
-            self._login_retry_not_before = 0.0
-            self.halted_window = None
-
-    def click(self, *args, **kwargs):
-        # operate_click may wait for the user's mouse before dispatch.
-        if self.halted_window is not None:
-            raise TaskDisabledException()
-        return super().click(*args, **kwargs)
 
     def run(self):
         try:
@@ -305,8 +237,6 @@ class AutoLoginTask(BaseBD2Task):
         return False
 
     def _run_login(self):
-        if self.halted_window is not None:
-            return False
         self._sync_session_window()
         if self._finished or monotonic() < self._login_retry_not_before:
             return False
@@ -386,7 +316,7 @@ class AutoLoginTask(BaseBD2Task):
 
     def after_trigger(self):
         """Publish the successful handoff after the executor has released the input slot."""
-        if not self._finished or self.halted_window is not None:
+        if not self._finished:
             return
         release_after_login(self.executor)
         communicate.task.emit(self)
@@ -774,6 +704,7 @@ class AutoLoginTask(BaseBD2Task):
             return True
         return result.pixel_score >= float(pixel_threshold)
 
+    # BUG-20261205-04: 像素阈值当前实际短路模板分门槛，保持现有判定，待补齐 BDX 样本后专项处理。
     def _is_browndustx_present(self, browndustx: MatchResult) -> bool:
         if self._passes_strict(browndustx, BROWNDUSTX_TEMPLATE):
             return True

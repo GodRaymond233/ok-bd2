@@ -19,7 +19,6 @@ from src.tasks.glutalk_vision import (
     dialogue_decision,
     encounter_confirmation_point,
     home_talk_entry,
-    is_exhausted,
     remaining_encounters,
     reply_button_point,
     unread_badge_point,
@@ -1094,7 +1093,6 @@ class GlutalkTest(unittest.TestCase):
         self.assertEqual("list", view.page)
         self.assertIn("glutalk", [word.lower() for word in view.evidence])
         self.assertEqual(0, remaining_encounters(REAL_GLUTALK_TEXT))
-        self.assertTrue(is_exhausted(REAL_GLUTALK_TEXT))
         self.assertEqual(1, unread_count(REAL_GLUTALK_TEXT))
         for unread in (None, 0, 1):
             with self.subTest(unread=unread):
@@ -1360,7 +1358,6 @@ class GlutalkTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 text = f"今日的剩余相遇{raw}"
                 self.assertEqual(expected, remaining_encounters(text))
-                self.assertEqual(expected == 0, is_exhausted(text))
         controls = [box("是否要进行相遇事件", 450, 450), box("确认", 510, 600)]
         for raw, valid in (("6", True), ("0", False), ("100", False)):
             boxes = [*controls, box(f"可进行次数{raw}次", 450, 510)]

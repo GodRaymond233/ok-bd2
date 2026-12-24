@@ -33,7 +33,6 @@ from src.interaction.BD2Interaction import (
     retry_unsent_step,
 )
 from src.scene.BD2Scene import BD2Scene
-from src.scene.ScreenPosition import ScreenPosition
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_ROI,
     is_mirror_wars_repeat_result,
@@ -76,7 +75,6 @@ from src.utils.home_confirmation import (
 )
 from src.utils.image_utils import (
     best_pixel_valid_match,
-    green_mask_from_template,
     masked_zncc,
     pixel_similarity,
     read_template_image,
@@ -98,7 +96,6 @@ from src.utils.user_action_hint import report_user_action
 logger = Logger.get_logger(__name__)
 _BACKGROUND_HOME_TASK = ContextVar("bd2_background_home_task", default=None)
 PROBE_OUTPUT_DIR = Path("probe_outputs")
-GREEN_MASK_TOLERANCE = 0
 CARTRIDGE_RECENT_ENTRY_POINT = (0.7875, 0.9111111111111111)
 RECENT_CARTRIDGE_SPECIAL_PAGE_SECONDS = 3.0
 # Observe home this long before each repeat; the second gap outlasts a slow request.
@@ -238,7 +235,6 @@ class BaseBD2Task(BaseTask):
         super().__init__(*args, **kwargs)
         self.visible = False
         self.scene: BD2Scene | None = None
-        self.default_box = ScreenPosition(self)
         self._last_interval_action_time = {}
         self._action_interval_lock = threading.Lock()
         # ``task.info`` is a plain dict shared between the TaskExecutor worker
@@ -325,10 +321,6 @@ class BaseBD2Task(BaseTask):
         """
         with self._task_info_lock():
             return dict(getattr(self, "info", None) or {})
-
-    @property
-    def main_viewport(self) -> Box:
-        return self.box_of_screen(0.05, 0.05, 0.95, 0.95, name="main_viewport")
 
     @property
     def capture_method_name(self) -> str:
@@ -420,10 +412,6 @@ class BaseBD2Task(BaseTask):
         output_path.write_text("\n".join(lines), encoding="utf-8")
         self.info_set(info_label, str(output_path))
         return output_path
-
-    @staticmethod
-    def green_mask(template: np.ndarray, tolerance: int = GREEN_MASK_TOLERANCE) -> np.ndarray:
-        return green_mask_from_template(template, tolerance=tolerance)
 
     def click(
         self,
@@ -535,7 +523,6 @@ class BaseBD2Task(BaseTask):
 
     def auto_return_main_home(
         self,
-        max_steps: int | None = None,
         *,
         notify_failure: bool = True,
     ) -> bool:
@@ -555,11 +542,7 @@ class BaseBD2Task(BaseTask):
             self.log_info(message)
             return False
 
-        step_limit = (
-            int(self.config.get("自动返回主页最大步数", 6))
-            if max_steps is None
-            else int(max_steps)
-        )
+        step_limit = int(self.config.get("自动返回主页最大步数", 6))
         settle = float(self.config.get("返回主页步间等待秒数", 2.5))
         acted = False
         scene_clicks = 0
@@ -2244,9 +2227,6 @@ class BaseBD2Task(BaseTask):
         except Exception as exc:
             self.log_warning(f"诊断截图保存失败：{exc}")
 
-    def _recent_cartridge_is_pvp(self) -> bool:
-        return self._recent_cartridge_state().recent_pvp
-
     def _recent_cartridge_state(self):
         """Detect whether clicking the recent cartridge may open a PVP page."""
         frame = self.capture_frame()
@@ -2669,8 +2649,8 @@ def task_info_snapshot(task) -> dict:
     """Best-effort thread-safe copy of ``task.info`` for any task object.
 
     ``BaseBD2Task`` (and subclasses) expose a locked ``info_snapshot``; tasks
-    outside that hierarchy — ok-framework tasks such as ``BD2TriggerTask`` or
-    plain stubs — only get an unlocked ``dict`` copy.  For those, a concurrent
+    outside that hierarchy — raw ok-framework tasks or plain stubs — only get an
+    unlocked ``dict`` copy.  For those, a concurrent
     mutation can still surface as ``RuntimeError`` mid-copy, which is swallowed
     into an empty snapshot so UI/diagnostics readers stay alive.
     Callers that must know about snapshot failures (diagnostics) perform their

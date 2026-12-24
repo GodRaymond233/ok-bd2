@@ -39,8 +39,6 @@ class TowerSweepTask(CartridgeChallengeTask):
     description_text = "选择最高已确认通关的难度，按场数上限和钥匙预留快速战斗。"
     title_labels = TOWER_NAMES
     task_icon = TaskIcon.FLAG
-    status_keys = ["状态", "已选难度", "救赎钥匙", "Log", "Warning", "Error"]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config["预留救赎钥匙"] = 0

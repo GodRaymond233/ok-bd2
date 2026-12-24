@@ -60,7 +60,6 @@ from src.utils.cartridge_quick_switch import (
 )
 from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
-    HOME_GACHA_OCR_REFERENCE_ROI,
     home_popup_kind,
     home_popup_target,
 )
@@ -130,7 +129,6 @@ _MISSING_HOME_FRAMES = 3
 # in. Waiting for a fresh frame avoids clicking a stale/transient OCR result.
 PVP_RANK_CONFIRM_SETTLE_SECONDS = 1.5
 PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS = 2.0
-HOME_GACHA_OCR_ROI = HOME_GACHA_OCR_REFERENCE_ROI
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
 
@@ -149,54 +147,6 @@ def _background_day(record):
 
 class PVPTask(BaseBD2Task):
     waits_for_login = True
-    status_keys = [
-        "启用",
-        "状态",
-        "当前阶段",
-        "目标倍率",
-        "PVP 结算休战",
-        "主页抽抽乐 OCR 尝试",
-        "主页亮度p95",
-        "主页抽抽乐 OCR",
-        "快速切换按钮",
-        "卡带选择页 OCR",
-        "卡带选择页 OCR 命中",
-        "战斗玩法游戏卡带 OCR",
-        "战斗玩法类别高亮",
-        "PVP 箱庭",
-        "PVP 入场特殊页面模式",
-        "PVP 入场特殊页面 OCR",
-        "PVP 箱庭感叹号",
-        "PVP 舞台",
-        "PVP 自动战斗 OCR",
-        "PVP 自动战斗点击",
-        "PVP 免费AP",
-        "PVP 后台进度",
-        "PVP 后台战报",
-        "PVP 倍率 OCR",
-        "PVP 开始战斗 OCR",
-        "PVP 战斗中 OCR",
-        "PVP 结算 OCR",
-        "PVP 结算命中",
-        "PVP 离开 OCR",
-        "PVP 离开点击",
-        "PVP 升降级确认 OCR",
-        "PVP 升降级确认",
-        "PVP 升降级确认稳定",
-        "PVP 返回主页",
-        "PVP AP不足 OCR",
-        "匹配错误",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
-    status_key_labels = {
-        "快速切换按钮": "快速切换按钮模板",
-        "PVP 箱庭": "PVP 箱庭模板",
-        "PVP 舞台": "PVP 舞台模板",
-    }
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "镜中之战"
@@ -2333,30 +2283,6 @@ class PVPTask(BaseBD2Task):
             is not False
         )
 
-    @staticmethod
-    def _screen_roi_frame(
-        frame: np.ndarray,
-        roi: tuple[int, int, int, int] | None,
-    ) -> tuple[int, int, np.ndarray]:
-        if roi is None:
-            return 0, 0, frame
-        height, width = frame.shape[:2]
-        x, y, w, h = roi
-        scale_x = width / ENTRY_REFERENCE_WIDTH
-        scale_y = height / ENTRY_REFERENCE_HEIGHT
-        left = max(0, round(x * scale_x))
-        top = max(0, round(y * scale_y))
-        right = min(width, round((x + w) * scale_x))
-        bottom = min(height, round((y + h) * scale_y))
-        return left, top, frame[top:bottom, left:right]
-
-    @staticmethod
-    def _crop_screen_reference(frame, roi: tuple[int, int, int, int] | None):
-        if roi is None:
-            return frame
-        _, _, crop = PVPTask._screen_roi_frame(frame, roi)
-        return crop
-
     def _click_client(
         self,
         x: int,
@@ -2445,7 +2371,7 @@ QUICK_PACK_TEMPLATE = TemplateSpec(
     scale_ratios=(0.95, 0.975, 1.0, 1.025, 1.05),
     min_pixel_score=0.85,
     minimum_safe_threshold=0.88,
-    # 与 SquareGoddessTask.QUICK_SWITCH_TEMPLATE 同一按钮：梦幻广场内暗色
+    # 与 cartridge_collection.QUICK_SWITCH_TEMPLATE 同一按钮：梦幻广场内暗色
     # 圆底样式在 1600x901 实机帧 zncc 最高 0.838（RPT-20260902-225925），
     # 0.85 门禁确定性误拒；同帧误检 zncc 最高 0.43，0.78 仍有足够余量。
     min_zncc_score=0.78,

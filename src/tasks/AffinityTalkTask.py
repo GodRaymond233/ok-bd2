@@ -36,8 +36,6 @@ class AffinityTalkTask(HomePageTask):
     description_text = "使用题库为指定或自动选中的服装谈心。"
     title_labels = HEADINGS
     task_icon = TaskIcon.PEOPLE
-    status_keys = ["状态", "谈心服装", "今日剩余谈心次数", "Log", "Warning", "Error"]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config.update({

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import deque
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -11,7 +10,6 @@ from src.tasks.map_trade.card_status import CardActionState, CollectionCardSelec
 from src.tasks.map_trade.collector_constants import (
     ABSORB_ACTION,
     BATTLE_ACTIONS,
-    SKILL_FAILURE_EVIDENCE_LIMIT,
     SKILL_FAILURE_TEXT_LIMIT,
     SkillExecutionResult,
 )
@@ -46,12 +44,6 @@ class Collector(SkillExecutionMixin):
         self.navigator = navigator
         self.progress = progress
         self.action_icons = ActionIconDetector(vision, recover_search_contrast=True)
-        # Keep only a small in-memory replay tail.  It is emitted when a
-        # recognition failure reaches the caller; normal successful runs do
-        # not write images or grow an on-disk directory indefinitely.
-        self._skill_failure_evidence: deque[dict[str, object]] = deque(
-            maxlen=SKILL_FAILURE_EVIDENCE_LIMIT
-        )
         self._last_skill_observations: dict[str, dict[str, object]] = {}
         self._last_skill_geometry: dict[str, object] = {}
         self._count_actions_seen: set[str] = set()
@@ -708,7 +700,6 @@ class Collector(SkillExecutionMixin):
                 ][:12],
             },
         }
-        self._skill_failure_evidence.append(evidence)
         from src.diagnostics.runtime import capture_failure_frame
 
         ledger = evidence["ledger"]
@@ -717,18 +708,9 @@ class Collector(SkillExecutionMixin):
             **{f"action_{index}": record for index, record in enumerate(ledger["records"])},
         })
         try:
-            self.task.log_warning(
-                f"地图采集：技能识别失败证据（最近{len(self._skill_failure_evidence)}条）"
-                f" {evidence}"
-            )
+            self.task.log_warning(f"地图采集：技能识别失败证据 {evidence}")
         except AttributeError:
             pass
-
-    @property
-    def skill_failure_evidence(self) -> tuple[dict[str, object], ...]:
-        """Return a copy of the bounded failure replay tail for diagnostics."""
-
-        return tuple(deepcopy(item) for item in self._skill_failure_evidence)
 
     def _status(self, key: str, value) -> None:
         try:

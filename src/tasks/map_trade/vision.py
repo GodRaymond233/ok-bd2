@@ -23,7 +23,6 @@ from src.utils.image_utils import (
     candidate_scales,
     independent_match_candidates,
     independent_pixel_valid_matches,
-    pixel_similarity,
     relative_roi_frame,
     resize_mask,
     resize_template,
@@ -42,7 +41,6 @@ from src.utils.vision_models import FrameGeometry, MatchCandidateEvidence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
-EMPTY_MATCH = MatchResult(-1.0, (0, 0), (0, 0))
 COUNT_PATTERN = re.compile(r"(?<!\d)(\d+)\s*[/：:|\-~]\s*(\d+)(?!\d)")
 # Runtime points and ROIs use the FHD client calibration. Template scaling is
 # resolved independently from each asset path by ``template_resolution``.
@@ -393,13 +391,6 @@ class Vision:
             value = max(value, spec.minimum_safe_threshold)
         return value
 
-    def click_reference(self, x: float, y: float, after_sleep: float = 0.0) -> None:
-        self.task.operate_click(
-            max(0.0, min(1.0, x / MAP_TRADE_REFERENCE.width)),
-            max(0.0, min(1.0, y / MAP_TRADE_REFERENCE.height)),
-            after_sleep=after_sleep,
-        )
-
     def click_client(
         self, point: tuple[int, int], frame_shape: tuple[int, ...], after_sleep: float = 0.0,
         *, down_time: float | None = None,
@@ -412,22 +403,6 @@ class Vision:
             after_sleep=after_sleep,
             require_fresh_target=True,
             **options,
-        )
-
-    def drag_reference(
-        self,
-        start: tuple[int, int],
-        end: tuple[int, int],
-        duration: float = 0.7,
-        after_sleep: float = 0.0,
-    ) -> None:
-        frame = self.capture()
-        height, width = frame.shape[:2]
-        self.task.drag_client(
-            self.reference_point(*start, width, height),
-            self.reference_point(*end, width, height),
-            duration=duration,
-            after_sleep=after_sleep,
         )
 
     def _load(self, spec: TemplateSpec) -> tuple[np.ndarray, np.ndarray | None]:
@@ -465,7 +440,6 @@ class Vision:
         )
         return float(np.mean(highlighted))
 
-    _pixel_similarity = staticmethod(pixel_similarity)
     _resize_template = staticmethod(resize_template)
     _resize_mask = staticmethod(resize_mask)
 
@@ -1060,56 +1034,6 @@ class Vision:
         region_mean = float(np.mean(sample_gray[active]))
         return region_mean / template_mean if template_mean > 0 else 0.0
 
-    def find_all(
-        self,
-        frame: np.ndarray,
-        spec: TemplateSpec,
-        threshold: float | None = None,
-        max_results: int = 30,
-    ) -> list[MatchResult]:
-        template, mask = self._load(spec)
-        gray = self._gray(frame)
-        frame_height, frame_width = gray.shape[:2]
-        left = top = 0
-        search = gray
-        if spec.roi is not None:
-            left, top, width, height = self.reference_roi(spec.roi, frame_width, frame_height)
-            search = gray[top : top + height, left : left + width]
-        scale = offline_template_scale(
-            spec.file_name,
-            frame_width,
-            frame_height,
-            reference_scale=spec.reference_scale,
-        )
-        scaled = self._resize_template(template, scale)
-        scaled_mask = self._resize_mask(mask, scale)
-        height, width = scaled.shape[:2]
-        if search.size == 0 or height > search.shape[0] or width > search.shape[1]:
-            return []
-        result = template_match_response(search, scaled, scaled_mask)
-        wanted = self.threshold_for(spec) if threshold is None else threshold
-        candidates = independent_pixel_valid_matches(
-            result,
-            search,
-            scaled,
-            scaled_mask,
-            template_threshold=wanted,
-            pixel_threshold=(spec.min_pixel_score or 0.0),
-            zncc_threshold=spec.min_zncc_score,
-            suppression_radius=(round(width * 0.65), round(height * 0.65)),
-            max_matches=max_results,
-        )
-        return [
-            MatchResult(
-                candidate.score,
-                (left + candidate.location[0], top + candidate.location[1]),
-                (width, height),
-                pixel_score=candidate.pixel_score,
-                zncc_score=candidate.zncc_score,
-            )
-            for candidate in candidates
-        ]
-
     def wait_template(
         self, spec: TemplateSpec, timeout: float, interval: float = 0.4
     ) -> MatchResult | None:
@@ -1337,24 +1261,6 @@ class Vision:
         text = " ".join(value for value in values if value)
         self._status(f"{name} OCR", text or "-")
         return text
-
-    def wait_ocr(
-        self,
-        patterns: Iterable[str],
-        timeout: float,
-        name: str,
-        roi: tuple[int, int, int, int] | None = None,
-        interval: float = 0.5,
-    ) -> str | None:
-        compiled = [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
-        end_at = monotonic() + max(0.0, timeout)
-        while monotonic() <= end_at:
-            text = self.ocr_text(self.capture(), name, roi)
-            normalized = self.simplify(text)
-            if any(pattern.search(normalized) for pattern in compiled):
-                return text
-            self.task.sleep(interval)
-        return None
 
     def click_ocr(
         self,

@@ -18,9 +18,9 @@ from datetime import datetime, timedelta
 from ok import Logger
 from ok.util.file import get_relative_path, read_json_file, write_json_file
 
-from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
 from src.tasks.run_history import (
     BEIJING_TZ,
+    COLLECTION_REFRESH_HOUR,
     DAILY_REFRESH_HOUR,
     activity_record_cycle,
     pvp_settlement_end_ts,

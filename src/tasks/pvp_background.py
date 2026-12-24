@@ -164,11 +164,6 @@ def recent_cartridge_state(boxes, frame_width, frame_height, template_passed=Fal
     return RecentCartridgeState(template_passed, recent, running, completed)
 
 
-def home_background_pvp_state(boxes, frame_width, frame_height):
-    state = recent_cartridge_state(boxes, frame_width, frame_height)
-    return state.recent_pvp, state.bg_running
-
-
 def format_background_progress(indicator, expected_total=None) -> str:
     if indicator.status == "completed":
         total = indicator.total or expected_total

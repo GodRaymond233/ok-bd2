@@ -109,12 +109,6 @@ NEWS_TITLE_MAX_RELATIVE_Y = 0.15
 #   H 方块   (3578,169)-(3614,207) 36x38，中心 (3596,188) -> 相对 (0.9365, 0.0870)
 # 主页同位置是「房子+齿轮」的设置按钮（相对 x 0.869~0.890），既没有 H 方块，
 # 字形也不同，所以「白方块 + 上方比它宽一倍多的白色房子」是场景界面独有的证据。
-RETURN_HOME_BADGE_RELATIVE_ROI = (0.900, 0.005, 0.990, 0.120)
-RETURN_HOME_BADGE_ICON_RELATIVE_POINT = (0.9365, 0.0537)
-RETURN_HOME_BADGE_LETTERS = ("H",)
-# 实测 2x 放大最稳：3x 时 H 被放大到超出检测框的舒适尺度，反而读不出。
-RETURN_HOME_BADGE_OCR_SCALE = 2.0
-
 # 场景返回控件改用几何判据（不依赖 OCR、不依赖模板文件）。所有尺寸都以
 # 帧高为基准做归一化，1080p / 1440p / 4K 共用同一套阈值。
 SCENE_HOME_BUTTON_RELATIVE_ROI = (0.895, 0.010, 0.995, 0.140)
@@ -266,34 +260,6 @@ def home_left_column_hits(text: object) -> int:
         ):
             hits += 1
     return hits
-
-
-def return_home_badge_hit(boxes, frame_w: int, frame_h: int) -> bool:
-    """Detect the ``H`` key badge under the scene return-home button.
-
-    The badge is a small white rounded square with a black ``H``; the OCR
-    model only reads it reliably on an upscaled local ROI, which is why the
-    caller crops ``RETURN_HOME_BADGE_RELATIVE_ROI`` instead of relying on the
-    full-frame pass. A hit means "a return control is on screen right now",
-    not "we are on the home page".
-    """
-    if not boxes or frame_w <= 0 or frame_h <= 0:
-        return False
-    left, top, right, bottom = RETURN_HOME_BADGE_RELATIVE_ROI
-    min_x, max_x = left * frame_w, right * frame_w
-    min_y, max_y = top * frame_h, bottom * frame_h
-    for box in boxes:
-        name = normalize_ocr_text(getattr(box, "name", "") or "").upper()
-        if name not in RETURN_HOME_BADGE_LETTERS:
-            continue
-        try:
-            center_x = float(box.x) + float(box.width) / 2
-            center_y = float(box.y) + float(box.height) / 2
-        except Exception:
-            continue
-        if min_x <= center_x <= max_x and min_y <= center_y <= max_y:
-            return True
-    return False
 
 
 def _scene_white_mask(crop) -> np.ndarray:

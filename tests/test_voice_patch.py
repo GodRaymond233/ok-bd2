@@ -64,7 +64,6 @@ class VoicePatchTest(unittest.TestCase):
         for target, value in (
             ("BASE_HASHES", hashes),
             ("ASSETS", self.assets),
-            ("_KNOWN_LOADERS", {hashes["winhttp.dll"]}),
             ("_KNOWN_CORES", {hashes["BepInEx/core/BepInEx.dll"]}),
             ("_KNOWN_PRELOADERS", {hashes["BepInEx/core/BepInEx.Preloader.dll"]}),
         ):
@@ -149,9 +148,6 @@ class VoicePatchTest(unittest.TestCase):
                         b"targetAssembly=BepInEx\\core\\BepInEx.Preloader.dll\n",
                     )
                     extra_patches.append(patch.object(vp, "_V3_LOADER_SHA", v3_sha))
-                    extra_patches.append(
-                        patch.object(vp, "_KNOWN_LOADERS", {vp.BASE_HASHES["winhttp.dll"], v3_sha})
-                    )
                 config = (
                     b"\xef\xbb\xbf;keep\r\n[Chainloader]\r\n"
                     b"HideManagerGameObject = false # keep\r\n"
@@ -309,13 +305,9 @@ class VoicePatchTest(unittest.TestCase):
         # Reject mismatched Doorstop v3/v4 loader paired with opposite ini schema.
         v3_bytes = b"doorstop v3 loader"
         v3_sha = vp._sha(v3_bytes)
-        v4_sha = vp.BASE_HASHES["winhttp.dll"]
         for name, data in self.files.items():
             self.put(name, data)
-        with (
-            patch.object(vp, "_V3_LOADER_SHA", v3_sha),
-            patch.object(vp, "_KNOWN_LOADERS", {v4_sha, v3_sha}),
-        ):
+        with patch.object(vp, "_V3_LOADER_SHA", v3_sha):
             self.put("winhttp.dll", v3_bytes)
             self.assertIn("不兼容", vp.inspect_voice_patch(self.root).blocked)
             self.put("winhttp.dll", self.files["winhttp.dll"])

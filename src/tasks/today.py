@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
 from src.tasks.pvp_background import BACKGROUND_STAGE, background_summary
 from src.tasks.run_history import (
+    COLLECTION_REFRESH_HOUR,
     activity_record_cycle,
     configuration_scope,
     default_store,
@@ -264,7 +264,7 @@ def _activity_substeps(enabled: bool, done: bool, store, anchor: float) -> list[
 
 def _child_substeps(
     child, task, name: str, enabled: bool, primary_done: bool, primary_record: dict | None,
-    follow, follow_name: str | None, follow_done: bool, follow_last: dict | None,
+    follow_name: str | None, follow_done: bool, follow_last: dict | None,
     store, anchor: float,
 ) -> list[dict]:
     cls_name = child.task_class.__name__
@@ -384,7 +384,7 @@ def batch_items(executor, store=None, now: float | None = None) -> list[dict]:
                 completion = None
         substeps = _child_substeps(
             child, task, name, enabled, primary_done, primary_record,
-            follow, follow_name, follow_done, follow_last, store, anchor,
+            follow_name, follow_done, follow_last, store, anchor,
         )
         if background:
             for step in substeps:

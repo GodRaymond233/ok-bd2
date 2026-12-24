@@ -351,11 +351,6 @@ def pass_right_tab_state(frame, tab_point: tuple[float, float]) -> str:
     return "absent"
 
 
-def pass_right_tab_present(frame, tab_point: tuple[float, float]) -> bool:
-    """True when the right-edge tab looks interactive rather than dark backdrop."""
-    return pass_right_tab_state(frame, tab_point) != "absent"
-
-
 def pass_list_changed(before, after) -> bool:
     """True when the left pass list area visually changed after scrolling."""
     if before is None or after is None:

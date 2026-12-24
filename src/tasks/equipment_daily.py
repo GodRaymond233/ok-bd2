@@ -15,7 +15,6 @@ EQUIPMENT_DAILY_NAME = "装备分解与精炼"
 EQUIPMENT_DAILY_OWNER = "EquipmentDailyTask"
 DISMANTLE_STEP = "分解装备一次"
 REFINE_STEP = "精炼装备一次"
-EQUIPMENT_STEPS = (DISMANTLE_STEP, REFINE_STEP)
 EQUIPMENT_MODE_KEY = "装备模式"
 DISMANTLE_MODE = "一键分解"
 ENHANCE_MODE = "一键强化并自动分解"
@@ -66,9 +65,6 @@ REFINE_GRID_ORIGIN = (718 / FHD_1080.width, 144 / FHD_1080.height)
 REFINE_GRID_SIZE = (126 / FHD_1080.width, 126 / FHD_1080.height)
 BADGE_RING_MIN_PIXELS = 60
 BADGE_CENTER_WHITE_MIN_PIXELS = 40
-REFINE_SCORE_BOUNDS = ((0.875, 0.226, 0.935, 0.292), (0.738, 0.719, 0.803, 0.775))
-# Full-frame OCR can read the upper badge's purple left wing as a separate digit.
-REFINE_SCORE_TEXT_BOUNDS = ((0.896, 0.226, 0.912, 0.292), REFINE_SCORE_BOUNDS[1])
 REFINE_MATERIAL_LABEL = r"所需材料([1-9]\d*)?"
 REFINE_MATERIAL_BOUNDS = (0.71, 0.80, 0.789, 0.874)
 # 「精炼」与消耗金币可能被 OCR 读成两个词，也可能连成一个「精炼80」。
@@ -82,49 +78,6 @@ FILTER_SCORE_17_POINT = (0.6328, 0.4357)
 
 def equipment_daily_cycle():
     return str(run_history.day_start_ts())
-
-
-def equipment_step_done(step, cycle):
-    record = run_history.default_store().stage(EQUIPMENT_DAILY_OWNER, step)
-    return record.get("state") == "done" and record.get("scope") == cycle
-
-
-def equipment_daily_done():
-    cycle = equipment_daily_cycle()
-    return all(equipment_step_done(step, cycle) for step in EQUIPMENT_STEPS)
-
-
-def equipment_ready_for_season_pass() -> bool:
-    """Require both confirmed operations, in order, from the same daily attempt."""
-    store = run_history.default_store()
-    dismantle = store.stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)
-    refine = store.stage(EQUIPMENT_DAILY_OWNER, REFINE_STEP)
-    cycle = equipment_daily_cycle()
-    if any(
-        record.get("state") != "done" or record.get("scope") != cycle
-        for record in (dismantle, refine)
-    ):
-        return False
-    before, after = dismantle["evidence"], refine["evidence"]
-    attempt = before.get("attempt")
-    return bool(
-        attempt
-        and attempt == after.get("attempt")
-        and before.get("inventory")
-        and (after.get("clicked") or after.get("remaining") or after.get("before"))
-        and dismantle.get("time", float("inf")) < refine.get("time", 0)
-    )
-
-
-class RefinementConflict(ValueError):
-    """Incompatible numeric readings on the same refinement page."""
-
-
-def refinement_value(label, readings):
-    values = sorted({value for value in readings if value is not None})
-    if len(values) > 1:
-        raise RefinementConflict(f"{label}读数冲突：{values}")
-    return values[0] if values else None
 
 
 def badge_score_numbers(screen, bounds=(0, 0, 1, 1)):
@@ -562,15 +515,6 @@ class EquipmentScreen:
         material = self.matches(REFINE_MATERIAL_LABEL, REFINE_MATERIAL_BOUNDS)
         trace, _ = self.find(r"精炼痕迹\d*", (0.08, 0.899, 0.205, 0.966))
         return bool(score and material and trace)
-
-    def refinement_score_badges(self):
-        height, width = self.frame.shape[:2]
-        for left, top, right, bottom in REFINE_SCORE_BOUNDS:
-            badge = self.frame[
-                round(top * height) : round(bottom * height),
-                round(left * width) : round(right * width),
-            ]
-            yield cv2.resize(badge, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
 
     @property
     def filter_overlay(self):

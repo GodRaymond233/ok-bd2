@@ -284,20 +284,6 @@ SANDBOX_TELEPORT_ICON = ActionIconSpec(
     evidence_min_edge=TELEPORT_ICON_EVIDENCE_MIN_EDGE,
 )
 
-# This is deliberately separate from ``ACTION_ICONS``.  The latter is the
-# generic action set used by collection and cooking; this tuple is the
-# story-sandbox HUD contract and includes the fifth teleport slot.
-SANDBOX_ACTION_ICONS = (
-    SEARCH_ICON,
-    ABSORB_ICON,
-    SUMMON_ICON,
-    SUBDUE_ICON,
-    SANDBOX_TELEPORT_ICON,
-)
-INTERACT_ICON = ActionIconSpec(
-    "交互",
-    _template("交互图标", "InteractIcoGE.png"),
-)
 COOKING_ICON = ActionIconSpec(
     "制作料理",
     _template(
@@ -316,16 +302,6 @@ def in_action_slot(center, shape) -> bool:
     x, y = center[0] / shape[1], center[1] / shape[0]
     return any(left <= x <= right and top <= y <= bottom
                for left, top, right, bottom in ACTION_SLOT_CENTER_RELATIVE_ROIS.values())
-
-
-ACTION_ICONS = (
-    SEARCH_ICON,
-    ABSORB_ICON,
-    SUMMON_ICON,
-    SUBDUE_ICON,
-    INTERACT_ICON,
-    COOKING_ICON,
-)
 
 
 class ActionIconDetector:
@@ -825,7 +801,6 @@ class ActionIconDetector:
 
 __all__ = [
     "ABSORB_ICON",
-    "ACTION_ICONS",
     "ACTION_ICON_BRIGHT_CORE_GRAY",
     "ACTION_ICON_CONSENSUS_PIXEL_FLOOR",
     "ACTION_ICON_CONSENSUS_TEMPLATE_FLOOR",
@@ -849,7 +824,6 @@ __all__ = [
     "ACTION_SLOT_SEARCH_RADII_REFERENCE",
     "COOKING_ICON",
     "COOKING_ICON_SCALE_RATIOS",
-    "INTERACT_ICON",
     "SEARCH_ICON",
     "SEARCH_ICON_TEMPLATE_SCORE",
     "SEARCH_ICON_EVIDENCE_MIN_EDGE",
@@ -860,7 +834,6 @@ __all__ = [
     "SUBDUE_ICON",
     "SUMMON_ICON",
     "SANDBOX_TELEPORT_ICON",
-    "SANDBOX_ACTION_ICONS",
     "ActionIconDetection",
     "ActionIconDetector",
     "ActionIconSpec",

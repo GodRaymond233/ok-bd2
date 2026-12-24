@@ -91,12 +91,6 @@ SAFE_RETURN_HOME_ROUNDS = 4
 
 
 class GlutalkTask(TaskVisionMixin, BaseBD2Task):
-    status_keys = [
-        "启用", "状态", "当前阶段", "格鲁TALK OCR", "页面判断", "页面判定诊断",
-        "剩余相遇", "未读消息", "可对话证据", "回复证据", "对话阶段", "完成对话数",
-        "推进点击数", "探测结果", "Log", "Warning", "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "格鲁TALK 对话"
@@ -128,7 +122,6 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             "使用跳过按钮": True,
             "自动发送回复": True,
             "点击对话选项": False,
-            "允许无证据点击推进": False,
         })
         self.config_description.update({
             "仅探测模式": (
@@ -156,10 +149,6 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 "关闭后只会点开未读会话，不会替你发送回复。"
             ),
             "点击对话选项": "对话出现选择/确认按钮时点击（默认关闭，避免误选剧情分支）。",
-            "允许无证据点击推进": (
-                "关闭时只按正面证据点击；开启后才允许无证据时点画面下半部推进。"
-                "默认保持关闭。"
-            ),
         })
         self._last_diagnostic = ""
 

@@ -95,10 +95,7 @@ from src.tasks.map_trade.navigator_constants import (
     SANDBOX_NAVIGATION_OPEN_TIMEOUT,
     SANDBOX_NAVIGATION_TELEPORT_SETTLE_SECONDS,
     SANDBOX_NAVIGATION_WALK_TIMEOUT,
-    SANDBOX_SKILL_GROUP_SWITCH_SETTLE_SECONDS,
     SANDBOX_SKILL_SELECTED_YELLOW_MIN_RATIO,
-    SANDBOX_SKILL_SLOT_1_REFERENCE_CENTER,
-    SANDBOX_SKILL_SLOT_1_RELATIVE_POINT,
     SANDBOX_SKILL_SLOT_1_SELECTED_TEMPLATE,
     SANDBOX_SKILL_SLOT_1_UNSELECTED_TEMPLATE,
     SANDBOX_SKILL_SLOT_2_SELECTED_TEMPLATE,
@@ -371,22 +368,6 @@ class SandboxNavigationMixin:
         if unselected_is_gray and not selected_is_yellow:
             return "unselected"
         return "unknown"
-
-    def _click_sandbox_skill_group_1(self) -> None:
-        """Switch to the first sandbox skill group using its calibrated center."""
-
-        self._status(
-            "箱庭技能组切换",
-            (
-                "技能组2已选中，点击技能组1预设中心"
-                f"({SANDBOX_SKILL_SLOT_1_REFERENCE_CENTER[0]}"
-                f",{SANDBOX_SKILL_SLOT_1_REFERENCE_CENTER[1]})"
-            ),
-        )
-        self.task.operate_click(
-            *SANDBOX_SKILL_SLOT_1_RELATIVE_POINT,
-            after_sleep=SANDBOX_SKILL_GROUP_SWITCH_SETTLE_SECONDS,
-        )
 
     def _wait_for_story_sandbox(
         self,
@@ -1753,26 +1734,6 @@ class SandboxNavigationMixin:
             timeout=None,
         )
 
-    def ensure_area_map(self) -> NavigationResult:
-        frame = self.vision.capture()
-        detection = self._detect_map_page_mode(frame)
-        if detection.mode.is_teleport_map:
-            return NavigationResult(
-                True,
-                ScreenState.AREA_MAP,
-                "当前传送阵地图已按视觉模式确认",
-                map_page_mode=detection.mode,
-            )
-        state = self.classify(frame)
-        if state != ScreenState.SANDBOX:
-            return NavigationResult(False, state, "不在箱庭，无法打开传送地图")
-        opened = self.open_teleport_map_from_sandbox()
-        if not opened.success:
-            return opened
-        if opened.state == ScreenState.AREA_MAP and opened.map_page_mode.is_teleport_map:
-            return opened
-        return NavigationResult(False, opened.state, "打开后未得到严格传送地图视觉模式")
-
     def _optional_match(self, frame: np.ndarray, spec: TemplateSpec) -> MatchResult | None:
         result = self.vision.match(frame, spec)
         return result if self.vision.passes(result, spec) else None
@@ -2297,19 +2258,6 @@ class SandboxNavigationMixin:
         if direction == "right":
             return context.right_arrow is None and context.left_arrow is not None
         return context.left_arrow is None and context.right_arrow is not None
-
-    def _close_area_map(self, context: AreaMapContext) -> NavigationResult:
-        if not context.map_page_mode.is_teleport_map:
-            return NavigationResult(
-                False,
-                self._screen_state_for_map_page_mode(context.map_page_mode),
-                f"非传送页面模式{context.map_page_mode.value}不允许关闭区域地图",
-                map_page_mode=context.map_page_mode,
-            )
-        return self._close_confirmed_map_page(
-            {context.map_page_mode},
-            timeout=8.0,
-        )
 
     def _confirm_collection_arrival(self, card, target) -> NavigationResult:
         header = self._collection_field_title()

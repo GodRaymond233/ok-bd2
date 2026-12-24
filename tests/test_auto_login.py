@@ -16,8 +16,8 @@ from src.interaction.BD2Interaction import InputTargetChanged
 from src.scene.BD2Scene import BD2Scene
 from src.tasks.BaseBD2Task import FrameContextUnstable, GameFrameUnavailable, HomeModalStuck
 from src.tasks.DailyBatchTask import RUN_MODE_INCOMPLETE, DailyBatchTask
+from src.tasks.DailySettlementTask import DailySettlementTask
 from src.tasks.DailyTask import DailyTask
-from src.tasks.FreeGachaTask import FreeGachaTask
 from src.tasks.login_gate import defer_until_login
 from src.tasks.trigger.AutoLoginTask import (
     BROWNDUSTX_TEMPLATE,
@@ -439,15 +439,15 @@ class AutoLoginTest(unittest.TestCase):
         login._read_home_confirmation_signals = lambda *_: (True, 2, 250, "抽抽乐")
         login.mark_logged_in = Mock()
         executor = login.executor
-        batch, cancelled, gacha = (
-            object.__new__(cls) for cls in (DailyBatchTask, DailyTask, FreeGachaTask)
+        batch, cancelled, settlement = (
+            object.__new__(cls) for cls in (DailyBatchTask, DailyTask, DailySettlementTask)
         )
-        executor.onetime_tasks = [batch, cancelled, gacha]
+        executor.onetime_tasks = [batch, cancelled, settlement]
         executor.get_task_by_class = lambda cls: login if cls is AutoLoginTask else None
         executor.current_task = login
         owners = []
         executor.enqueue_onetime_task = lambda t: owners.append((t, executor.current_task)) or True
-        for task in (gacha, cancelled, batch):
+        for task in (settlement, cancelled, batch):
             task.lock = threading.Lock()
             task._executor = executor
             task._enabled = True
@@ -467,7 +467,7 @@ class AutoLoginTest(unittest.TestCase):
         with patch("src.compat.executor_cleanup.communicate.task.emit"):
             _finish_task(executor, login, True)
             _finish_task(executor, login, True)
-        self.assertEqual([(gacha, None), (batch, None)], owners)
+        self.assertEqual([(settlement, None), (batch, None)], owners)
         self.assertEqual(RUN_MODE_INCOMPLETE, batch._take_run_mode(None))
         login.operate_click.assert_not_called()
         login.trigger_interval = 0

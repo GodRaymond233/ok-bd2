@@ -30,7 +30,6 @@ from src.tasks.BargainLevelTask import (
     POST_RECOGNITION_DELAY_SECONDS,
     BargainLevelTask,
 )
-from src.tasks.collection.cycle import CooldownStore
 from src.tasks.map_trade.calendar import (
     PURCHASE_STOCK_REFRESH_HOUR,
     SALE_PRICE_REFRESH_HOUR,
@@ -271,8 +270,6 @@ class ProgressTest(unittest.TestCase):
                     self.assertFalse(store.arm_action(*addr))
                 self.assertEqual(2, store.pending_count())
                 active_keys = set(store.state.action_records)
-                cooldown = CooldownStore(progress=store)
-                cooldown.mark_complete("Story_02", now=ledger.now)
                 store.mark_cooking_recipe_complete(DEFAULT_RECIPES[0])
                 store.mark_depleted_today()
                 ledger.now += timedelta(seconds=1)
@@ -289,10 +286,6 @@ class ProgressTest(unittest.TestCase):
                 self.assertEqual(not weekly, store.weekly_action_complete(*role, "召集"))
                 self.assertFalse(store.weekly_action_complete(*role, "压制"))
                 self.assertEqual(not weekly, store.cooking_recipe_complete(DEFAULT_RECIPES[0]))
-                available, _ = CooldownStore(progress=store).check_available(
-                    "Story_02", now=ledger.now
-                )
-                self.assertEqual(weekly, available)
                 self.assertEqual(not weekly, store.state.card_visually_complete("Q_ep2"))
                 self.assertFalse(store.state.card_visually_complete("Q_ep2", ("吸收", "召集")))
                 self.assertEqual(set() if weekly else {"battle_area_1"},

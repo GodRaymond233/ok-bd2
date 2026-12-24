@@ -86,29 +86,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
     waits_for_login = True
     """Consume rice/torches through the unified 每日结算 page, then claim rewards."""
 
-    status_keys = [
-        "启用",
-        "状态",
-        "每日结算页面",
-        "每日结算米饭",
-        "每日结算火把",
-        "每日结算双倍角标",
-        "每日结算米饭策略",
-        "每日结算米饭次数",
-        "每日结算圣石库存",
-        "每日结算目标圣石",
-        "每日结算圣石难度",
-        "每日结算火把次数",
-        "每日结算一键进行",
-        "每日结算消耗核对",
-        "每日结算返回主页",
-        "每日结算 OCR 阈值",
-        "每日结算错误",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._init_vision_state()

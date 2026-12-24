@@ -723,7 +723,8 @@ class StoryBadgeGridTest(unittest.TestCase):
             return_value=NavigationResult(True, ScreenState.SANDBOX),
         )
 
-        self.assertTrue(navigator.select_card("Q_sp20").success)
+        located = navigator._locate_story_card("Q_sp20")
+        self.assertTrue(navigator._enter_located_story_card(located).success)
         navigator.vision.click_client.assert_called_once_with(
             (1329, 704),
             frame.shape,

@@ -16,7 +16,6 @@ __all__ = [
 # remains an independent concern handled by ``template_resolution``.
 MAP_TRADE_REFERENCE = FHD_1080
 MERCHANT_CARD_ID = "Q_sp6"
-PINNED_CARD_IDS = frozenset({"Q_sp6", "Q_sp18", "Q_sp20"})
 COLLECTION_ACTION_NAMES = frozenset({"吸收", "召集", "压制"})
 
 

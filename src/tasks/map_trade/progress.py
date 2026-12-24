@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Callable, Iterable
 from uuid import uuid4
 
-from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
 from src.tasks.map_trade.data import SHOP_PURCHASE_REFERENCES
 from src.tasks.map_trade.models import (
     ABSORB_ONLY_VERIFIED_CARD_IDS,
@@ -23,6 +22,7 @@ from src.tasks.map_trade.models import (
     collection_action_name,
     collection_action_policy,
 )
+from src.tasks.run_history import COLLECTION_REFRESH_HOUR
 
 UTC_PLUS_8 = timezone(timedelta(hours=8), name="UTC+8")
 # Version 3 introduced role-specific weekly cards.  Version 4 added the
@@ -1903,12 +1903,6 @@ class ProgressStore:
 
     def favorite_card_complete(self, shop_id: str) -> bool:
         return shop_id in self._require_state().completed_favorite_cards
-
-    def mark_cooking_complete(self) -> None:
-        state = self._require_state()
-        state.cooking_week = state.weekly_key
-        state.cooking_recipes = list(DEFAULT_RECIPES)
-        self.save()
 
     def mark_cooking_recipe_complete(self, recipe: str) -> bool:
         recipe = str(recipe)

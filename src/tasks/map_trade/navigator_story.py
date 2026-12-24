@@ -2315,21 +2315,6 @@ class StoryCardNavigationMixin:
         assert confirmed_frame is not None
         return confirmed_frame, confirmed
 
-    def select_card(self, card_id: str) -> NavigationResult:
-        """Locate, recheck and click one cartridge, then confirm its field page.
-
-        Args:
-            card_id: A supported story, character or event cartridge identifier.
-
-        Returns:
-            The confirmed navigation state, or a failed result with its reason.
-            Task cancellation and executor shutdown propagate to the caller.
-        """
-        located = self._locate_story_card(card_id)
-        if isinstance(located, NavigationResult):
-            return located
-        return self._enter_located_story_card(located)
-
     def select_collection_card(
         self,
         card_id: str,

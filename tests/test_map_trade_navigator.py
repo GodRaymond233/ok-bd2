@@ -286,10 +286,6 @@ class NavigationImageTest(unittest.TestCase):
         )
         without_ten = tuple(item for item in EVENT_ROW_BADGE_SPECS if item[0] != 10)
         self.assertIsNone(character_row_badges.rank_badges_at(before, (154, 896), row, without_ten))
-        self.assertIsNotNone(character_row_badges.find_badge_in_row(before, 13, row))
-        duplicate = before.copy()
-        duplicate[882:911, 858:887] = duplicate[882:911, 678:707]
-        self.assertIsNone(character_row_badges.find_badge_in_row(duplicate, 13, row))
 
     def test_event_playing_identity_requires_calibration_unique_bar_and_consistent_binding(self):
         row = CartridgeRow(833 / 1080)
@@ -478,13 +474,12 @@ class NavigationImageTest(unittest.TestCase):
 
         from src.tasks.BaseBD2Task import BaseBD2Task
         from src.tasks.PVPTask import PVPTask
-        from src.tasks.SquareGoddessTask import SquareGoddessTask
 
         engine = ONNXPaddleOcr(use_angle_cls=False, use_npu=False, use_openvino=True)
         source = load_bgr(
             Path(__file__).parent / "fixtures/map_trade/video_fhd/field_retreat_confirm.png",
         )
-        for task_type in (BaseBD2Task, PVPTask, SquareGoddessTask):
+        for task_type in (BaseBD2Task, PVPTask):
             task = object.__new__(task_type)
             task._executor = SimpleNamespace(
                 paused=False,

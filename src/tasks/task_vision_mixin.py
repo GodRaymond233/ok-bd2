@@ -34,7 +34,6 @@ LOADING_TEMPLATE = TemplateSpec(
 class TaskVisionMixin:
     def _init_vision_state(self) -> None:
         self._templates: dict[str, np.ndarray] = {}
-        self._template_masks: dict[str, np.ndarray | None] = {}
         self._missing_template_names: set[str] = set()
         self._match_error_names: set[str] = set()
         self._match_pause_until = 0.0

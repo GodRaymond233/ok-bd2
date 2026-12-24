@@ -24,7 +24,7 @@ from src.diagnostics.service import DiagnosticsManager
 from src.task_guides import GUIDE_ROOT, GUIDES
 from src.tasks.quick_hunt_plan import LEGACY_KEYS, PLAN_KEY, load_book
 from src.ui.quick_hunt_plan_editor import QuickHuntPlanDialog
-from src.ui.task_dialogs import GuideDialog, TradeInventoryDialog
+from src.ui.task_dialogs import GuideDialog
 
 
 class NativeWidgetsTest(unittest.TestCase):
@@ -1240,14 +1240,6 @@ class NativeWidgetsTest(unittest.TestCase):
             str(GUIDE_ROOT.parent / "images/usage/trade-warehouse.png")
         ))
         self.assertFalse(image.isNull())
-        data = {"days": ["今日", "前日"], "comparison_day": "前日",
-                "items": [{"name": "苹果", "quantity": 5, "quantity_change": 2}]}
-        with patch("src.ui.task_dialogs.read_inventory_report", return_value=data) as read:
-            dialog = TradeInventoryDialog()
-            self.addCleanup(dialog.deleteLater)
-            self.assertEqual("+2", dialog.table.item(0, 2).text())
-            dialog.days.setCurrentIndex(1)
-            read.assert_called_with("前日")
         parent = QWidget()
         self.addCleanup(parent.deleteLater)
         wait = StarterWaitDialog(parent)

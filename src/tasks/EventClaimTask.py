@@ -38,10 +38,6 @@ class EventClaimTask(HomePageTask):
     description_text = "检查活动红点并领取已完成的活动奖励。"
     title_labels = ("活动", "活動")
     task_icon = TaskIcon.CERTIFICATE
-    status_keys = [
-        "状态", "当前活动", "活动领奖", "免费转盘", "待检查活动", "Log", "Warning", "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config["领取免费转盘"] = False

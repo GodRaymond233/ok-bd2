@@ -29,7 +29,6 @@ from src.compat.windows_graphics import WGC_MIN_CAPTURE_SIZE, enable_windows_10_
 from src.compat.windows_hwnd import enable_signed_hwnd_compat
 from src.game_path import CLIENT_GAME_IDS, calculate_pc_exe_path, default_launch_client
 from src.interaction.BD2Interaction import BD2Interaction
-from src.process_feature import process_feature
 from src.telemetry import TELEMETRY_OPTION, TELEMETRY_OPTION_DESCRIPTION
 from src.ui.task_icons import DAILY_COLOR, FAILURE_PROMPT_OPTION, GROUPS
 
@@ -215,7 +214,6 @@ config = {
         "default_horizontal_variance": 0.002,
         "default_vertical_variance": 0.002,
         "default_threshold": 0.7,
-        "feature_processor": process_feature,
     },
     "template_tab": {
         "generate_label_enum": True,

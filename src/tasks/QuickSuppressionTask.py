@@ -34,20 +34,6 @@ NEW_CARTRIDGE_NOTICE = "立刻前往探索告示板"
 
 
 class QuickSuppressionTask(BaseBD2Task):
-    status_keys = [
-        "启用",
-        "状态",
-        "刷几号位",
-        "当前阶段",
-        "完成循环数",
-        "loading 出现",
-        "loading 消失",
-        "卡带确认 OCR",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "刷压制等级"

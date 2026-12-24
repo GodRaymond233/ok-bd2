@@ -1,21 +1,17 @@
-import sqlite3
 from functools import partial
 
 from ok import og
-from ok.ui.qt.kit import Button, ComboBox, Label, Table, theme
+from ok.ui.qt.kit import Button, ComboBox, Label, theme
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QHeaderView,
-    QTableWidgetItem,
     QTextBrowser,
     QVBoxLayout,
 )
 
 from src.task_guides import GUIDE_ROOT, GUIDES
 from src.tasks.quick_hunt_plan import PLAN_KEY
-from src.tasks.TradeInventoryTask import read_inventory_report
 from src.ui.hide_config_rows import mark_hidden_config_keys
 from src.ui.quick_hunt_plan_editor import QuickHuntPlanDialog
 
@@ -37,44 +33,6 @@ class GuideDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(browser)
         theme.install(self)
-
-
-class TradeInventoryDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("跑商库存")
-        self.resize(650, 460)
-        layout = QVBoxLayout(self)
-        self.days = ComboBox()
-        self.summary = Label()
-        self.table = Table(0, 3)
-        self.table.setHorizontalHeaderLabels(["商品", "库存", "较前次变化"])
-        self.table.setEditTriggers(Table.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        for widget in (self.days, self.summary, self.table):
-            layout.addWidget(widget)
-        self.refresh()
-        self.days.currentTextChanged.connect(self.refresh)
-        theme.install(self)
-
-    def refresh(self, day=""):
-        try:
-            report = read_inventory_report(day or None)
-        except (OSError, ValueError, sqlite3.Error) as error:
-            self.table.setRowCount(0)
-            self.summary.setText(f"库存读取失败：{error}")
-            return
-        if not self.days.count():
-            self.days.addItems(report["days"])
-        comparison = report["comparison_day"]
-        self.summary.setText(f"对比日期 {comparison}" if comparison else
-                             ("首次盘点" if report["items"] else "暂无库存盘点记录"))
-        self.table.setRowCount(len(report["items"]))
-        for row, item in enumerate(report["items"]):
-            change = item["quantity_change"]
-            for col, value in enumerate((item["name"], str(item["quantity"]),
-                                         "—" if change is None else f"{change:+d}")):
-                self.table.setItem(row, col, QTableWidgetItem(value))
 
 
 class ResolutionDialog(QDialog):
@@ -129,14 +87,10 @@ def install_task_actions(executor):
             task.config_type["使用指南"] = {
                 "type": "button", "callback": partial(open_dialog, GuideDialog, (guide,)),
             }
-        if name in {"QuickHuntTask", "DailySettlementTask"}:
+        if name == "DailySettlementTask":
             task.config_type[PLAN_KEY] = {"hidden": True}
             task.config_type["编辑刷取方案"] = {
                 "type": "button",
                 "callback": partial(open_dialog, QuickHuntPlanDialog, (task.config, task)),
-            }
-        if name == "MapTradeTask":
-            task.config_type["查看库存"] = {
-                "type": "button", "callback": partial(open_dialog, TradeInventoryDialog, ()),
             }
         mark_hidden_config_keys(task)

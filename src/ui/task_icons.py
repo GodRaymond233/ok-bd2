@@ -30,7 +30,7 @@ GROUPS = {
         "EventQuickBattlePreviewTask": "group-lab-event", "ArcadeBrowseTask": "dev-arcade",
         "TowerSweepTask": "dev-tower-sweep", "DoomBookTask": "dev-doom-book",
         "AffinityTalkTask": "dev-affinity-talk", "GearRefineTask": "dev-gear-refine",
-        "CloseGameTask": "dev-close-game", "TradeInventoryTask": "dev-trade-inventory",
+        "CloseGameTask": "dev-close-game",
     }),
     "测试": ("page-tests", {"light": "#4E6377", "dark": "#A2B4C6"}, {
         "BD2MouseClickInputTestTask": "dev-mouse-click",

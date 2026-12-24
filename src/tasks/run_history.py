@@ -27,13 +27,11 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 from ok import Logger
 from ok.util.file import get_relative_path, read_json_file, write_json_file
 
 from src.tasks.BaseBD2Task import task_info_snapshot
-from src.tasks.collection.cycle import COLLECTION_REFRESH_HOUR
 
 logger = Logger.get_logger(__name__)
 
@@ -41,6 +39,7 @@ logger = Logger.get_logger(__name__)
 BEIJING_TZ = timezone(timedelta(hours=8))
 DAILY_REFRESH_HOUR = 4
 ACTIVITY_REFRESH_HOUR = 8
+COLLECTION_REFRESH_HOUR = 8
 
 STORE_VERSION = 1
 RETIRED_STAGE_LIMIT = 64
@@ -167,27 +166,6 @@ def run_state(task, info=None) -> str:
     if not is_successful_run(info):
         return "fail"
     return "done"
-
-
-def contains_joined_name(joined: Any, name: str) -> bool:
-    """Boundary-aware membership test for '、'-joined info lists.
-
-    Child names may themselves contain '、' (e.g. 公会、小屋、酒馆), so plain
-    split('、') corrupts them.  Elements of these lists are always whole
-    config keys, so an exact substring bounded by start/end or '、' is a
-    reliable membership test.
-    """
-    if not isinstance(joined, str) or not name:
-        return False
-    start = joined.find(name)
-    while start >= 0:
-        end = start + len(name)
-        before_ok = start == 0 or joined[start - 1] == "、"
-        after_ok = end == len(joined) or joined[end] == "、"
-        if before_ok and after_ok:
-            return True
-        start = joined.find(name, start + 1)
-    return False
 
 
 class RunHistoryStore:

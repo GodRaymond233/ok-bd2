@@ -7,12 +7,12 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from src.tasks.BaseBD2Task import green_mask_from_template
 from src.tasks.map_trade import action_icons, collector_constants, navigator_constants
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import (
     crop_relative,
+    green_mask_from_template,
     masked_zncc,
     pixel_similarity,
     stabilize_template_match,
@@ -151,22 +151,17 @@ class OcrUtilsTest(unittest.TestCase):
         from ok.task.exceptions import TaskDisabledException
 
         from src.tasks.BargainLevelTask import BargainLevelTask
-        from src.tasks.FreeGachaTask import FreeGachaTask
         from src.tasks.map_trade.vision import Vision
         from src.tasks.PVPTask import PVPTask
         from src.tasks.QuickSuppressionTask import QuickSuppressionTask
-        from src.tasks.SquareGoddessTask import SquareGoddessTask
         from src.tasks.task_vision_mixin import TaskVisionMixin
         from src.tasks.trigger.AutoLoginTask import AutoLoginTask
 
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         boundaries = (
             (BargainLevelTask._ocr_text, {"name": "取消"}),
-            (FreeGachaTask._gacha_ocr_boxes, {"name": "取消"}),
             (PVPTask._bd2_ocr_boxes, {"name": "取消"}),
             (QuickSuppressionTask._ocr_text, {"name": "取消"}),
-            (SquareGoddessTask._bd2_ocr_boxes, {"name": "取消"}),
-            (SquareGoddessTask._observe_goddess_navigation, {}),
             (TaskVisionMixin._ocr_labels, {"name": "取消"}),
             (TaskVisionMixin._ocr_text, {"name": "取消"}),
             (AutoLoginTask._login_page_ocr, {}),

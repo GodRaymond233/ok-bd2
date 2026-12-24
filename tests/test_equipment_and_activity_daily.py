@@ -26,7 +26,6 @@ from src.tasks.equipment_daily import (
     REFINE_STEP,
     EquipmentScreen,
     dismantle_grade_points,
-    equipment_ready_for_season_pass,
 )
 from src.tasks.EquipmentDailyTask import EquipmentDailyTask
 from src.tasks.QuickSuppressionTask import (
@@ -1134,29 +1133,11 @@ class EquipmentFlowTest(unittest.TestCase):
                 self.assertEqual(after.scored_gear()[1][1], clicks[3].args)
                 self.assertEqual(1, task._record_step.call_count)
 
-    def test_pass_gate_requires_actual_dismantling_before_refinement_in_same_round(self):
+    def test_legacy_refinement_evidence_reconciles(self):
         task = self.task()
-        scope = "1.0"
-        with patch("src.tasks.equipment_daily.equipment_daily_cycle", return_value=scope):
-            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="a")
-            task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="a")
-            self.assertFalse(equipment_ready_for_season_pass())
-            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="b")
-            self.assertFalse(equipment_ready_for_season_pass())
-            task._record_step(DISMANTLE_STEP, scope, "done", {"skipped": True}, attempt="b")
-            self.assertFalse(equipment_ready_for_season_pass())
-            task._record_step(DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="c")
-            task._record_step(REFINE_STEP, scope, "done", {"clicked": True}, attempt="c")
-            self.assertTrue(equipment_ready_for_season_pass())
-            # 兼容升级前同日旧格式记录（remaining / before）。
-            for legacy in ({"remaining": [100, 200]}, {"before": [130, 280]}):
-                with self.subTest(legacy=legacy):
-                    self.assertTrue(task._reconcile_submission(REFINE_STEP, legacy))
-                    task._record_step(
-                        DISMANTLE_STEP, scope, "done", {"inventory": [99, 500]}, attempt="d",
-                    )
-                    task._record_step(REFINE_STEP, scope, "done", legacy, attempt="d")
-                    self.assertTrue(equipment_ready_for_season_pass())
+        for legacy in ({"remaining": [100, 200]}, {"before": [130, 280]}):
+            with self.subTest(legacy=legacy):
+                self.assertTrue(task._reconcile_submission(REFINE_STEP, legacy))
 
     def test_pending_dismantle_requires_result_and_inventory_delta_before_refinement(self):
         task = self.task()

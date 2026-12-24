@@ -12,14 +12,6 @@ from src.tasks.map_trade.trader_cartridge import ShopCartridgeNavigationMixin
 from src.tasks.map_trade.trader_constants import (
     BUY_CONFIRM_DIALOG_REGION,
     CALENDAR_DIR,
-    SHOP_CARTRIDGE_RECOGNITION_REGION,
-    SHOP_CARTRIDGE_SCROLL_POINT,
-    SHOP_CARTRIDGE_SCROLL_REGION,
-    STAR_PIXEL_THRESHOLD,
-    STAR_POST_CLICK_DELAY,
-    STAR_ROI_HALF_SIZE_X,
-    STAR_ROI_HALF_SIZE_Y,
-    STAR_TEMPLATE_THRESHOLD,
 )
 from src.tasks.map_trade.trader_cooking import CookingFlowMixin
 from src.tasks.map_trade.trader_pricing import PriceDiscoveryMixin
@@ -28,14 +20,6 @@ from src.tasks.map_trade.vision import Vision
 
 __all__ = [
     "BUY_CONFIRM_DIALOG_REGION",
-    "SHOP_CARTRIDGE_RECOGNITION_REGION",
-    "SHOP_CARTRIDGE_SCROLL_POINT",
-    "SHOP_CARTRIDGE_SCROLL_REGION",
-    "STAR_PIXEL_THRESHOLD",
-    "STAR_POST_CLICK_DELAY",
-    "STAR_ROI_HALF_SIZE_X",
-    "STAR_ROI_HALF_SIZE_Y",
-    "STAR_TEMPLATE_THRESHOLD",
 ]
 
 

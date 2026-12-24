@@ -334,15 +334,6 @@ def calculate_pc_exe_path(running_path: str | os.PathLike[str] | None) -> str:
     return resolve_launcher_exe_path(running_path)
 
 
-def seed_device_manager_game_path(device_manager, env: dict[str, str] | None = None) -> str:
-    """Seed a direct game path for diagnostics; normal startup seeds the Starter."""
-    path = resolve_game_exe_path(env=env)
-    if path and getattr(device_manager, "config", None) is not None:
-        if device_manager.config.get("pc_full_path") != path:
-            device_manager.config["pc_full_path"] = path
-    return path
-
-
 def seed_device_manager_launch_path(device_manager, env: dict[str, str] | None = None) -> str:
     path = resolve_launcher_exe_path(env=env)
     if path and getattr(device_manager, "config", None) is not None:

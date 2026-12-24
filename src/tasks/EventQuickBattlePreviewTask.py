@@ -17,8 +17,6 @@ class EventQuickBattlePreviewTask(HomePageTask):
     title = "赛季活动快速战斗预览"
     description_text = "打开当前活动关卡的快速战斗弹窗。"
     task_icon = TaskIcon.CALENDAR
-    status_keys = ["状态", "活动关卡", "Log", "Warning", "Error"]
-
     @staticmethod
     def _dialog(labels):
         texts = {text for text, x, y, _ in labels if .25 < x < .75 and .12 < y < .88}

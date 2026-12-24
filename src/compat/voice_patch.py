@@ -161,10 +161,6 @@ BASE_HASHES = {
     ),
 }
 _V3_LOADER_SHA = "cf9dd372ca0ddbe01153502c49f8f756197bb260001792fe766f6c0242dc7fc0"
-_KNOWN_LOADERS = {
-    BASE_HASHES["winhttp.dll"],
-    _V3_LOADER_SHA,
-}
 _KNOWN_CORES = {
     BASE_HASHES["BepInEx/core/BepInEx.dll"],
     "2674d3aecf3097bee817abe7e8bbcc42bf583df51402069d5fcd4fbed55017ce",

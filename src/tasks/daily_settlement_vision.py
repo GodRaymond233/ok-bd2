@@ -18,9 +18,6 @@ import numpy as np
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.top_banner import top_banner_present
 
-REFERENCE_WIDTH = 1920
-REFERENCE_HEIGHT = 1080
-
 # 主页左列第二行第一格：旧版「经营管理」，现在就是「每日结算」。
 SETTLEMENT_ENTRY_REFERENCE_POINT = (165, 260)
 BACK_POINT = (0.09, 0.046)
@@ -40,7 +37,6 @@ MIN_X = 0.554
 PLUS_TEN_X = 0.75
 PLUS_X = 0.876
 COUNT_X = (0.665, 0.728)
-ACTION_OFFSET_Y = 0.042
 
 STONE_ORDER = ("火", "水", "风", "光", "暗")
 STONE_CAVES = {
@@ -58,8 +54,6 @@ KEEP_DIFFICULTY = "保持游戏当前"
 HIGHEST = "最高已解锁"
 KEEP_STAGE = "保持当前选择"
 STONE_DIFFICULTIES = ("极难", "困难", "中游")
-LOCK_PHRASE = "消灭该难度的首领后即可进行"
-LOCK_KEYWORD = "消灭该难度"
 
 # 圣石设置弹窗右上角五个固定库存槽，依次为火、水、风、光、暗。
 STONE_STOCK_ROI = (0.881, 0.068, 0.95, 0.272)
@@ -69,12 +63,10 @@ STONE_STOCK_Y_TOLERANCE = 0.014
 STONE_STOCK_MIN_PIXEL_VALUE = 110
 STONE_MAX_AMOUNT = 2_000_000
 
-REWARD_KEYWORDS = ("REWARD", "点击画面即可返回", "获得")
 SETTLEMENT_KEYWORD = "一键进行"
 TITLE_KEYWORD = "每日结算"
 
 _AMOUNT_RE = re.compile(r"^([0-9][0-9,]*)$")
-_PAIR_RE = re.compile(r"^([0-9][0-9,]*)/([0-9][0-9,]*)$")
 # 顶部资源栏的「当前/上限」：上限随版本/活动变化（180/60、90/120…），不写死取值，
 # 只排除截断或粘连造成的不可能分母（0/0、180/1、180/1806）。
 _TOP_BAR_PAIR_RE = re.compile(r"([0-9][0-9,.]*)/([0-9][0-9,.]*)")
@@ -105,17 +97,6 @@ def free_resource_pairs(text: str) -> list[tuple[int, int]]:
 def clean_sublabel(text: str) -> str:
     """Compare stage names independently of OCR punctuation and list numbering."""
     return re.sub(r"^\d+", "", "".join(char for char in text if char.isalnum()))
-
-
-def parse_balance_pair(text) -> tuple[int, int] | None:
-    """Read a ``当前/上限`` resource pair such as ``0/180``."""
-    match = _PAIR_RE.fullmatch(normalize_ocr_text(text))
-    if not match:
-        return None
-    return (
-        int(match.group(1).replace(",", "")),
-        int(match.group(2).replace(",", "")),
-    )
 
 
 def parse_count(text) -> int | None:
@@ -460,14 +441,6 @@ class SettlementScreen:
         values = self.resource_balances()
         return (values["rice"], values["torch"]) if values is not None else None
 
-    def torch_balance(self):
-        pairs = [
-            current
-            for text, _ in self._top_bar_labels()
-            for current, _ in free_resource_pairs(text)
-        ]
-        return pairs[1] if len(pairs) == 2 else None
-
     _MODAL_TITLE_ROI = (0.38, 0.18, 0.62, 0.48)
     _MODAL_TITLE_SEP = r"[·•・.。,，、:：\-]?"
 
@@ -542,24 +515,6 @@ class SettlementScreen:
             "首领" in text or "消灭该难度" in text
             for text, _, _ in self.labels_in((0.45, y - 0.027, 0.70, y + 0.027))
         )
-
-    def modal_resource(self):
-        """Read the unobscured foreground free/reserve pair, including merged OCR boxes."""
-        row = self.modal_name
-        if not row:
-            return None
-        value = "".join(
-            text
-            for text, _, _ in sorted(
-                self.labels_in((0.835, 0.025, 0.94, 0.065)), key=lambda item: item[1]
-            )
-        )
-        m = re.fullmatch(r"(\d+)/(\d+)[|丨]?[+]([\d,]+(?:\.\d+)?[km]?)", value)
-        if not m or int(m[2]) not in _FREE_CAP_RANGE:
-            return None
-        reserve = m[3].replace(",", "")
-        factor = {"k": 1000, "m": 1000000}.get(reserve[-1], 1)
-        return int(m[1]), round(float(reserve.rstrip("km")) * factor)
 
     @property
     def reward_dismiss(self):

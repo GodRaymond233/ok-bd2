@@ -40,13 +40,6 @@ def _offline_template_group(template_path: str | Path) -> str:
     return "image" if is_image_asset else "root"
 
 
-def offline_template_reference_resolution(
-    template_path: str | Path,
-) -> tuple[int, int]:
-    """Return the source-screen resolution represented by an offline template."""
-    return OFFLINE_TEMPLATE_REFERENCE_RESOLUTIONS[_offline_template_group(template_path)]
-
-
 def offline_template_requires_green_mask(template_path: str | Path) -> bool:
     """Return whether a template is marked as green-screen by its folder."""
     folded = _offline_template_parts(template_path)

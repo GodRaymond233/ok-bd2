@@ -96,7 +96,6 @@ class BackupDialog(QDialog):
         self.setWindowTitle(tr("配置备份与恢复"))
         self.setFixedWidth(self.WIDTH)
         self.worker = None
-        self.report = None
         self.ready = False
         self.cleanup_ready = False
         self.store = None
@@ -299,7 +298,6 @@ class BackupDialog(QDialog):
             return
         self.ready = False
         self.cleanup_ready = False
-        self.report = None
         self.cleanup_card.hide()
         status_override: tuple[str, str] | None = None
 
@@ -329,7 +327,6 @@ class BackupDialog(QDialog):
 
         try:
             report = inspect_legacy_electron(self.working)
-            self.report = report
             has_items = bool(report.items)
             blocked = any(item.blocked for item in report.items)
             self.cleanup_card.setVisible(has_items)
@@ -356,7 +353,6 @@ class BackupDialog(QDialog):
                     )
             self.cleanup_ready = has_items and not blocked
         except (OSError, ValueError, RuntimeError) as error:
-            self.report = None
             self.cleanup_card.hide()
             self.cleanup_ready = False
             if status_override is None:

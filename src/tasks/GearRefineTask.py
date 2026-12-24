@@ -13,8 +13,6 @@ class GearRefineTask(HomePageTask):
     description_text = "在已选装备的精炼分数页逐次提交并核对精炼。"
     title_labels = ("精炼装备分数",)
     task_icon = TaskIcon.SETTING
-    status_keys = ["状态", "精炼材料消耗", "Log", "Warning", "Error"]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config["单次精炼材料上限"] = 80

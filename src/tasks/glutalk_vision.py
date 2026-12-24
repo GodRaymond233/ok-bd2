@@ -25,9 +25,6 @@ import numpy as np
 from src.utils.image_utils import relative_roi_frame
 from src.utils.ocr_utils import normalize_ocr_text
 
-REFERENCE_WIDTH = 1920
-REFERENCE_HEIGHT = 1080
-
 # Home-screen left icon column. Real OCR merges "经营管理格鲁TALK" into ONE box
 # whose center points at 经营管理 (~0.171); the 格鲁TALK icon sits near 0.205.
 HOME_ENTRY_ALIASES = ("格鲁talk", "格鲁talk入口", "格鲁菲talk", "talk")
@@ -49,10 +46,6 @@ LIST_PAGE_MIN_HITS = 2
 # Only words that cannot come from the global bottom navigation bar.
 DIALOGUE_KEYWORDS = (
     "跳过", "skip", "点击继续", "自动播放", "continue", "tap",
-)
-EXHAUSTED_KEYWORDS = (
-    "次数已用尽", "今日已用完", "今日次数", "0/3", "没有可对话", "全部完成",
-    "无可进行", "明日", "已全部阅读", "剩余相遇0", "今日的剩余相遇0",
 )
 POPUP_KEYWORDS = (
     "获得物品", "获得奖励", "获得道具", "点击画面即可返回", "奖励获得",
@@ -350,12 +343,6 @@ def classify_talk_page(text: object) -> TalkView:
             inner_hits + list_hits,
         )
     return TalkView("unknown", "未命中列表页/对话页任何关键词")
-
-
-def is_exhausted(text: object) -> bool:
-    if _REMAINING_RE.search(str(text)):
-        return remaining_encounters(text) == 0
-    return bool(matched_keywords(text, EXHAUSTED_KEYWORDS))
 
 
 def available_task_point(

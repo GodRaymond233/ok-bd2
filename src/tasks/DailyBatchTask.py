@@ -96,21 +96,6 @@ class DailyBatchTask(BaseTask):
     waits_for_login = True
     """Run the selected home-to-home daily tasks in a fixed safe order."""
 
-    status_keys = [
-        "启用",
-        "状态",
-        "运行模式",
-        "当前子任务",
-        "后台等待",
-        "完成",
-        "失败",
-        USER_ACTION_KEY,
-        "失败原因",
-        "跳过",
-        "Log",
-        "Warning",
-        "Error",
-    ]
     child_tasks = DAILY_BATCH_CHILDREN
 
     def __init__(self, *args, **kwargs):

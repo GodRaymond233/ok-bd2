@@ -207,16 +207,6 @@ def describe_steps(steps):
     )
 
 
-def describe_plan(plan):
-    return "\n".join(
-        [f"{CONDITIONS[r['condition']]}：{describe_steps(r['steps'])}" for r in plan["rules"]]
-        + [
-            f"其他情况：{describe_steps(plan['fallback'])}",
-            f"保留免费米饭：{plan.get('reserve', 0)}",
-        ]
-    )
-
-
 def step_count(item, rice, reserve=0):
     count = max(0, rice - reserve) // RICE_PER_HUNT
     if item["mode"] == "count":

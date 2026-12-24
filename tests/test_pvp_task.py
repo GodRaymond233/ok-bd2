@@ -31,7 +31,6 @@ from src.tasks.pvp_background import (
     RecentCartridgeState,
     can_claim_background,
     format_background_progress,
-    home_background_pvp_state,
     is_mirror_wars_repeat_result,
     parse_background_indicator,
     stop_auto_battle_cancel_point,
@@ -63,7 +62,6 @@ from src.tasks.PVPTask import (
     TEMPLATE_DIR,
     PVPTask,
 )
-from src.tasks.SquareGoddessTask import SquareGoddessTask
 from src.utils import task_vision
 from tests.helpers import FakeClock
 from tests.test_daily_settlement import box, screen
@@ -127,7 +125,7 @@ class RecentCartridgeTest(unittest.TestCase):
                 self.assertEqual(expected_attempts, task._click_template_until.call_count)
 
     def make_task(self, screens, *, size=(1920, 1080), recent_pvp=False):
-        task = object.__new__(SquareGoddessTask)
+        task = object.__new__(BaseBD2Task)
         task._executor = SimpleNamespace(method=SimpleNamespace(width=size[0], height=size[1]),
                                          get_task_by_class=lambda _: None)
         task.info_set = Mock()
@@ -227,7 +225,6 @@ class RecentCartridgeTest(unittest.TestCase):
         handled = CartridgeSpecialPageResult.HANDLED
         for cls in (
             PVPTask,
-            SquareGoddessTask,
             MapTradeTask,
             MapCollectionTask,
             BD2MapCollectionProbeTask,
@@ -341,23 +338,6 @@ class RecentCartridgeTest(unittest.TestCase):
             self.assertEqual(clicks, len(self.clicks))
 
     def test_background_home_hints_block_entry_and_pending_work_waits_before_click(self):
-        labels = [box("MIRROR", .79, .88), box("WARS", .79, .90),
-                  box("自动战斗中", .88, .92)]
-        self.assertEqual((True, True), home_background_pvp_state(labels, 1920, 1080))
-        self.assertEqual((False, False), home_background_pvp_state(
-            [box("MIRROR 自动战斗", .5, .5)], 1920, 1080))
-        self.assertEqual((False, False), home_background_pvp_state(
-            [box("自动战斗", .24, .18), box("完成", .24, .16)], 1920, 1080))
-        task = self.make_task([boxes("酒馆")])
-        del task._recent_cartridge_state
-        vision = SimpleNamespace(ocr_boxes=Mock(return_value=labels))
-        task._quick_vision = lambda: vision
-        self.assertTrue(task._recent_cartridge_is_pvp())
-        task._frame_confirms_home.return_value = False
-        vision.ocr_boxes.reset_mock()
-        with self.assertRaisesRegex(RuntimeError, "主页"):
-            task._recent_cartridge_is_pvp()
-        vision.ocr_boxes.assert_not_called()
         for pending, finishes in ((False, False), (True, True), (True, False)):
             task = self.make_task([boxes("酒馆")])
             pvp = Mock()
@@ -465,7 +445,7 @@ class RecentCartridgeTest(unittest.TestCase):
         self.assertIsNotNone(frame)
         self.assertEqual((1080, 1920, 3), frame.shape)
 
-        task = object.__new__(SquareGoddessTask)
+        task = object.__new__(BaseBD2Task)
         task._recent_pvp_cartridge_template_cache = None
         result = task._match_recent_pvp_cartridge(frame)
 

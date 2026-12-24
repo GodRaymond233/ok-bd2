@@ -131,7 +131,6 @@ INTERACT_HUD_KEYCAP = TemplateSpec(
     min_pixel_score=0.90,
     crop=(.15, .15, .85, .85),
 )
-INTERACT_KEYCAP_TEMPLATES = (INTERACT_WORLD_KEYCAP, INTERACT_HUD_KEYCAP)
 
 # 两个独立的剧情控件来自实机，只有图标和其下方的 F2 键帽配对才触发跳过。
 STORY_SKIP_ICON = TemplateSpec(
@@ -210,7 +209,6 @@ class MainStoryWalkState(str, Enum):
     BATTLE = "战斗内"
     BATTLE_TURN = "战斗-待开回合"
     VICTORY = "战斗结算"
-    DEFEAT = "战斗失败"
     REWARD = "奖励弹窗"
     CUTSCENE = "剧情过场"
     SKIP_CONFIRM = "跳过对话确认"

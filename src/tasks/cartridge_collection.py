@@ -7,6 +7,7 @@ from time import monotonic
 
 from src.tasks.pvp_background import stop_auto_battle_cancel_point
 from src.utils.calibration import FHD_1080
+from src.utils.cartridge_quick_switch import QUICK_SWITCH_SEARCH_REGIONS
 from src.utils.home_confirmation import home_popup_kind
 from src.utils.image_utils import (
     independent_match_candidates,
@@ -16,6 +17,7 @@ from src.utils.image_utils import (
     to_gray,
 )
 from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.vision_models import TemplateSpec
 
 HOME_COLLECTION_ENTRY = (.881, .908)
 COLLECTION_SCROLL_POINT = (.52, .55)
@@ -24,6 +26,31 @@ SHELF_ART = (Path(__file__).resolve().parents[2] / "recognition-assets/template-
              / "fantasia_square_shelf.png")
 SHELF_ROW = re.compile(
     r"(?:(?:故事|角色)游戏卡|(?:战斗|生活)玩法游戏卡带)\d+/?\d+|可体验.*的游戏卡")
+
+QUICK_SWITCH_TEMPLATE = TemplateSpec(
+    name="quick_switch",
+    file_name="image/green/QuickSwitchPlayIco.png",
+    threshold_key="快速切换按钮阈值",
+    default_threshold=0.88,
+    relative_rois=QUICK_SWITCH_SEARCH_REGIONS,
+    green_mask=True,
+    scale_ratios=(0.95, 0.975, 1.0, 1.025, 1.05),
+    min_pixel_score=0.85,
+    minimum_safe_threshold=0.88,
+    # 梦幻广场内的快捷切换按钮是白图标+深色圆底样式，与模板采样的浅色
+    # 样式存在结构差异：1600x901 实机帧 zncc 最高 0.838（RPT-20260902-225925），
+    # 0.85 门禁会确定性误拒；同帧误检位置 zncc 最高 0.43，0.78 仍有足够余量。
+    min_zncc_score=0.78,
+)
+
+# 1280x720 参考框 (656, 622, 77, 66) 等比例映射至 1920x1080 参考系。
+FANTASIA_SQUARE_TEMPLATE = TemplateSpec(
+    name="fantasia_square",
+    file_name="image/Mirror_FantasiaSquare_Ico.png",
+    threshold_key="梦幻广场阈值",
+    default_threshold=0.78,
+    roi=(984, 933, 116, 99),
+)
 
 
 class CollectionRouteUnconfirmed(Exception):
@@ -117,8 +144,6 @@ class CollectionRoute:
         return frame, labels
 
     def _stable_square(self, *, click_switch=False):
-        from src.tasks.SquareGoddessTask import FANTASIA_SQUARE_TEMPLATE, QUICK_SWITCH_TEMPLATE
-
         deadline = monotonic() + (5 if click_switch else 30)
         previous = None
         while monotonic() < deadline:

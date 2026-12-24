@@ -48,11 +48,6 @@ class StarterWindow:
     hwnd: int = 0
 
 
-def reset_starter_guard_state() -> None:
-    _GUARD_STATE["preflight_notified"] = False
-    _GUARD_STATE["last_wizard_notify_at"] = 0.0
-
-
 def get_setup_exe_names(env: dict[str, str] | None = None) -> list[str]:
     value = _env(env, ENV_SETUP_EXE, DEFAULT_SETUP_EXE)
     names = [_clean_exe_name(part) for part in value.split(",")]

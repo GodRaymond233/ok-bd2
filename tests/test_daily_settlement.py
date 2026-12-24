@@ -30,7 +30,6 @@ from src.tasks.daily_settlement_vision import (
     double_badge_present,
     mask_dim_stone_stock_backdrop,
     parse_amount,
-    parse_balance_pair,
     parse_count,
     parse_stone_stock,
     pick_rice_row,
@@ -69,11 +68,6 @@ def stock_boxes(values, x=0.921, start_y=STONE_STOCK_FIRST_Y, gap=STONE_STOCK_RO
 
 
 class NumberParsingTest(unittest.TestCase):
-    def test_balance_pair_needs_a_slash(self):
-        self.assertEqual(parse_balance_pair("210/180"), (210, 180))
-        self.assertEqual(parse_balance_pair("0 / 60"), (0, 60))
-        self.assertIsNone(parse_balance_pair("64,926"))
-
     def test_amount_keeps_thousands_separators(self):
         self.assertEqual(parse_amount("3,797"), 3797)
         self.assertEqual(parse_amount("5,468"), 5468)
@@ -910,7 +904,6 @@ class SettlementFlowTest(unittest.TestCase):
     def test_matching_extreme_stone_closes_stock_without_reselecting(self):
         page = self.rice_view(ROW_GOBLIN, "哥布林遗迹·极难")
         modal = Mock(modal_name=ROW_STONE, paid=False)
-        modal.modal_resource.return_value = None
         self.task.config["每日结算圣石目标"] = "风"
         self.task._read.side_effect = [page, modal, page]
         self.task._open_settings = Mock(return_value=modal)
@@ -1040,7 +1033,6 @@ class SettlementFlowTest(unittest.TestCase):
 
     def test_torch_option_uses_observed_unit_even_when_rice_is_empty(self):
         modal = Mock(modal_name=ROW_STONE)
-        modal.modal_resource.return_value = (60, 570)
         page = Mock()
         page.row_state.return_value = "active"
         page.row_sublabel.return_value = "风之洞穴·极难"
@@ -1065,7 +1057,6 @@ class SettlementFlowTest(unittest.TestCase):
         self.task.sleep.assert_called_once_with(.4)
 
         modal = Mock(modal_name=ROW_STONE)
-        modal.modal_resource.return_value = (60, 570)
         for rice_count, price, succeeds in ((0, 6, True), (1, 6, True), (0, 61, False)):
             with self.subTest(rice_count=rice_count, price=price):
                 labels = [box("每日结算", .18, .04), box("一键进行", .81, .95),
@@ -1341,25 +1332,11 @@ class SettlementScreenTest(unittest.TestCase):
                 view = screen(*labels, box("持有物资", .892, .028))
                 self.assertEqual(expected, view.resource_balances())
                 self.assertEqual((expected["rice"], expected["torch"]), view.balances())
-                self.assertEqual(expected["torch"], view.torch_balance())
-
-        for row, value, free in ((ROW_GOBLIN, "42/90", 42), (ROW_STONE, "114/120", 114)):
-            view = screen(box(row + "设置", .50, .30), box(value + "+1,234", .88, .045))
-            self.assertEqual((free, 1234), view.modal_resource())
-
-    def test_modal_resource_requires_plausible_cap(self):
-        view = screen(box("圣石洞穴设置", 0.5, 0.25), box("90/120", 0.89, 0.045),
-                      box("+570", 0.91, 0.045))
-        self.assertEqual((90, 570), view.modal_resource())
-        for cap in (0, 29, 1806):
-            view = screen(box("圣石洞穴设置", .5, .25), box(f"90/{cap}+570", .89, .045))
-            self.assertIsNone(view.modal_resource())
 
     def test_balances_need_exactly_two_pairs_read_left_to_right(self):
         self.assertEqual((90, 120), screen(box("90/90 120/120", .78, .045)).balances())
         merged = screen(box("120/120 90/90", .78, .045))
         self.assertEqual((120, 90), merged.balances())
-        self.assertEqual(90, merged.torch_balance())
         for labels, expected in (
             (("90/90", "60/60"), (90, 60)),
             (("180/180", "120/120"), (180, 120)),
@@ -1457,7 +1434,6 @@ class BannerTest(unittest.TestCase):
             box("90/90", .75, .045), box("120/120", .83, .045),
         ]).balances())
         self.assertIsNone(view.balances())
-        self.assertEqual(view.torch_balance(), 60)
         view = SettlementScreen(view.frame, [*view.boxes,
             box("使用火把60／60完成！", 0.5, 0.045),
             box("圣石洞穴", 0.15, 0.7),

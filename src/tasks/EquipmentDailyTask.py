@@ -32,22 +32,18 @@ from src.tasks.equipment_daily import (
     REFINE_MODE_OPTIONS,
     REFINE_MODE_RANDOM,
     REFINE_MODE_UNDER_17,
-    REFINE_SCORE_TEXT_BOUNDS,
     REFINE_SKIPPED,
     REFINE_STEP,
     REFINEMENT_BACK_POINT,
     SELECTION_BACK_POINT,
     EquipmentScreen,
-    RefinementConflict,
     badge_score_numbers,
     dismantle_check_point,
     dismantle_grade_points,
     equipment_daily_cycle,
     grid_blank_rows,
-    refinement_value,
     unprotected_gear,
 )
-from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.utils import task_vision
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import read_template_image
@@ -59,7 +55,7 @@ DISMANTLE_SETTLE_WAITS = (0.5, 2.0, 4.0)
 ENHANCE_ENTRY_FAILED = object()
 
 
-class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
+class EquipmentDailyTask(BaseBD2Task):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = EQUIPMENT_DAILY_NAME
@@ -95,7 +91,6 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
             "type": "drop_down",
             "options": list(REFINE_MODE_OPTIONS),
         }
-        self._init_vision_state()
         self._equipment_templates = {}
         self._grade_templates = {
             grade: read_template_image(path) for grade, path in DISMANTLE_GRADE_FILES.items()
@@ -1017,13 +1012,9 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
                     return False
                 continue
             self.operate_click(*detail.detail_refine, name="打开精炼装备分数", after_sleep=0.6)
-            try:
-                refine = self._wait_equipment(
-                    lambda screen: screen.refine_maxed or screen.refine_ready is not None
-                )
-            except RefinementConflict as error:
-                self.info_set(REFINE_STEP, str(error))
-                return False
+            refine = self._wait_equipment(
+                lambda screen: screen.refine_maxed or screen.refine_ready is not None
+            )
             if refine is None:
                 self.info_set(REFINE_STEP, "未确认精炼页面状态")
                 return False
@@ -1154,22 +1145,6 @@ class EquipmentDailyTask(TaskVisionMixin, BaseBD2Task):
         elif not self.dismiss_blocking_modal(screen.frame, context="装备筛选"):
             return None
         return self._wait_equipment(lambda view: view.equipment_grid_visible)
-
-    def _read_refinement_badges(self, screen, expected_score):
-        scores = []
-        has_crop = False
-        number = r"[0-9]{1,2}"
-        badges = screen.refinement_score_badges()
-        for bounds, badge in zip(REFINE_SCORE_TEXT_BOUNDS, badges, strict=True):
-            # The stylized badge can be detected at one image scale only.
-            full = screen.matches(number, bounds)
-            boxes = self.ocr(frame=badge, threshold=0.55, name="精炼装备分数徽章")
-            crop = EquipmentScreen(badge, boxes).matches(number, (0, 0, 1, 1))
-            has_crop |= bool(crop)
-            scores.append(refinement_value("精炼徽章", (int(m[0]) for m, _ in full + crop)))
-        if not has_crop:
-            refinement_value("背包与精炼徽章", [expected_score, *scores])
-        return tuple(scores)
 
     def _leave_refinement(self, screen):
         def left_forge(view):

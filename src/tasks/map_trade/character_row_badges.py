@@ -116,12 +116,6 @@ def badges_in_row(frame, row, specs=EVENT_ROW_BADGE_SPECS):
     return tuple(sorted(found, key=lambda detection: detection.best.result.center[0]))
 
 
-def find_badge_in_row(frame, target_number, row, specs=EVENT_ROW_BADGE_SPECS):
-    found = [badge for badge in (badges_in_row(frame, row, specs) or ())
-             if badge.best.number == target_number]
-    return found[0] if len(found) == 1 else None
-
-
 def _yellow(frame):
     hsv = cv2.cvtColor(frame[:, :, :3], cv2.COLOR_BGR2HSV)
     return cv2.inRange(hsv, (15, 90, 100), (40, 255, 255)) != 0

@@ -20,7 +20,7 @@ from src.tasks.map_trade.trader import Trader
 from src.tasks.map_trade.trader_constants import split_items
 from src.tasks.map_trade.trader_pricing import parse_sale_reserves
 from src.tasks.map_trade.vision import Vision
-from src.utils.user_action_hint import USER_ACTION_KEY, clear_user_action, report_user_action
+from src.utils.user_action_hint import clear_user_action, report_user_action
 
 LEGACY_VISION_THRESHOLD_KEY = "跑图跑商识图阈值"
 LEGACY_OCR_THRESHOLD_KEY = "跑图跑商 OCR 阈值"
@@ -239,37 +239,6 @@ class MapTradeTask(MapAutomationTaskBase):
     ocr_threshold_key = TRADE_OCR_THRESHOLD_KEY
     task_log_name = "跑商"
     diagnostic_prefix = "map_trade"
-    status_keys = [
-        "启用",
-        "状态",
-        "当前阶段",
-        "导航状态",
-        "主页小屋按钮",
-        "主页亮度",
-        "主页抽抽乐 OCR",
-        "剧情角标",
-        "Q_sp6商店点击",
-        "Q_sp6商人前确认",
-        "料理状态",
-        "料理进度",
-        "商品卡带页",
-        "商品卡带页确认",
-        "收藏重建进度",
-        "购买库存日期",
-        "价表来源",
-        "出售价表日期",
-        "已出售商品",
-        "未出售商品",
-        "完成",
-        "失败",
-        USER_ACTION_KEY,
-        "失败原因",
-        "跳过",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "每日跑商"
@@ -466,8 +435,6 @@ class MapTradeTask(MapAutomationTaskBase):
 
 class BD2MapTradeSellTestTask(BaseBD2Task):
     """Run the registered daily merchant task with only its sale phase enabled."""
-
-    status_keys = MapTradeTask.status_keys
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

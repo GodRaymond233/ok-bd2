@@ -26,7 +26,6 @@ class CloseGameTask(BaseBD2Task):
         self.visible = True
         self.support_schedule_task = False
         self.enable_after_start = False
-        self.status_keys = ["状态"]
         self.default_config[AFTER_DAILY_KEY] = False
 
     def run(self):

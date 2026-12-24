@@ -66,10 +66,6 @@ class FrameGeometry:
     def has_black_bars(self) -> bool:
         return any("黑边" in reason for reason in self.rejection_reasons)
 
-    @property
-    def may_be_cropped(self) -> bool:
-        return any("裁切" in reason for reason in self.rejection_reasons)
-
 
 @dataclass(frozen=True)
 class MatchCandidateEvidence:

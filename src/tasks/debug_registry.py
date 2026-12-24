@@ -16,7 +16,6 @@ DEBUG_ONETIME_TASKS = [
     ["src.tasks.GearRefineTask", "GearRefineTask"],
     ["src.tasks.DoomBookTask", "DoomBookTask"],
     ["src.tasks.CloseGameTask", "CloseGameTask"],
-    ["src.tasks.TradeInventoryTask", "TradeInventoryTask"],
     ["src.tasks.BD2ProbeTask", "BD2ProbeTask"],
     ["src.tasks.BD2MapCollectionProbeTask", "BD2MapCollectionProbeTask"],
     ["src.tasks.MapTradeTask", "BD2MapTradeSellTestTask"],

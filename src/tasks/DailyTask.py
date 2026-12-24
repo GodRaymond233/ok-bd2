@@ -6,7 +6,6 @@ from src.icons import TaskIcon as FluentIcon
 from src.tasks import run_history
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.map_trade.models import TemplateSpec
-from src.tasks.quick_hunt import QuickHuntConfigMixin
 from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.utils.home_confirmation import HOME_DIMMED_P95_THRESHOLD_DEFAULT
 from src.utils.ocr_utils import normalize_ocr_text
@@ -84,75 +83,10 @@ MY_HOME_TITLE_OCR_RETRIES = 3
 MY_HOME_TITLE_OCR_RETRY_INTERVAL = 0.4
 
 
-class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
+class DailyTask(TaskVisionMixin, BaseBD2Task):
     waits_for_login = True
-    include_quick_hunt_config = False
-
-    vision_threshold_key = "快速狩猎模板阈值"
 
     ocr_threshold_key = "日常 OCR 阈值"
-
-    status_keys = [
-        "启用",
-        "状态",
-        "当前任务",
-        "执行公会签到",
-        "公会判断",
-        "公会入口",
-        "公会入口模板",
-        "公会入口阈值",
-        "公会入口点击次数",
-        "公会签到 loading 状态",
-        "公会签到_loading_appear",
-        "公会签到_loading_gone",
-        "guild_sign_in_early 模板",
-        "guild_sign_in 模板",
-        "公会签到成功",
-        "公会签到成功阈值",
-        "公会签到 OCR",
-        "公会签到返回主页 小屋按钮",
-        "公会签到返回主页 亮度",
-        "公会签到返回主页 抽抽乐 OCR",
-        "公会签到返回主页结果",
-        "执行小屋签到",
-        "小屋签到 loading 状态",
-        "小屋签到_loading_appear",
-        "小屋签到_loading_gone",
-        "my_home_early",
-        "my_home",
-        "小屋页面检测",
-        "小屋页面阈值",
-        "小屋签到返回主页 小屋按钮",
-        "小屋签到返回主页 亮度",
-        "小屋签到返回主页 抽抽乐 OCR",
-        "小屋签到返回主页结果",
-        "加载页面阈值",
-        "主页压暗阈值",
-        "日常 OCR 阈值",
-        "loading 出现等待秒数",
-        "loading 消失等待秒数",
-        "公会签到成功等待秒数",
-        "小屋页面等待秒数",
-        "主页确认等待秒数",
-        "完成",
-        "失败",
-        "跳过",
-        "匹配错误",
-        "Log",
-        "Warning",
-        "Error",
-    ]
-
-    status_key_labels = {
-        "公会签到_loading_appear": "公会 loading 出现",
-        "公会签到_loading_gone": "公会 loading 消失",
-        "guild_sign_in_early 模板": "公会签到成功早期模板",
-        "guild_sign_in 模板": "公会签到成功模板",
-        "小屋签到_loading_appear": "小屋 loading 出现",
-        "小屋签到_loading_gone": "小屋 loading 消失",
-        "my_home_early": "小屋页面早期检测",
-        "my_home": "小屋页面检测分数",
-    }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -164,7 +98,6 @@ class DailyTask(TaskVisionMixin, QuickHuntConfigMixin, BaseBD2Task):
         self.group_icon = FluentIcon.CALENDAR
         self.visible = True
         self._init_vision_state()
-        self._install_quick_hunt_config()
         self.default_config.update(
             {
                 '启用': True,

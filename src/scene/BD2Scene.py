@@ -19,7 +19,6 @@ class BD2Scene(BaseScene):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._logged_in = False
-        self._in_combat = None
         self._next_home_sample = 0.0
         self._next_idle_capture = 0.0
         self._idle_capture_misses = 0
@@ -69,8 +68,7 @@ class BD2Scene(BaseScene):
                 self.record_home(confirmed, started)
                 for key, value in details.items():
                     login.info_set(key, value)
-                if (confirmed is False and current is None and login.enabled and login._finished
-                        and login.halted_window is None):
+                if confirmed is False and current is None and login.enabled and login._finished:
                     login.check_login_screen(sampled_frame, prompt_visible=title)
                 return
         if now < self._next_home_sample or capture is None or "default" not in executor._ocr_lib:
@@ -142,22 +140,5 @@ class BD2Scene(BaseScene):
             self._next_idle_capture = 0.0
         return image
 
-    def reset(self):
-        self._in_combat = None
-
-    def logged_in(self) -> bool:
-        return self._logged_in
-
     def set_logged_in(self, value: bool = True) -> None:
         self._logged_in = value
-
-    def in_combat(self):
-        return self._in_combat
-
-    def set_in_combat(self) -> bool:
-        self._in_combat = True
-        return True
-
-    def set_not_in_combat(self) -> bool:
-        self._in_combat = False
-        return False
