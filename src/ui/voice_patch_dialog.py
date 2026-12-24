@@ -46,6 +46,7 @@ from src.compat.voice_patch import (
     set_voice_patch_mode,
     uninstall_voice_patch,
 )
+from src.ui.widgets import Hairline as _Hairline
 
 MODE_CHOICES = (
     (
@@ -148,17 +149,6 @@ class _TintedBanner(QFrame):
         painter.setBrush(fill)
         painter.setPen(QPen(border, 1.0))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10.0, 10.0)
-
-
-class _Hairline(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(1)
-        theme.changed.connect(self.update)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), theme.color("separator"))
 
 
 class _SwitchRow(QWidget):

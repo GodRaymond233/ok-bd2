@@ -10,11 +10,12 @@ from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout
 from src.tasks.BaseBD2Task import task_info_snapshot
 from src.tasks.run_history import day_start_ts
 from src.tasks.today import find_batch, today_summary
-from src.ui.daily import DailyTab, ElidedLabel
+from src.ui.daily import DailyTab
 from src.ui.report import ReportTab
 from src.ui.segment_bar import SegmentBar, daily_states
 from src.ui.task_icons import FAILURE_PROMPT_OPTION, GROUPS
 from src.ui.text import tr
+from src.ui.widgets import ElidedLabel
 from src.utils.user_action_hint import USER_ACTION_KEY
 
 

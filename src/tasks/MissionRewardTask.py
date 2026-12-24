@@ -323,10 +323,10 @@ class MissionRewardTask(MailboxTaskBase):
 
         return self.click_relocating_unsent(locate_and_click)
 
-    def _click_pass_point(self, point, name, *, after_sleep=.8):
+    def _act_on_pass_page(self, action):
         first = True
 
-        def locate_and_click():
+        def locate_and_act():
             nonlocal first
             if not first:
                 _, boxes, frame = self._read_pass_claim_view()
@@ -334,30 +334,26 @@ class MissionRewardTask(MailboxTaskBase):
                 if pass_title_count(boxes, width, height) != 1:
                     return False
             first = False
-            self.operate_click(*point, name=name, after_sleep=after_sleep)
+            action()
             return True
 
-        return self.click_relocating_unsent(locate_and_click)
+        return self.click_relocating_unsent(locate_and_act)
+
+    def _click_pass_point(self, point, name, *, after_sleep=.8):
+        return self._act_on_pass_page(
+            lambda: self.operate_click(*point, name=name, after_sleep=after_sleep),
+        )
 
     def _scroll_pass_list(self, direction, *, count=3):
         if not hasattr(self, "scroll_client"):
             return False
-        first = True
-
-        def locate_and_scroll():
-            nonlocal first
-            if not first:
-                _, boxes, frame = self._read_pass_claim_view()
-                height, width = frame.shape[:2]
-                if pass_title_count(boxes, width, height) != 1:
-                    return False
-            first = False
-            self.scroll_client(
-                PASS_LIST_SCROLL_POINT, direction, count=count, interval=.05, after_sleep=.8,
-            )
-            return True
-
-        return bool(self.click_relocating_unsent(locate_and_scroll))
+        return bool(
+            self._act_on_pass_page(
+                lambda: self.scroll_client(
+                    PASS_LIST_SCROLL_POINT, direction, count=count, interval=.05, after_sleep=.8,
+                ),
+            ),
+        )
 
     def _claim_current_pass_tab(self, label):
         """Claim available rewards on the currently visible pass sub-tab.
@@ -414,6 +410,22 @@ class MissionRewardTask(MailboxTaskBase):
             self.sleep(.5)
         return "failed"
 
+    def _visit_pass_tab(self, label, tab_name, tab_point, visited_tabs, claimed_any, last_miss):
+        visited_tabs.add(tab_name)
+        if not self._click_pass_point(tab_point, f"{label}-{tab_name}", after_sleep=.8):
+            return "failed", claimed_any, last_miss
+        tab_outcome = self._claim_current_pass_tab(f"{label}-{tab_name}")
+        if tab_outcome == "failed":
+            return "failed", claimed_any, last_miss
+        if tab_outcome == "claimed":
+            claimed_any = True
+            last_miss = None
+            if tab_name == "任务页":
+                visited_tabs.discard("奖励页")
+        elif not claimed_any:
+            last_miss = tab_outcome
+        return tab_outcome, claimed_any, last_miss
+
     def _claim_opened_pass(self, label, *, check_all_tabs=False):
         """Claim rewards on the current tab and any badged (or unselected) right-edge tabs."""
         first_outcome = self._claim_current_pass_tab(label)
@@ -437,19 +449,11 @@ class MissionRewardTask(MailboxTaskBase):
             if not badged:
                 break
             tab_name, tab_point = badged[0]
-            visited_tabs.add(tab_name)
-            if not self._click_pass_point(tab_point, f"{label}-{tab_name}", after_sleep=.8):
-                return "failed"
-            tab_outcome = self._claim_current_pass_tab(f"{label}-{tab_name}")
+            tab_outcome, claimed_any, last_miss = self._visit_pass_tab(
+                label, tab_name, tab_point, visited_tabs, claimed_any, last_miss,
+            )
             if tab_outcome == "failed":
                 return "failed"
-            if tab_outcome == "claimed":
-                claimed_any = True
-                last_miss = None
-                if tab_name == "任务页":
-                    visited_tabs.discard("奖励页")
-            elif not claimed_any:
-                last_miss = tab_outcome
 
         if check_all_tabs:
             for _step in range(2):
@@ -466,19 +470,11 @@ class MissionRewardTask(MailboxTaskBase):
                 if not candidates:
                     break
                 tab_name, tab_point = candidates[0]
-                visited_tabs.add(tab_name)
-                if not self._click_pass_point(tab_point, f"{label}-{tab_name}", after_sleep=.8):
-                    return "failed"
-                tab_outcome = self._claim_current_pass_tab(f"{label}-{tab_name}")
+                tab_outcome, claimed_any, last_miss = self._visit_pass_tab(
+                    label, tab_name, tab_point, visited_tabs, claimed_any, last_miss,
+                )
                 if tab_outcome == "failed":
                     return "failed"
-                if tab_outcome == "claimed":
-                    claimed_any = True
-                    last_miss = None
-                    if tab_name == "任务页":
-                        visited_tabs.discard("奖励页")
-                elif not claimed_any:
-                    last_miss = tab_outcome
 
         if claimed_any:
             return "claimed"

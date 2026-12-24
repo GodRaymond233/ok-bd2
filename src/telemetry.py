@@ -248,6 +248,33 @@ def build_telemetry_ping(
 
     make_uuid = uuid_factory or (lambda: str(uuid.uuid4()))
 
+    def make_result(
+        *,
+        cid_value: str,
+        event: str,
+        prev_ver: str,
+        upgrade_via: str,
+        first_seen: str,
+        launcher: str,
+    ) -> tuple[dict, dict]:
+        payload = {
+            "cid": cid_value,
+            "event": event,
+            "ver": ver,
+            "prev_ver": prev_ver,
+            "upgrade_via": upgrade_via,
+            "channel": channel,
+            "os": os_label,
+        }
+        next_state = {
+            "cid": cid_value,
+            "first_seen_at": first_seen,
+            "last_version": ver,
+            "last_active_date": today,
+            "last_launcher_sig": launcher,
+        }
+        return payload, next_state
+
     if state is None:
         cid = make_uuid().lower()
         via = "legacy_migration" if had_existing_configs else "new_install"
@@ -258,23 +285,14 @@ def build_telemetry_ping(
         )
         if prev_ver and _parse_version_tuple(prev_ver) is None:
             prev_ver = ""
-        payload = {
-            "cid": cid,
-            "event": "install",
-            "ver": ver,
-            "prev_ver": prev_ver,
-            "upgrade_via": via,
-            "channel": channel,
-            "os": os_label,
-        }
-        next_state = {
-            "cid": cid,
-            "first_seen_at": today,
-            "last_version": ver,
-            "last_active_date": today,
-            "last_launcher_sig": launcher_sig,
-        }
-        return payload, next_state
+        return make_result(
+            cid_value=cid,
+            event="install",
+            prev_ver=prev_ver,
+            upgrade_via=via,
+            first_seen=today,
+            launcher=launcher_sig,
+        )
 
     cid = state["cid"].lower()
     last_ver = normalized_version(str(state.get("last_version") or ""))
@@ -291,42 +309,24 @@ def build_telemetry_ping(
             via = "installer_upgrade"
         else:
             via = "hot_update"
-        payload = {
-            "cid": cid,
-            "event": "upgrade",
-            "ver": ver,
-            "prev_ver": last_ver if prev_tuple is not None else "",
-            "upgrade_via": via,
-            "channel": channel,
-            "os": os_label,
-        }
-        next_state = {
-            "cid": cid,
-            "first_seen_at": first_seen_at,
-            "last_version": ver,
-            "last_active_date": today,
-            "last_launcher_sig": launcher_sig or last_launcher_sig,
-        }
-        return payload, next_state
+        return make_result(
+            cid_value=cid,
+            event="upgrade",
+            prev_ver=last_ver if prev_tuple is not None else "",
+            upgrade_via=via,
+            first_seen=first_seen_at,
+            launcher=launcher_sig or last_launcher_sig,
+        )
 
     if last_active_date != today:
-        payload = {
-            "cid": cid,
-            "event": "active",
-            "ver": ver,
-            "prev_ver": "",
-            "upgrade_via": "none",
-            "channel": channel,
-            "os": os_label,
-        }
-        next_state = {
-            "cid": cid,
-            "first_seen_at": first_seen_at,
-            "last_version": ver,
-            "last_active_date": today,
-            "last_launcher_sig": launcher_sig or last_launcher_sig,
-        }
-        return payload, next_state
+        return make_result(
+            cid_value=cid,
+            event="active",
+            prev_ver="",
+            upgrade_via="none",
+            first_seen=first_seen_at,
+            launcher=launcher_sig or last_launcher_sig,
+        )
 
     return None, state
 

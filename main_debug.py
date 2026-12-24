@@ -1,11 +1,6 @@
 if __name__ == "__main__":
     from src.compat.startup import start_application
 
-    def load_config():
-        from src.config import config
-
-        return config
-
     def configure_debug(config):
         import os
         from pathlib import Path
@@ -21,4 +16,4 @@ if __name__ == "__main__":
         configure_debug_profile(config)
         install_debug_tasks(config)
 
-    start_application(load_config, configure_debug)
+    start_application(configure=configure_debug)

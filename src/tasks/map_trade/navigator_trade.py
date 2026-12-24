@@ -5,7 +5,6 @@ from time import monotonic
 from src.interaction.BD2Interaction import retry_unsent_step
 from src.tasks.map_trade.models import (
     MERCHANT_CARD_ID,
-    MapPageMode,
     MatchResult,
     NavigationResult,
     ScreenState,
@@ -19,8 +18,6 @@ from src.tasks.map_trade.navigator_constants import (
     BARGAIN_SHOP_CONFIRM_STABLE_HITS,
     BARGAIN_SHORTAGE_KEYWORD,
     BARGAIN_SHORTAGE_MESSAGE,
-    CHAPTER_HOME_POINT,
-    CHAPTER_HOME_TEMPLATES,
     DISCOUNT_SHOP_BACK_POINT,
     DISCOUNT_SHOP_CLOSE_CONTROL_TEMPLATES,
     DISCOUNT_SHOP_CLOSE_DIALOG_REGION,
@@ -536,49 +533,6 @@ class TradeNavigationMixin:
         self._status("折扣商店关闭按钮", "模板未命中，回退到FHD标定点(172,50)")
         self.task.operate_click(*DISCOUNT_SHOP_BACK_POINT, after_sleep=after_sleep)
 
-    def _click_chapter_home_button(self, after_sleep: float = 0.0) -> bool:
-        """Click the chapter home button, template-first with a calibrated fallback."""
-
-        return retry_unsent_step(self.task, self._click_chapter_home_button_once, after_sleep)
-
-    def _click_chapter_home_button_once(self, after_sleep: float = 0.0) -> bool:
-
-        for attempt in range(1, SHOP_CLOSE_CLICK_RETRIES + 1):
-            frame = self.vision.capture()
-            for spec in CHAPTER_HOME_TEMPLATES:
-                result = self.vision.match(frame, spec)
-                passed = self.vision.passes(result, spec)
-                self._status(
-                    spec.name,
-                    (
-                        f"{'pass' if passed else 'miss'}; "
-                        f"match={result.score:.3f}; pixel={result.pixel_score:.3f}; "
-                        f"zncc={result.zncc_score:.3f}"
-                    ),
-                )
-                if passed:
-                    self._status(
-                        "箱庭主页按钮",
-                        f"center=({result.center[0]},{result.center[1]})",
-                    )
-                    self.vision.click_client(
-                        result.center,
-                        frame.shape,
-                        after_sleep=after_sleep,
-                    )
-                    return True
-            if attempt < SHOP_CLOSE_CLICK_RETRIES:
-                self.task.sleep(SHOP_CLOSE_CLICK_INTERVAL)
-        state = self.classify(frame)
-        if state == ScreenState.HOME:
-            return True
-        if state != ScreenState.SANDBOX:
-            self._status("箱庭主页按钮", "当前帧未确认箱庭，等待重新定位")
-            return False
-        self._status("箱庭主页按钮", "当前帧已确认箱庭，使用标定主页按钮")
-        self.task.operate_click(*CHAPTER_HOME_POINT, after_sleep=after_sleep)
-        return True
-
     def return_home_after_trade(self) -> NavigationResult:
         frame = self.vision.capture()
         if self.classify_trade(frame) == ScreenState.MERCHANT_DIALOG:
@@ -590,108 +544,6 @@ class TradeNavigationMixin:
             if state not in (ScreenState.SANDBOX, ScreenState.HOME):
                 return NavigationResult(False, state, "商人对话退出后未确认箱庭或主页")
         return self.return_home()
-
-    def return_home(self) -> NavigationResult:
-        battle_recovered = False
-        state = self.classify()
-        if state == ScreenState.HOME:
-            return NavigationResult(True, state)
-        if state == ScreenState.CARD_MENU:
-            if not self._wait_for_quick_switch_page():
-                return NavigationResult(False, state, "返回前未确认快速切换卡带页面")
-            frame = self.vision.capture()
-            back = self.vision.match(frame, QUICK_SWITCH_BACK_TEMPLATE)
-            if not self.vision.passes(back, QUICK_SWITCH_BACK_TEMPLATE):
-                return NavigationResult(False, state, "快速切换卡带页返回按钮未识别")
-            self._status("快速切换页返回按钮", f"center={back.center}; match={back.score:.3f}")
-            self.vision.click_client(back.center, frame.shape, after_sleep=0.5)
-            state = self.wait_state({ScreenState.HOME, ScreenState.SANDBOX}, RETURN_HOME_TIMEOUT)
-            if state == ScreenState.HOME:
-                return NavigationResult(True, state)
-            if state != ScreenState.SANDBOX:
-                return NavigationResult(False, state, "退出快速切换卡带页后未确认箱庭或主页")
-        if state == ScreenState.SHOP:
-            return self._return_home_from_discount_shop()
-        if state in {ScreenState.AREA_MAP, ScreenState.SANDBOX_MAP}:
-            expected_modes = (
-                {
-                    MapPageMode.DIRECT_TELEPORT,
-                    MapPageMode.GENERATE_TELEPORT,
-                }
-                if state == ScreenState.AREA_MAP
-                else {MapPageMode.SANDBOX_LARGE_MAP}
-            )
-            closed = self._close_confirmed_map_page(
-                expected_modes,
-                timeout=self._loading_timeout(),
-            )
-            if not closed.success:
-                return NavigationResult(
-                    False,
-                    closed.state,
-                    f"返回主页前关闭地图页面失败：{closed.message}",
-                    map_page_mode=closed.map_page_mode,
-                )
-            state = ScreenState.SANDBOX
-        if state == ScreenState.LOADING:
-            state = self.wait_state(
-                {ScreenState.HOME, ScreenState.SANDBOX},
-                self._loading_timeout(),
-            )
-            if state == ScreenState.HOME:
-                return NavigationResult(True, state)
-        if state == ScreenState.UNKNOWN and self._recover_return_home_battle():
-            battle_recovered = True
-            state = self.classify()
-            if state == ScreenState.HOME:
-                return NavigationResult(True, state)
-        if state != ScreenState.SANDBOX:
-            if state == ScreenState.UNKNOWN:
-                detector = getattr(self, "_detect_game_session_interruption", None)
-                if callable(detector):
-                    interrupted = detector(self.vision.capture())
-                    if interrupted is not None:
-                        _kind, reason = interrupted
-                        report_user_action(self.task, reason)
-                        return NavigationResult(False, state, reason, retryable=False)
-            return NavigationResult(
-                False,
-                state,
-                "当前页面没有已确认的安全返回路径；如在设置页，请退出设置并回到主页或剧情箱庭后重试",
-            )
-
-        if self._click_chapter_home_button() is False:
-            return NavigationResult(False, state, "未确认箱庭主页按钮，未执行返回点击")
-        if self._wait_for_cartridge_home(
-            timeout=RETURN_HOME_TIMEOUT,
-        ):
-            return NavigationResult(True, ScreenState.HOME, "已从箱庭返回主页")
-        if not battle_recovered and self._recover_return_home_battle():
-            state = self.classify()
-            if state == ScreenState.HOME:
-                return NavigationResult(True, state)
-            if state == ScreenState.SANDBOX and self._click_chapter_home_button() is not False:
-                if self._wait_for_cartridge_home(timeout=RETURN_HOME_TIMEOUT):
-                    return NavigationResult(True, ScreenState.HOME, "遭遇战恢复后已从箱庭返回主页")
-        return NavigationResult(
-            False,
-            self.classify(),
-            "点击箱庭主页按钮后未在10秒内确认主页",
-        )
-
-    def _recover_return_home_battle(self) -> bool:
-        # A house click can race the encounter loading screen before TURN appears.
-        for sample in range(5):
-            frame = self.vision.capture()
-            if self._field_battle_visible(frame):
-                self.wait_for_collection_field(frame)
-                return True
-            if self._leave_walk_battle_result(frame):
-                self.wait_for_collection_field()
-                return True
-            if sample < 4:
-                self.task.sleep(0.5)
-        return False
 
     def leave_discount_shop(self) -> NavigationResult:
         if not self._close_sale_dialog_before_return():

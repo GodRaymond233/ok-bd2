@@ -27,6 +27,7 @@ from src.diagnostics.service import DiagnosticsManager
 from src.executor_guard import legacy_guard
 from src.ui.task_icons import icon_path
 from src.ui.text import tr
+from src.ui.widgets import clear_layout
 
 REPORTS = Path("logs/reports")
 
@@ -377,14 +378,7 @@ class ReportTab(CustomTab):
         if not self.session:
             self.shown_snapshot = None
 
-    @staticmethod
-    def clear_row(layout):
-        while layout.count():
-            item = layout.takeAt(0)
-            if widget := item.widget():
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+    clear_row = staticmethod(clear_layout)
 
     def show_snapshot(self, snap):
         self.clear_row(self.evidence_row)

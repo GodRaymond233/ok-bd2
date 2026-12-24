@@ -15,6 +15,7 @@ import re
 import cv2
 import numpy as np
 
+from src.utils.normalized_ocr_screen import NormalizedOcrScreen
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.top_banner import top_banner_present
 
@@ -234,49 +235,27 @@ def menu_icon_point(frame, title_y):
     return (0.345 + xs.mean() / frame.shape[1], title_y + 0.015 + ys.mean() / frame.shape[0])
 
 
-class SettlementScreen:
+class SettlementScreen(NormalizedOcrScreen):
     """One OCR pass over the settlement page or the stone-cave modal."""
 
     def __init__(self, frame, boxes):
-        self.frame = frame
-        height, width = frame.shape[:2]
-        self.width = width
-        self.height = height
-        self.boxes = list(boxes)
-        self.labels = []
+        super().__init__(
+            frame,
+            boxes,
+            require_nonempty_name=True,
+            require_positive_height=False,
+        )
         buttons = []
         for box in self.boxes:
             name = getattr(box, "name", "") or ""
             if not name.strip() or getattr(box, "width", 0) <= 0:
                 continue
             text = normalize_ocr_text(name)
-            x = (box.x + box.width / 2) / width
-            y = (box.y + box.height / 2) / height
-            self.labels.append((text, x, y))
+            x = (box.x + box.width / 2) / self.width
+            y = (box.y + box.height / 2) / self.height
             if text in ("一键进行", "键进行", "-键进行") and 0.70 < x < 0.96 and 0.90 < y < 0.99:
                 buttons.append(box)
         self.button_box = buttons[0] if len(buttons) == 1 else None
-
-    @property
-    def text(self) -> str:
-        return " ".join(text for text, _, _ in self.labels)
-
-    def labels_in(self, bounds):
-        left, top, right, bottom = bounds
-        return [(text, x, y) for text, x, y in self.labels if left < x < right and top < y < bottom]
-
-    def find(self, pattern, bounds):
-        """Return the unique match inside bounds; ambiguous reads stay unconfirmed."""
-        matches = []
-        for text, x, y in self.labels_in(bounds):
-            match = re.fullmatch(pattern, text)
-            if match:
-                matches.append((match, (x, y)))
-        return matches[0] if len(matches) == 1 else (None, None)
-
-    def contains(self, keyword: str, bounds=None) -> bool:
-        entries = self.labels if bounds is None else self.labels_in(bounds)
-        return any(normalize_ocr_text(keyword) in text for text, _, _ in entries)
 
     @property
     def settlement_page(self) -> bool:

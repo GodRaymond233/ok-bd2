@@ -9,7 +9,7 @@ import numpy as np
 
 from src.tasks import run_history
 from src.utils.calibration import FHD_1080
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.normalized_ocr_screen import NormalizedOcrScreen
 
 EQUIPMENT_DAILY_NAME = "装备分解与精炼"
 EQUIPMENT_DAILY_OWNER = "EquipmentDailyTask"
@@ -98,33 +98,7 @@ def badge_score_numbers(screen, bounds=(0, 0, 1, 1)):
     return {int(match[0]) for match, _ in screen.matches(r"[0-9]+", bounds)}
 
 
-class EquipmentScreen:
-    def __init__(self, frame, boxes):
-        self.frame = frame
-        height, width = frame.shape[:2]
-        self.labels = [
-            (
-                normalize_ocr_text(box.name),
-                (box.x + box.width / 2) / width,
-                (box.y + box.height / 2) / height,
-            )
-            for box in boxes
-            if box.width > 0 and box.height > 0
-        ]
-
-    def matches(self, pattern, bounds):
-        left, top, right, bottom = bounds
-        found = [
-            (re.fullmatch(pattern, text), (x, y))
-            for text, x, y in self.labels
-            if left < x < right and top < y < bottom
-        ]
-        return [(match, point) for match, point in found if match]
-
-    def find(self, pattern, bounds):
-        matches = self.matches(pattern, bounds)
-        return matches[0] if len(matches) == 1 else (None, None)
-
+class EquipmentScreen(NormalizedOcrScreen):
     def _light_button(self, point):
         height, width = self.frame.shape[:2]
         x, y = point

@@ -9,6 +9,8 @@ from src.icons import TaskIcon
 from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.mission_rewards import reward_popup
 from src.tasks.task_vision_mixin import TaskVisionMixin
+from src.utils.calibration import FHD_1080
+from src.utils.image_utils import measure_claim_button_brightness
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.vision_models import TemplateSpec
 
@@ -24,14 +26,19 @@ MAIL_ICON_PROOF = (.805, .035, .84, .075)
 MAIL_ICON_PROOF_LEVEL = 200.0
 
 
-def _button_brightness(frame, box):
+_button_brightness = measure_claim_button_brightness
+
+
+def read_normalized_page_labels(task, frame, *, threshold: float = 0.55):
     height, width = frame.shape[:2]
-    left = max(0, round(box.x + box.width * .15))
-    right = min(width, round(box.x + box.width * .85))
-    top = max(0, round(box.y + box.height))
-    bottom = min(height, round(top + box.height * .35))
-    fill = frame[top:bottom, left:right, :3]
-    return float(np.median(fill)) if fill.size else None
+    return [
+        (normalize_ocr_text(box.name, alnum_only=True),
+         (box.x + box.width / 2) / width, (box.y + box.height / 2) / height, box)
+        for box in task.ocr(
+            frame=frame, threshold=threshold, target_height=FHD_1080.height, log=False
+        )
+        if box.width > 0 and box.height > 0
+    ]
 
 
 def _mail_tabs(frame, labels):
@@ -86,14 +93,7 @@ class MailboxTaskBase(TaskVisionMixin, BaseBD2Task):
 
     def _read_mailbox(self):
         frame = self.capture_frame()
-        height, width = frame.shape[:2]
-        labels = [
-            (normalize_ocr_text(box.name, alnum_only=True),
-             (box.x + box.width / 2) / width, (box.y + box.height / 2) / height, box)
-            for box in self.ocr(frame=frame, threshold=.55, target_height=1080, log=False)
-            if box.width > 0 and box.height > 0
-        ]
-        return frame, labels
+        return frame, read_normalized_page_labels(self, frame)
 
     @staticmethod
     def _on_mailbox(labels):

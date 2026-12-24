@@ -35,7 +35,6 @@ from src.tasks.main_story import (
     BATTLE_TURN_CLICKS,
     BATTLE_TURN_INTERVAL,
     CLICK_CONFIRM_SECONDS,
-    CLICK_RETRY_ATTEMPTS,
     CUTSCENE_SKIP_HINT_ROI,
     CUTSCENE_SKIP_POINT,
     FAILED_KEYWORDS,
@@ -68,6 +67,7 @@ from src.tasks.task_vision_mixin import (
     TEMPLATE_DIR,
 )
 from src.utils import task_vision
+from src.utils.image_utils import points_within
 from src.utils.ocr_utils import keyword_match_count, normalize_ocr_text
 from src.utils.topmost_alert import show_topmost_alert
 from src.utils.vision_models import EMPTY_MATCH, MatchResult, TemplateSpec
@@ -247,7 +247,7 @@ class StoryAction:
             return False
         if self.point is None or previous.point is None:
             return self.point is previous.point
-        return max(abs(a - b) for a, b in zip(self.point, previous.point)) <= STORY_POINT_TOLERANCE
+        return points_within(self.point, previous.point, STORY_POINT_TOLERANCE)
 
     def follows_skip(self, prior_dialogue: StoryAction | None) -> bool:
         """Allow a confirmed subtitle arrow to take over from the skip control."""
@@ -720,17 +720,14 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
                 target = self._walk_interact_target(frame) if interact else None
                 if target is not None:
                     point = target[0]
-                    if prompt_point is None or max(
-                        abs(point[0] - prompt_point[0]), abs(point[1] - prompt_point[1]),
-                    ) > INTERACT_STABLE_DISTANCE:
+                    if not points_within(point, prompt_point, INTERACT_STABLE_DISTANCE):
                         prompt_since = now
                         interact_failures = 0
                         prompt_point = point
                         # 换了一个新的提示：重新用追踪条确认它是不是眼前这个目标。
-                        if tracker_confirmed is not None and max(
-                            abs(tracker_confirmed[0] - point[0]),
-                            abs(tracker_confirmed[1] - point[1]),
-                        ) > INTERACT_STABLE_DISTANCE:
+                        if tracker_confirmed is not None and not points_within(
+                            tracker_confirmed, point, INTERACT_STABLE_DISTANCE,
+                        ):
                             tracker_confirmed = None
                 else:
                     prompt_point = None
@@ -1282,13 +1279,16 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
     def _walk_match_spec(self, frame, spec) -> MatchResult:
         """跑一次模板匹配；模板缺失/内存不足都只记一次，不打断主循环。"""
 
+        cache = self.__dict__.get("_walk_templates")
+        if cache is None:
+            cache = self.__dict__.setdefault("_templates", {})
         try:
             return task_vision.match_template(
                 frame,
                 spec,
                 getattr(self, "config", {}),
                 TEMPLATE_DIR,
-                cache=getattr(self, "_walk_templates", None),
+                cache=cache,
                 min_size=8,
                 skip_scale_errors=True,
             )
@@ -1406,20 +1406,12 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
     ) -> bool:
         """点一下并确认界面离开了 previous；输入被吞就重试，不一次定生死。"""
 
-        for attempt in range(1, CLICK_RETRY_ATTEMPTS + 1):
-            self._click_reference(*point)
-            if self._walk_wait_change(previous, CLICK_CONFIRM_SECONDS, threshold):
-                return True
-            if attempt < CLICK_RETRY_ATTEMPTS:
-                self.log_info(
-                    f"自动推主线：「{action}」点击后界面未变化，"
-                    f"重试 {attempt}/{CLICK_RETRY_ATTEMPTS - 1}。",
-                )
-                self.sleep(1.0)
-        self.log_info(
-            f"自动推主线：「{action}」连续 {CLICK_RETRY_ATTEMPTS} 次点击均无响应。",
+        return self._main_story_confirm_click(
+            point,
+            action,
+            wait_change=lambda: self._walk_wait_change(previous, CLICK_CONFIRM_SECONDS, threshold),
+            log_prefix="自动推主线",
         )
-        return False
 
     def _walk_wait_change(
         self,
@@ -1427,18 +1419,13 @@ class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
         timeout: float,
         threshold: float,
     ) -> bool:
-        deadline = monotonic() + max(1.0, timeout)
-        while monotonic() < deadline:
-            self.sleep(0.5)
-            try:
-                frame = self.capture_frame()
-            except Exception as exc:
-                self.info_set("推主线截图错误", str(exc))
-                continue
-            state, *_rest = self._walk_state(frame, threshold)
-            if state is not previous:
-                return True
-        return False
+        return self._main_story_wait_state_change(
+            previous,
+            timeout,
+            threshold,
+            read_state=lambda frame, thr: (self._walk_state(frame, thr)[0], None),
+            capture_error_label="推主线截图错误",
+        )
 
     def _walk_set_stats(
         self,

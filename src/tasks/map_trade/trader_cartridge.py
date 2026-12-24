@@ -647,16 +647,35 @@ class ShopCartridgeNavigationMixin:
         )
         return normalize_text(self.vision.simplify(boxes[0].name)) if len(boxes) == 1 else ""
 
+    def _inspect_favorite_slot(
+        self,
+        frame: np.ndarray,
+        slot: int,
+        point: tuple[float, float],
+        *,
+        skip_if_absent: bool,
+        expected: str | None = None,
+    ) -> tuple[str | None, tuple[int, int] | None, str]:
+        state, center = self._star_state(frame, slot, point, expected_yellow=True)
+        if skip_if_absent and state in (None, "gray"):
+            return state, center, ""
+        if expected is not None and state != expected:
+            return state, center, ""
+        product = self._favorite_product(frame, center) if center is not None else ""
+        return state, center, product
+
     def _align_favorite_slots(self, shop_id: str) -> bool:
         targets = SHOP_PURCHASE_REFERENCES[shop_id].favorite_slots
         products = {}
         frame = self.vision.capture()
         for slot, point in SHOP_FAVORITE_POINTS.items():
             expected = "yellow" if slot in targets else "gray"
-            state, center = self._star_state(frame, slot, point, expected_yellow=True)
+            state, center, product = self._inspect_favorite_slot(
+                frame, slot, point, skip_if_absent=slot not in targets,
+            )
             if state in (None, "gray") and slot not in targets:
                 continue
-            if center is None or not (product := self._favorite_product(frame, center)):
+            if center is None or not product:
                 self.task.log_warning(f"买：{shop_id} #{slot} 星标或商品不明确。")
                 return False
             products[slot] = product
@@ -673,12 +692,13 @@ class ShopCartridgeNavigationMixin:
         ) or not self._purchase_card_selected(frame, shop_id):
             return False
         for slot, point in SHOP_FAVORITE_POINTS.items():
-            state, center = self._star_state(frame, slot, point, expected_yellow=True)
+            expected = "yellow" if slot in targets else "gray"
+            state, _center, product = self._inspect_favorite_slot(
+                frame, slot, point, skip_if_absent=slot not in products, expected=expected,
+            )
             if slot not in products and state in (None, "gray"):
                 continue
-            if state != ("yellow" if slot in targets else "gray") or self._favorite_product(
-                frame, center
-            ) != products.get(slot):
+            if state != expected or product != products.get(slot):
                 self.task.log_warning(f"买：{shop_id} #{slot} 最终商品或星色不符。")
                 return False
         return True

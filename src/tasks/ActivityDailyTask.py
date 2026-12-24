@@ -28,7 +28,7 @@ from src.utils.activity_screen import (
     ActivityScreen,
 )
 from src.utils.calibration import FHD_1080
-from src.utils.image_utils import crop_relative
+from src.utils.image_utils import crop_relative, points_within
 from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.user_action_hint import report_user_action
 
@@ -115,7 +115,7 @@ class ActivityDailyTask(BaseBD2Task):
             loading = view.loading if not point and not target_frames else False
             if point:
                 unknown_since = None
-                same = last_point and all(abs(a - b) < .005 for a, b in zip(point, last_point))
+                same = points_within(point, last_point, .005)
                 stable_since = stable_since if same else now
                 last_point = point
                 if attempts >= 3 and now - last_click >= 8:
@@ -518,6 +518,17 @@ class ActivityDailyTask(BaseBD2Task):
             self.sleep(0.4)
         return False
 
+    def _submit_with_unsent_retry(self, submit, retry):
+        while True:
+            try:
+                return retry.call(submit)
+            except InputTargetChanged as error:
+                if not error.input_not_dispatched:
+                    raise
+                if not retry.allow(error):
+                    return False
+                self.sleep(.3)
+
     def _fight(self, view, point, ap, cycle):
         target = view.stage_page
         if not target or target[0] not in MODES or target[1] not in STAGES:
@@ -568,17 +579,7 @@ class ActivityDailyTask(BaseBD2Task):
             )
             return True
 
-        while True:
-            try:
-                sent = retry.call(submit)
-                break
-            except InputTargetChanged as error:
-                if not error.input_not_dispatched:
-                    raise
-                if not retry.allow(error):
-                    sent = False
-                    break
-                self.sleep(.3)
+        sent = self._submit_with_unsent_retry(submit, retry)
         if not sent:
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self), {QUICK_BATTLE_STEP: pending},
@@ -737,17 +738,7 @@ class ActivityDailyTask(BaseBD2Task):
                 require_fresh_target=True, retry_guard=same_record,
             ) is not False
 
-        while True:
-            try:
-                sent = retry.call(submit)
-                break
-            except InputTargetChanged as error:
-                if not error.input_not_dispatched:
-                    raise
-                if not retry.allow(error):
-                    sent = False
-                    break
-                self.sleep(.3)
+        sent = self._submit_with_unsent_retry(submit, retry)
         if not sent:
             run_history.default_store().retire_stages(
                 run_history.stage_owner(self), {ADVANCE_STEP: pending},

@@ -185,9 +185,13 @@ def episode_number(text: object) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _is_bgr_frame(frame) -> bool:
+    return frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[2] >= 3
+
+
 def _visual_close_button_point(frame) -> tuple[float, float] | None:
     """Locate the white X on the blue GLU TALK header bar when OCR misses 'X'."""
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+    if not _is_bgr_frame(frame):
         return None
     height, width = frame.shape[:2]
     if width <= 0 or height <= 0:
@@ -374,7 +378,7 @@ def unavailable_contact(text: object) -> bool:
 
 def _cyan_badge_boxes(frame, roi: tuple[float, float, float, float]):
     """Locate cyan circular unread badges inside ``roi`` as pixel boxes."""
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+    if not _is_bgr_frame(frame):
         return []
     height, width = frame.shape[:2]
     left, top, crop = relative_roi_frame(frame, roi)
@@ -546,7 +550,7 @@ def _blue_reply_pill_point(
     labels: list | None = None,
 ) -> tuple[float, float] | None:
     """Locate the wide sky-blue reply pill below '发送消息' when OCR misses '...'."""
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+    if not _is_bgr_frame(frame):
         return None
     height, width = frame.shape[:2]
     if width <= 0 or height <= 0:

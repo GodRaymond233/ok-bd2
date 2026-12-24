@@ -48,6 +48,7 @@ from src.ui.segment_bar import daily_states
 from src.ui.task_dialogs import install_task_actions
 from src.ui.task_icons import DAILY_COLOR, GROUPS, TASK_ICONS, apply_task_icons, icon_path, tinted
 from src.ui.text import tr
+from src.ui.widgets import ElidedLabel as ElidedLabel
 
 # Matches ok.ui.qt.tasks.tasks_page geometry so 日常 and 任务 feel like one surface.
 LIST_WIDTH = 372
@@ -106,22 +107,6 @@ def _scroll_area():
 
 def _clock(timestamp):
     return datetime.fromtimestamp(timestamp).strftime("%H:%M")
-
-
-class ElidedLabel(Label):
-    """A single line that can shrink to keep adjacent actions visible."""
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
-
-    def paintEvent(self, event):
-        rect = self.contentsRect()
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
-        painter = QPainter(self)
-        self.style().drawItemText(painter, rect, Qt.AlignLeft | Qt.AlignVCenter, self.palette(),
-                                  self.isEnabled(), text, self.foregroundRole())
 
 
 class _IncludeBox(QCheckBox):

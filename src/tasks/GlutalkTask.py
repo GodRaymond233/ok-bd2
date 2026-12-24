@@ -296,6 +296,18 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
             name="格鲁TALK插图关闭" if close else "格鲁TALK解锁页左上返回",
         )
 
+    def _handle_unsent_retry(
+        self,
+        unsent_retry: UnsentInputRetry,
+        error: InputTargetChanged,
+        sleep_fn,
+        label: str = "原地重新识别",
+    ) -> None:
+        if not unsent_retry.allow(error):
+            raise error
+        self.info_set("输入恢复", f"{label}（{unsent_retry.used}/{MAX_UNSENT_RETRIES}）")
+        sleep_fn(0.3)
+
     def _close_talk_window(self, deadline: float = float("inf"), max_attempts: int = 3) -> bool:
         """Close the GLU TALK overlay with bounded retries before home recovery."""
         self._close_window_acted = False
@@ -318,13 +330,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 try:
                     unsent_retry.call(self._exit_unlock, frame, boxes, attempts[page] + 1)
                 except InputTargetChanged as error:
-                    if not unsent_retry.allow(error):
-                        raise
-                    self.info_set(
-                        "输入恢复",
-                        f"关闭格鲁TALK未发送，下一帧重新识别（{unsent_retry.used}/{MAX_UNSENT_RETRIES}）",
+                    self._handle_unsent_retry(
+                        unsent_retry,
+                        error,
+                        lambda seconds: self.sleep(min(seconds, max(0.0, deadline - monotonic()))),
+                        "关闭格鲁TALK未发送，下一帧重新识别",
                     )
-                    self.sleep(min(0.3, max(0.0, deadline - monotonic())))
                     continue
             else:
                 if page == "list":
@@ -346,13 +357,12 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 try:
                     unsent_retry.call(self.operate_click, *close, name=name)
                 except InputTargetChanged as error:
-                    if not unsent_retry.allow(error):
-                        raise
-                    self.info_set(
-                        "输入恢复",
-                        f"关闭格鲁TALK未发送，下一帧重新识别（{unsent_retry.used}/{MAX_UNSENT_RETRIES}）",
+                    self._handle_unsent_retry(
+                        unsent_retry,
+                        error,
+                        lambda seconds: self.sleep(min(seconds, max(0.0, deadline - monotonic()))),
+                        "关闭格鲁TALK未发送，下一帧重新识别",
                     )
-                    self.sleep(min(0.3, max(0.0, deadline - monotonic())))
                     continue
             unsent_retry = UnsentInputRetry()
             self._close_window_acted = True
@@ -629,13 +639,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 try:
                     unsent_retry.call(self._exit_unlock, frame, boxes, unlock_attempts + 1)
                 except InputTargetChanged as error:
-                    if not unsent_retry.allow(error):
-                        raise
-                    self.info_set(
-                        "输入恢复",
-                        f"原地重新识别（{unsent_retry.used}/{MAX_UNSENT_RETRIES}）",
-                    )
-                    wait(0.3)
+                    self._handle_unsent_retry(unsent_retry, error, wait)
                     continue
                 unsent_retry = UnsentInputRetry()
                 unlock_attempts += 1
@@ -656,13 +660,7 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                 try:
                     skipped = unsent_retry.call(self._click_skip_template, frame)
                 except InputTargetChanged as error:
-                    if not unsent_retry.allow(error):
-                        raise
-                    self.info_set(
-                        "输入恢复",
-                        f"原地重新识别（{unsent_retry.used}/{MAX_UNSENT_RETRIES}）",
-                    )
-                    wait(0.3)
+                    self._handle_unsent_retry(unsent_retry, error, wait)
                     continue
                 if skipped:
                     unsent_retry = UnsentInputRetry()

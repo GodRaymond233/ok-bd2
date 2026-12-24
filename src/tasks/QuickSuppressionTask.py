@@ -1,29 +1,11 @@
-from pathlib import Path
 from time import monotonic
-
-import numpy as np
-from ok.task.exceptions import FinishedException, TaskDisabledException
 
 from src.icons import TaskIcon as FluentIcon
 from src.tasks.BaseBD2Task import BaseBD2Task
+from src.tasks.task_vision_mixin import LOADING_TEMPLATE, TaskVisionMixin
 from src.utils.calibration import FHD_1080
-from src.utils.image_utils import (
-    best_pixel_valid_match,
-    read_template_image,
-    resize_template,
-    template_match_response,
-    to_gray,
-)
-from src.utils.template_resolution import offline_template_scale
 
 REFERENCE_WIDTH = FHD_1080.width
-TEMPLATE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "recognition-assets"
-    / "template-assets"
-    / "image"
-    / "UI_loading_black.png"
-)
 
 # All interaction positions are ratios derived from the supplied 1920x1080 points.
 SUPPRESSION_POINTS = {
@@ -33,7 +15,10 @@ SUPPRESSION_POINTS = {
 NEW_CARTRIDGE_NOTICE = "立刻前往探索告示板"
 
 
-class QuickSuppressionTask(BaseBD2Task):
+class QuickSuppressionTask(TaskVisionMixin, BaseBD2Task):
+    ocr_threshold_key = "压制 OCR 阈值"
+    ocr_error_key = "卡带确认 OCR 错误"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "刷压制等级"
@@ -42,7 +27,7 @@ class QuickSuppressionTask(BaseBD2Task):
         self.group_name = "自动刷级"
         self.group_icon = FluentIcon.SYNC
         self.visible = True
-        self._loading_template: np.ndarray | None = None
+        self._init_vision_state()
         self.default_config.update(
             {
                 "启用": True,
@@ -144,9 +129,9 @@ class QuickSuppressionTask(BaseBD2Task):
         interval = max(0.1, float(self.config.get("loading 识别间隔秒数", 0.5)))
         appear_end = monotonic() + float(self.config.get("loading 出现等待秒数", 10.0))
         while monotonic() <= appear_end:
-            score = self._loading_score(self.capture_frame())
-            self.info_set("loading 出现", f"{score:.3f}")
-            if score >= self._loading_threshold():
+            result = self._match(self.capture_frame(), LOADING_TEMPLATE)
+            self.info_set("loading 出现", f"{result.score:.3f}")
+            if self._passes(result, LOADING_TEMPLATE):
                 break
             self.sleep(interval)
         else:
@@ -155,73 +140,17 @@ class QuickSuppressionTask(BaseBD2Task):
 
         disappear_end = monotonic() + float(self.config.get("loading 消失等待秒数", 45.0))
         while monotonic() <= disappear_end:
-            score = self._loading_score(self.capture_frame())
-            self.info_set("loading 消失", f"{score:.3f}")
-            if score < self._loading_threshold():
+            result = self._match(self.capture_frame(), LOADING_TEMPLATE)
+            self.info_set("loading 消失", f"{result.score:.3f}")
+            if not self._passes(result, LOADING_TEMPLATE):
                 return True
             self.sleep(interval)
 
         self.log_info(f"刷压制等级：切换{chapter_name}后加载画面未在限定时间内消失。")
         return False
 
-    def _loading_score(self, frame) -> float:
-        template = self._load_loading_template()
-        frame_gray = self._to_gray(frame)
-        scale = offline_template_scale(
-            TEMPLATE_PATH,
-            frame_gray.shape[1],
-            frame_gray.shape[0],
-        )
-        template = resize_template(template, scale)
-
-        height, width = template.shape[:2]
-        if height < 1 or width < 1 or height > frame_gray.shape[0] or width > frame_gray.shape[1]:
-            return -1.0
-
-        result = template_match_response(frame_gray, template)
-        candidate = best_pixel_valid_match(
-            result,
-            frame_gray,
-            template,
-            None,
-            template_threshold=self._loading_threshold(),
-            pixel_threshold=0.0,
-        )
-        return candidate.score if candidate is not None else -1.0
-
-    def _load_loading_template(self) -> np.ndarray:
-        if self._loading_template is not None:
-            return self._loading_template
-
-        source = read_template_image(TEMPLATE_PATH)
-        if source is None:
-            raise RuntimeError(f"刷压制等级模板不存在或无法读取：{TEMPLATE_PATH}")
-        self._loading_template = self._to_gray(source)
-        return self._loading_template
-
-    def _ocr_text(self, frame, name: str) -> str:
-        try:
-            boxes = self.ocr(
-                frame=frame,
-                threshold=float(self.config.get("压制 OCR 阈值", 0.2)),
-                target_height=720,
-                log=False,
-                name=name,
-            )
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self.info_set("卡带确认 OCR 错误", str(exc))
-            return ""
-        return " ".join(box.name for box in boxes if getattr(box, "name", ""))
-
-    def _loading_threshold(self) -> float:
-        return float(self.config.get("加载页面阈值", 0.72))
-
     @staticmethod
     def _contains_notice(text: str) -> bool:
         normalized_text = "".join(str(text).split())
         normalized_notice = "".join(NEW_CARTRIDGE_NOTICE.split())
         return normalized_notice in normalized_text
-
-    _to_gray = staticmethod(to_gray)

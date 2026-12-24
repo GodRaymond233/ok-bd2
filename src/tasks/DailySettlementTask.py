@@ -385,6 +385,10 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         sent = self._click_located(view, locate, name="取消付费结算", fresh=True)
         return sent and not self._read().paid
 
+    def _stop_on_paid_prompt(self, view, message):
+        cancelled = self._cancel_paid_prompt(view)
+        return self._stop(message + ("" if cancelled else PAID_MANUAL_HINT))
+
     def _enter_settlement(self):
         if not self.prepare_home("每日结算入口前主页确认"):
             self.info_set("每日结算页面", "未确认主页")
@@ -939,19 +943,27 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             for row in HUNT_ROWS
         }
 
-    def _counts_match(self, view, expected, costs):
-        observed = self._counts(view)
+    @staticmethod
+    def _rows_equal_allowing_zero_missing(view, observed, expected):
         if observed == expected:
             return True
-        if costs is None or not any(view.row_state(row) != "missing" for row in expected):
+        if not any(view.row_state(row) != "missing" for row in expected):
             return False
         # 新版本重绘列表时可能将 0 次且无剩余免费资源的行移出首屏（missing）；
-        # 仅在页脚费用已读出并吻合预期消耗（外部同步校验）时允许计划为 0 的缺失行视为 0。
+        # 仅在允许缺失行兜底时将计划为 0 的缺失行视为 0。
         return all(
             observed.get(row) == want
             or (want == 0 and observed.get(row) is None and view.row_state(row) == "missing")
             for row, want in expected.items()
         )
+
+    def _counts_match(self, view, expected, costs):
+        observed = self._counts(view)
+        if observed == expected:
+            return True
+        if costs is None:
+            return False
+        return self._rows_equal_allowing_zero_missing(view, observed, expected)
 
     def _finished(self, view):
         states = {row: view.row_state(row) for row in HUNT_ROWS}
@@ -1077,10 +1089,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         while monotonic() < deadline:
             view = self._read()
             if view.paid:
-                cancelled = self._cancel_paid_prompt(view)
-                return self._stop(
-                    "出现付费提示，已停止结算" + ("" if cancelled else PAID_MANUAL_HINT),
-                )
+                return self._stop_on_paid_prompt(view, "出现付费提示，已停止结算")
             if view.reward_dismiss:
                 settled_since, settled_frames = None, 0
                 result = self._dismiss_reward_popup(view, evidence, self._settlement_popups)
@@ -1120,8 +1129,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self.sleep(REWARD_POPUP_SETTLE_SECONDS)
         view = self._read()
         if view.paid:
-            cancelled = self._cancel_paid_prompt(view)
-            self._stop("奖励期间出现付费提示" + ("" if cancelled else PAID_MANUAL_HINT))
+            self._stop_on_paid_prompt(view, "奖励期间出现付费提示")
             return None
         if not view.reward_dismiss:
             return view, None, popups
@@ -1133,8 +1141,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         ):
             after = self._read()
             if after.paid:
-                cancelled = self._cancel_paid_prompt(after)
-                self._stop("奖励期间出现付费提示" + ("" if cancelled else PAID_MANUAL_HINT))
+                self._stop_on_paid_prompt(after, "奖励期间出现付费提示")
                 return None
             if after.reward_dismiss:
                 self._stop("奖励关闭点击未发送")
@@ -1156,10 +1163,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return "retry"
         for _ in range(MAX_REWARD_POPUPS + 1):
             if view.paid:
-                cancelled = self._cancel_paid_prompt(view)
-                return self._stop(
-                    "出现付费提示，已停止结算" + ("" if cancelled else PAID_MANUAL_HINT)
-                )
+                return self._stop_on_paid_prompt(view, "出现付费提示，已停止结算")
             if not view.reward_dismiss:
                 break
             result = self._dismiss_reward_popup(view, data, getattr(self, "_settlement_popups", 0))
@@ -1202,21 +1206,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             unchanged = all(a >= b for a, b in zip(after, before))
             rows = data.get("rows", {})
             counts = self._counts(view)
-            same_rows = bool(rows) and (
-                counts == rows
-                or (
-                    any(view.row_state(row) != "missing" for row in rows)
-                    and all(
-                        counts.get(row) == want
-                        or (
-                            want == 0
-                            and counts.get(row) is None
-                            and view.row_state(row) == "missing"
-                        )
-                        for row, want in rows.items()
-                    )
-                )
-            )
+            same_rows = bool(rows) and self._rows_equal_allowing_zero_missing(view, counts, rows)
             active = ((bool(targets) and all(view.row_state(row) == "active" for row in targets))
                       or (base_only and view.button_enabled is True and same_rows))
             if unchanged and active and (same_rows or all(

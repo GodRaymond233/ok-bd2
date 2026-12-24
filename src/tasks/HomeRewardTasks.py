@@ -1,13 +1,12 @@
 """Home-page navigation, pass rewards and arcade browsing for the PC client."""
 from time import monotonic
 
-import numpy as np
-
 from src.icons import TaskIcon
 from src.tasks.BaseBD2Task import BaseBD2Task
+from src.tasks.MailRewardTask import read_normalized_page_labels
 from src.tasks.mission_rewards import reward_popup
 from src.tasks.task_vision_mixin import TaskVisionMixin
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.image_utils import measure_claim_button_brightness
 from src.utils.vision_models import TemplateSpec
 
 PASS_CARD_BADGE = TemplateSpec(
@@ -40,14 +39,7 @@ class HomePageTask(TaskVisionMixin, BaseBD2Task):
     def _read(self, frame=None):
         if frame is None:
             frame = self.capture_frame()
-        height, width = frame.shape[:2]
-        labels = [
-            (normalize_ocr_text(box.name, alnum_only=True),
-             (box.x + box.width / 2) / width, (box.y + box.height / 2) / height, box)
-            for box in self.ocr(frame=frame, threshold=.55, target_height=1080, log=False)
-            if box.width > 0 and box.height > 0
-        ]
-        return frame, labels
+        return frame, read_normalized_page_labels(self, frame)
 
     def _on_page(self, labels):
         return any(text in self.title_labels and x < .40 and y < .12
@@ -93,16 +85,7 @@ class HomePageTask(TaskVisionMixin, BaseBD2Task):
         return True
 
 
-def _button_brightness(frame, box):
-    height, width = frame.shape[:2]
-    # Sample the fill just below the label so that the dark glyphs do not
-    # make a white claim button read as disabled.
-    x0 = max(0, round(box.x + box.width * .15))
-    x1 = min(width, round(box.x + box.width * .85))
-    y0 = max(0, round(box.y + box.height))
-    y1 = min(height, round(y0 + box.height * .35))
-    fill = frame[y0:y1, x0:x1, :3]
-    return float(np.median(fill)) if fill.size else None
+_button_brightness = measure_claim_button_brightness
 
 
 class _BulkRewardTask(HomePageTask):

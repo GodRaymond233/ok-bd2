@@ -541,6 +541,76 @@ class MainStoryVisionMixin:
             return ""
         return normalize_ocr_text(" ".join(box.name for box in boxes if getattr(box, "name", "")))
 
+    def _main_story_keyword_point(
+        self,
+        frame,
+        targets: tuple[tuple[tuple[float, float, float, float], str, tuple[str, ...]], ...],
+        threshold: float,
+        fallback: tuple[float, float],
+    ) -> tuple[float, float]:
+        for bounds, name, keywords in targets:
+            boxes, crop = self._main_story_ocr_boxes(frame, bounds, name, threshold)
+            for box in boxes:
+                if not getattr(box, "name", ""):
+                    continue
+                if not keyword_match_count(
+                    box.name, keywords, fuzzy_ratio=BUTTON_FUZZY_RATIO,
+                ):
+                    continue
+                return self._main_story_box_point(bounds, crop, box)
+        return fallback
+
+    def _main_story_wait_state_change(
+        self,
+        previous,
+        timeout: float,
+        threshold: float,
+        *,
+        read_state,
+        capture_error_label: str,
+        on_change=None,
+    ) -> bool:
+        deadline = monotonic() + max(1.0, timeout)
+        while monotonic() < deadline:
+            self.sleep(0.5)
+            try:
+                frame = self.capture_frame()
+            except Exception as exc:
+                self.info_set(capture_error_label, str(exc))
+                continue
+            state, detail = read_state(frame, threshold)
+            if state is not previous:
+                if on_change is not None:
+                    on_change(state, detail)
+                return True
+        return False
+
+    def _main_story_confirm_click(
+        self,
+        point: tuple[float, float],
+        action: str,
+        *,
+        wait_change,
+        log_prefix: str,
+        retry_info_key: str | None = None,
+    ) -> bool:
+        for attempt in range(1, CLICK_RETRY_ATTEMPTS + 1):
+            self._click_reference(*point)
+            if wait_change():
+                if retry_info_key is not None:
+                    self.info_set(retry_info_key, attempt - 1)
+                return True
+            if attempt < CLICK_RETRY_ATTEMPTS:
+                if retry_info_key is not None:
+                    self.info_set(retry_info_key, attempt)
+                self.log_info(
+                    f"{log_prefix}：「{action}」点击后界面未变化，"
+                    f"重试 {attempt}/{CLICK_RETRY_ATTEMPTS - 1}。",
+                )
+                self.sleep(1.0)
+        self.log_info(f"{log_prefix}：「{action}」连续 {CLICK_RETRY_ATTEMPTS} 次点击均无响应。")
+        return False
+
     def _main_story_button_point(
         self,
         frame,
@@ -556,16 +626,9 @@ class MainStoryVisionMixin:
         兜底点是同一块 ROI 里的实测中心，命不命中都不至于点到别的按钮上。
         """
 
-        boxes, crop = self._main_story_ocr_boxes(frame, bounds, name, threshold)
-        for box in boxes:
-            if not getattr(box, "name", ""):
-                continue
-            if not keyword_match_count(
-                box.name, keywords, fuzzy_ratio=BUTTON_FUZZY_RATIO,
-            ):
-                continue
-            return self._main_story_box_point(bounds, crop, box)
-        return fallback
+        return self._main_story_keyword_point(
+            frame, ((bounds, name, keywords),), threshold, fallback,
+        )
 
     def _main_story_skip_confirm_point(
         self,
@@ -579,16 +642,15 @@ class MainStoryVisionMixin:
         (1046,629)——它落在弹窗正文与「取消」之间，不会误点到别的按钮。
         """
 
-        for bounds in SKIP_CONFIRM_OK_ROIS:
-            boxes, crop = self._main_story_ocr_boxes(frame, bounds, "主线确认跳过", threshold)
-            for box in boxes:
-                if not keyword_match_count(
-                    getattr(box, "name", ""), SKIP_CONFIRM_OK_KEYWORDS,
-                    fuzzy_ratio=BUTTON_FUZZY_RATIO,
-                ):
-                    continue
-                return self._main_story_box_point(bounds, crop, box)
-        return SKIP_CONFIRM_OK_POINTS[0]
+        return self._main_story_keyword_point(
+            frame,
+            tuple(
+                (bounds, "主线确认跳过", SKIP_CONFIRM_OK_KEYWORDS)
+                for bounds in SKIP_CONFIRM_OK_ROIS
+            ),
+            threshold,
+            SKIP_CONFIRM_OK_POINTS[0],
+        )
 
     def _main_story_battle_turn_point(
         self,
@@ -602,17 +664,12 @@ class MainStoryVisionMixin:
         它同样在长条里，不会点到旁边的「切换视角 / 切换画面」。
         """
 
-        boxes, crop = self._main_story_ocr_boxes(
-            frame, LIST_BUTTON_ROI, "主线回合按钮", threshold,
+        return self._main_story_keyword_point(
+            frame,
+            ((LIST_BUTTON_ROI, "主线回合按钮", BATTLE_TURN_BUTTON_KEYWORDS),),
+            threshold,
+            BATTLE_TURN_POINT,
         )
-        for box in boxes:
-            if not keyword_match_count(
-                getattr(box, "name", ""), BATTLE_TURN_BUTTON_KEYWORDS,
-                fuzzy_ratio=BUTTON_FUZZY_RATIO,
-            ):
-                continue
-            return self._main_story_box_point(LIST_BUTTON_ROI, crop, box)
-        return BATTLE_TURN_POINT
 
     def _main_story_subtitle_point(
         self,
@@ -671,20 +728,15 @@ class MainStoryVisionMixin:
         有据可依（此刻提示框刚被 OCR 命中，点落在框内是确定的，不是盲点）。
         """
 
-        for bounds, name, keywords in (
-            (REWARD_POPUP_HINT_ROI, "主线奖励提示", REWARD_POPUP_KEYWORDS),
-            (REWARD_POPUP_TITLE_ROI, "主线奖励标题", REWARD_TITLE_KEYWORDS),
-        ):
-            boxes, crop = self._main_story_ocr_boxes(frame, bounds, name, threshold)
-            for box in boxes:
-                if not getattr(box, "name", ""):
-                    continue
-                if not keyword_match_count(
-                    box.name, keywords, fuzzy_ratio=BUTTON_FUZZY_RATIO,
-                ):
-                    continue
-                return self._main_story_box_point(bounds, crop, box)
-        return REWARD_POPUP_HINT_POINT
+        return self._main_story_keyword_point(
+            frame,
+            (
+                (REWARD_POPUP_HINT_ROI, "主线奖励提示", REWARD_POPUP_KEYWORDS),
+                (REWARD_POPUP_TITLE_ROI, "主线奖励标题", REWARD_TITLE_KEYWORDS),
+            ),
+            threshold,
+            REWARD_POPUP_HINT_POINT,
+        )
 
     def _main_story_ocr_boxes(
         self,
@@ -1220,20 +1272,13 @@ class MainStoryFeatureMixin(MainStoryVisionMixin):
         这里改成短窗口确认 + 有限次重试，失败也只停一次并存图。
         """
 
-        for attempt in range(1, CLICK_RETRY_ATTEMPTS + 1):
-            self._click_reference(*point)
-            if self._main_story_wait_change(previous, confirm_seconds, threshold):
-                self.info_set("主线点击重试次数", attempt - 1)
-                return True
-            if attempt < CLICK_RETRY_ATTEMPTS:
-                self.info_set("主线点击重试次数", attempt)
-                self.log_info(
-                    f"主线刷取：「{action}」点击后界面未变化，"
-                    f"重试 {attempt}/{CLICK_RETRY_ATTEMPTS - 1}。",
-                )
-                self.sleep(1.0)
-        self.log_info(f"主线刷取：「{action}」连续 {CLICK_RETRY_ATTEMPTS} 次点击均无响应。")
-        return False
+        return self._main_story_confirm_click(
+            point,
+            action,
+            wait_change=lambda: self._main_story_wait_change(previous, confirm_seconds, threshold),
+            log_prefix="主线刷取",
+            retry_info_key="主线点击重试次数",
+        )
 
     def _main_story_verify_title(self, frame, threshold: float) -> bool:
         """只在列表页调用：关卡标题出现在列表页左上角，空白视为不认识。"""
@@ -1256,19 +1301,16 @@ class MainStoryFeatureMixin(MainStoryVisionMixin):
     ) -> bool:
         """等界面离开 previous；超时返回 False。"""
 
-        deadline = monotonic() + max(1.0, timeout)
-        while monotonic() < deadline:
-            self.sleep(0.5)
-            try:
-                frame = self.capture_frame()
-            except Exception as exc:
-                self.info_set("主线截图错误", str(exc))
-                continue
-            state, evidence = self._main_story_state(frame, threshold)
-            if state is not previous:
-                self.info_set("主线当前界面", f"{state.value}｜{evidence}")
-                return True
-        return False
+        return self._main_story_wait_state_change(
+            previous,
+            timeout,
+            threshold,
+            read_state=self._main_story_state,
+            capture_error_label="主线截图错误",
+            on_change=lambda state, evidence: self.info_set(
+                "主线当前界面", f"{state.value}｜{evidence}",
+            ),
+        )
 
     def _main_story_set_stats(self, battles: int, autos: int, cycles: int) -> None:
         self.info_set("主线战斗次数", battles)

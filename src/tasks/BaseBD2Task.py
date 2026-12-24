@@ -924,6 +924,23 @@ class BaseBD2Task(BaseTask):
         self.log_warning(message, notify=notify)
         return False
 
+    def _match_central_template(self, frame, spec: TemplateSpec, *, min_size: int = 8):
+        cache = self.__dict__.setdefault("_central_template_cache", {})
+
+        def loader(_template_dir, template_spec):
+            loaded = task_vision.load_template(TEMPLATE_DIR, template_spec, cache=cache)
+            return loaded[0], loaded[1]
+
+        return task_vision.match_template(
+            frame,
+            spec,
+            self.config,
+            TEMPLATE_DIR,
+            cache=cache,
+            min_size=min_size,
+            loader=loader,
+        )
+
     def _match_house_button(self, frame):
         """用专门的 1080p 基准模板识别右上角小房子按钮。"""
         try:
@@ -950,15 +967,7 @@ class BaseBD2Task(BaseTask):
                 min_pixel_score=0.70,
                 min_zncc_score=0.70,
             )
-            cache = self.__dict__.setdefault("_central_template_cache", {})
-            result = task_vision.match_template(
-                frame,
-                spec,
-                self.config,
-                TEMPLATE_DIR,
-                cache=cache,
-                min_size=4,
-            )
+            result = self._match_central_template(frame, spec, min_size=4)
             if result.score < threshold:
                 self.info_set(
                     "返回主页房子模板",
@@ -1455,23 +1464,7 @@ class BaseBD2Task(BaseTask):
                 candidate_center_roi=(0.0, 0.0, 0.16, 0.14),
                 scale_ratios=(0.95, 1.0, 1.05),
             )
-            cache = self.__dict__.setdefault("_central_template_cache", {})
-
-            def loader(_template_dir, template_spec):
-                loaded = task_vision.load_template(
-                    TEMPLATE_DIR, template_spec, cache=cache
-                )
-                return loaded[0], loaded[1]
-
-            result = task_vision.match_template(
-                frame,
-                spec,
-                self.config,
-                TEMPLATE_DIR,
-                cache=cache,
-                min_size=8,
-                loader=loader,
-            )
+            result = self._match_central_template(frame, spec, min_size=8)
             frame_h, frame_w = frame.shape[:2]
             if result.score < threshold:
                 self.info_set("左上角返回模板", f"未命中 {result.score:.3f}/{threshold:.3f}")

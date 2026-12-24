@@ -28,6 +28,7 @@ from src.tasks.quick_hunt_plan import (
     validate_plan,
 )
 from src.ui.config_store import save_option
+from src.ui.widgets import clear_layout
 
 DIALOG_DEFAULT_SIZE = (900, 780)
 DIALOG_MIN_SIZE = (560, 440)
@@ -62,14 +63,6 @@ def create_button(text, callback, enabled=True):
     widget.setEnabled(enabled)
     widget.clicked.connect(lambda _checked=False: callback())
     return widget
-
-
-def clear_layout(layout):
-    while layout.count():
-        item = layout.takeAt(0)
-        if item.widget():
-            item.widget().hide()
-            item.widget().deleteLater()
 
 
 class QuickHuntPlanDialog(QDialog):

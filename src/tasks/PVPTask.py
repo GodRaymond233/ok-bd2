@@ -32,7 +32,7 @@ from src.tasks.challenge_page import (
     read_screen,
     return_from_challenge,
 )
-from src.tasks.map_trade.models import MatchResult, TemplateSpec
+from src.tasks.map_trade.models import TemplateSpec
 from src.tasks.pvp_background import (
     BACKGROUND_INDICATOR_FALLBACK_POINT,
     BACKGROUND_INDICATOR_ROI,
@@ -48,8 +48,8 @@ from src.tasks.pvp_background import (
 )
 from src.tasks.pvp_battle_menu import BACKGROUND, FREE, START_BUTTON, BattleMenu, is_pvp_formation
 from src.tasks.run_history import BEIJING_TZ, pvp_settlement_end_ts
+from src.tasks.task_vision_mixin import TaskVisionMixin
 from src.ui.text import tr
-from src.utils import task_vision
 from src.utils.calibration import FHD_1080, HD_720, QHD_1440
 from src.utils.cartridge_quick_switch import (
     BATTLE_GAMEPLAY_CATEGORY_LABEL,
@@ -145,8 +145,9 @@ def _background_day(record):
     return None
 
 
-class PVPTask(BaseBD2Task):
+class PVPTask(TaskVisionMixin, BaseBD2Task):
     waits_for_login = True
+    match_min_size = 5
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "镜中之战"
@@ -156,10 +157,7 @@ class PVPTask(BaseBD2Task):
         self.group_icon = FluentIcon.CALENDAR
         # 随「每日结算」在日常页统一编排与配置，任务页隐藏独立入口但保留注册供批次与后台巡检调用。
         self.visible = False
-        self._templates: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
-        self._missing_template_names: set[str] = set()
-        self._match_error_names: set[str] = set()
-        self._match_pause_until = 0.0
+        self._init_vision_state()
         self.default_config.update(
             {
                 "启用": True,
@@ -2084,41 +2082,6 @@ class PVPTask(BaseBD2Task):
                 return
             self.sleep(interval)
 
-    def _match(self, frame, spec: TemplateSpec) -> MatchResult:
-        empty = MatchResult(-1.0, (0, 0), (0, 0))
-        if monotonic() < self._match_pause_until:
-            return empty
-
-        try:
-            return task_vision.match_template(
-                frame,
-                spec,
-                self.config,
-                TEMPLATE_DIR,
-                cache=self._templates,
-                min_size=5,
-                loader=lambda _template_dir, spec: self._load_template(spec),
-            )
-        except RuntimeError as exc:
-            if spec.name not in self._missing_template_names:
-                self._missing_template_names.add(spec.name)
-                self.log_warning(str(exc), notify=True)
-            return empty
-        except (cv2.error, MemoryError) as exc:
-            self._match_pause_until = monotonic() + 2.0
-            message = f"图像匹配内存不足，暂停识别2秒：{spec.name}"
-            self.info_set("匹配错误", message)
-            if spec.name not in self._match_error_names:
-                self._match_error_names.add(spec.name)
-                self.log_warning(f"{message}；{exc}", notify=True)
-            return empty
-
-    def _load_template(self, spec: TemplateSpec) -> tuple[np.ndarray, np.ndarray | None]:
-        return task_vision.load_template(TEMPLATE_DIR, spec, cache=self._templates)
-
-    def _passes(self, result: MatchResult, spec: TemplateSpec) -> bool:
-        return task_vision.passes_match(result, spec, self.config)
-
     def _ocr_text(
         self,
         frame,
@@ -2230,13 +2193,6 @@ class PVPTask(BaseBD2Task):
             return True
         return False
 
-    def _click_reference(self, x: int, y: int, after_sleep: float = 0.0):
-        self.operate_click(
-            max(0.0, min(1.0, x / REFERENCE_WIDTH)),
-            max(0.0, min(1.0, y / REFERENCE_HEIGHT)),
-            after_sleep=after_sleep,
-        )
-
     def _click_frame_point(
         self,
         frame: np.ndarray,
@@ -2307,8 +2263,6 @@ class PVPTask(BaseBD2Task):
     @staticmethod
     def _ocr_pattern_match_count(text: str, patterns: list[str]) -> int:
         return sum(1 for pattern in patterns if PVPTask._matches_any(text, [pattern]))
-
-    _normalize_text = staticmethod(normalize_ocr_text)
 
     @staticmethod
     def _normalize_multiplier_text(text: str) -> str:

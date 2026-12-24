@@ -200,7 +200,6 @@ class OcrUtilsTest(unittest.TestCase):
 class TemplateLoadingTest(unittest.TestCase):
     def _loaders(self, path):
         from src.tasks.BaseBD2Task import BaseBD2Task
-        from src.tasks.QuickSuppressionTask import QuickSuppressionTask
 
         self.enterContext(patch("src.tasks.BaseBD2Task.TEMPLATE_DIR", path.parent))
         self.enterContext(
@@ -209,16 +208,12 @@ class TemplateLoadingTest(unittest.TestCase):
                 path.name,
             )
         )
-        self.enterContext(patch("src.tasks.QuickSuppressionTask.TEMPLATE_PATH", path))
         recent_pvp = object.__new__(BaseBD2Task)
-        loading = object.__new__(QuickSuppressionTask)
-        loading._loading_template = None
         cache = {}
         spec = TemplateSpec("unicode", path.name)
         return (
             ("task_vision", lambda: task_vision.load_template(path.parent, spec, cache)),
             ("recent_pvp", recent_pvp._load_recent_pvp_cartridge_template),
-            ("loading", loading._load_loading_template),
         )
 
     def test_unicode_template_paths_preserve_channels_and_cache(self):

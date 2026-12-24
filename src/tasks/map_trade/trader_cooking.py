@@ -563,19 +563,27 @@ class CookingFlowMixin:
             return True
         return None
 
+    def _wait_for_detail_matching(
+        self,
+        recipe: str,
+        timeout: float,
+        predicate=None,
+    ) -> CookingDetailSnapshot | None:
+        end_at = monotonic() + max(0.0, timeout)
+        while True:
+            snapshot = self._cooking_detail_snapshot(recipe)
+            if snapshot is not None and (predicate is None or predicate(snapshot)):
+                return snapshot
+            if monotonic() >= end_at:
+                return None
+            self.task.sleep(COOKING_POLL_INTERVAL)
+
     def _wait_for_cooking_detail(
         self,
         recipe: str,
         timeout: float,
     ) -> CookingDetailSnapshot | None:
-        end_at = monotonic() + max(0.0, timeout)
-        while True:
-            snapshot = self._cooking_detail_snapshot(recipe)
-            if snapshot is not None:
-                return snapshot
-            if monotonic() >= end_at:
-                return None
-            self.task.sleep(COOKING_POLL_INTERVAL)
+        return self._wait_for_detail_matching(recipe, timeout)
 
     def _select_max_cooking_quantity(self, recipe: str) -> CookingDetailSnapshot | None:
         for attempt in range(1, COOKING_QUANTITY_ATTEMPTS + 1):
@@ -594,16 +602,13 @@ class CookingFlowMixin:
         recipe: str,
         timeout: float,
     ) -> CookingDetailSnapshot | None:
-        end_at = monotonic() + max(0.0, timeout)
-        while True:
-            snapshot = self._cooking_detail_snapshot(recipe)
-            if snapshot is not None and snapshot.enabled:
-                quantity = self.vision.match(snapshot.frame, COOKING_MAX_QUANTITY_TEMPLATE)
-                if self.vision.passes(quantity, COOKING_MAX_QUANTITY_TEMPLATE):
-                    return snapshot
-            if monotonic() >= end_at:
-                return None
-            self.task.sleep(COOKING_POLL_INTERVAL)
+        def is_max(snapshot: CookingDetailSnapshot) -> bool:
+            if not snapshot.enabled:
+                return False
+            quantity = self.vision.match(snapshot.frame, COOKING_MAX_QUANTITY_TEMPLATE)
+            return self.vision.passes(quantity, COOKING_MAX_QUANTITY_TEMPLATE)
+
+        return self._wait_for_detail_matching(recipe, timeout, is_max)
 
     def _cooking_detail_snapshot(
         self,
@@ -684,15 +689,15 @@ class CookingFlowMixin:
         return False
 
     def _wait_for_cooking_started(self, recipe: str, timeout: float) -> bool:
-        end_at = monotonic() + max(0.0, timeout)
-        while True:
-            detail = self._cooking_detail_snapshot(recipe)
-            if detail is not None and detail.bright_ratio < COOKING_START_ENABLED_BRIGHT_RATIO:
-                self._status("料理状态", f"{recipe} 制作按钮已变灰")
-                return True
-            if monotonic() >= end_at:
-                return False
-            self.task.sleep(COOKING_POLL_INTERVAL)
+        detail = self._wait_for_detail_matching(
+            recipe,
+            timeout,
+            lambda snapshot: snapshot.bright_ratio < COOKING_START_ENABLED_BRIGHT_RATIO,
+        )
+        if detail is not None:
+            self._status("料理状态", f"{recipe} 制作按钮已变灰")
+            return True
+        return False
 
     def _wait_for_cooking_result(self, recipe: str, timeout: float):
         end_at = monotonic() + max(0.0, timeout)

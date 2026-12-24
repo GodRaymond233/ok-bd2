@@ -520,6 +520,31 @@ def _iter_response_peaks(
         working[top:bottom, left:right] = -1.0
 
 
+def _iter_response_peak_regions(
+    response: np.ndarray,
+    search: np.ndarray,
+    template: np.ndarray,
+    *,
+    template_threshold: float,
+    center_bounds: tuple[int, int, int, int] | None,
+    suppression_radius: int | tuple[int, int] | None,
+    max_independent_candidates: int,
+) -> Iterator[tuple[float, tuple[int, int], np.ndarray]]:
+    height, width = template.shape[:2]
+    for score, (x, y) in _iter_response_peaks(
+        response,
+        template.shape,
+        template_threshold,
+        center_bounds,
+        suppression_radius,
+        max_independent_candidates,
+    ):
+        region = search[y : y + height, x : x + width]
+        if region.shape != template.shape:
+            break
+        yield score, (x, y), region
+
+
 def independent_match_candidates(
     response: np.ndarray,
     search: np.ndarray,
@@ -539,15 +564,16 @@ def independent_match_candidates(
     remains the strict compatibility path for generic callers.
     """
 
-    height, width = template.shape[:2]
     matches: list[TemplateCandidate] = []
-    for score, (x, y) in _iter_response_peaks(
-        response, template.shape, template_threshold, center_bounds,
-        suppression_radius, max_independent_candidates,
+    for score, (x, y), region in _iter_response_peak_regions(
+        response,
+        search,
+        template,
+        template_threshold=template_threshold,
+        center_bounds=center_bounds,
+        suppression_radius=suppression_radius,
+        max_independent_candidates=max_independent_candidates,
     ):
-        region = search[y : y + height, x : x + width]
-        if region.shape != template.shape:
-            break
         pixel_score, zncc_score, gradient_score, edge_score = template_candidate_evidence(
             region,
             template,
@@ -619,13 +645,16 @@ def independent_pixel_valid_matches(
 ) -> tuple[PixelValidMatch, ...]:
     """Enumerate independent dual-valid candidates in template-score order."""
 
-    height, width = template.shape[:2]
     matches: list[PixelValidMatch] = []
-    for score, (x, y) in _iter_response_peaks(
-        response, template.shape, template_threshold, center_bounds,
-        suppression_radius, max_independent_candidates,
+    for score, (x, y), region in _iter_response_peak_regions(
+        response,
+        search,
+        template,
+        template_threshold=template_threshold,
+        center_bounds=center_bounds,
+        suppression_radius=suppression_radius,
+        max_independent_candidates=max_independent_candidates,
     ):
-        region = search[y : y + height, x : x + width]
         candidate_pixel_score = pixel_similarity(region, template, mask)
         candidate_zncc_score = (
             masked_zncc(region, template, mask)
@@ -723,3 +752,25 @@ def reference_roi_frame(
     right = left + roi_width
     bottom = top + roi_height
     return left, top, image[top:bottom, left:right]
+
+
+def points_within(
+    point_a: tuple[float, float] | None,
+    point_b: tuple[float, float] | None,
+    tolerance: float,
+) -> bool:
+    """Return True when two 2D points exist and lie within Chebyshev distance ``tolerance``."""
+    if point_a is None or point_b is None:
+        return False
+    return max(abs(point_a[0] - point_b[0]), abs(point_a[1] - point_b[1])) <= tolerance
+
+
+def measure_claim_button_brightness(frame: np.ndarray, box: object) -> float | None:
+    """Sample median BGR brightness just below a button's OCR text box to avoid dark glyphs."""
+    height, width = frame.shape[:2]
+    left = max(0, round(box.x + box.width * 0.15))
+    right = min(width, round(box.x + box.width * 0.85))
+    top = max(0, round(box.y + box.height))
+    bottom = min(height, round(top + box.height * 0.35))
+    fill = frame[top:bottom, left:right, :3]
+    return float(np.median(fill)) if fill.size else None

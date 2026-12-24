@@ -2,8 +2,6 @@ import re
 from pathlib import Path
 from time import monotonic
 
-import cv2
-import numpy as np
 from ok.core.events import communicate
 from ok.task.exceptions import CaptureException, FinishedException, TaskDisabledException
 from pywintypes import error as WindowsError
@@ -14,11 +12,35 @@ from src.interaction.BD2Interaction import InputTargetChanged
 from src.tasks.BaseBD2Task import BaseBD2Task, GameFrameUnavailable, HomeModalStuck
 from src.tasks.login_gate import login_ready, release_after_login
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
-from src.utils import task_vision
+from src.tasks.task_vision_mixin import (
+    LOADING_TEMPLATE as LOADING_TEMPLATE,
+)
+from src.tasks.task_vision_mixin import (
+    TaskVisionMixin,
+)
 from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
+BROWNDUSTX_TEMPLATE = TemplateSpec(
+    name="browndustx",
+    file_name="browndustx.png",
+    threshold_key="BrownDustX 阈值",
+    default_threshold=0.82,
+    candidate_threshold=0.0,
+)
+CONFIRM_TEMPLATE = TemplateSpec(
+    name="browndustx_confirm",
+    file_name="browndustx-confirm.png",
+    threshold_key="BrownDustX Confirm 阈值",
+    default_threshold=0.82,
+)
+TOUCH_TO_START_TEMPLATE = TemplateSpec(
+    name="touch_to_start",
+    file_name="touch-to-start.png",
+    threshold_key="TOUCH TO START 阈值",
+    default_threshold=0.78,
+)
 PRELOGIN_STATES = frozenset({"waiting", "browndustx", "waiting_update", "downloading"})
 DOWNLOAD_PROGRESS_PATTERN = re.compile(
     r"(?<!\d)(?:100(?:[.,]0+)?|\d{1,2}(?:[.,]\d+)?)\s*[%％]"
@@ -79,7 +101,7 @@ def touch_prompt_point(frame, boxes):
     return None
 
 
-class AutoLoginTask(BaseBD2Task):
+class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.group_name = "启动"
@@ -117,7 +139,7 @@ class AutoLoginTask(BaseBD2Task):
         for key in self.default_config:
             if key.endswith("百分比"):
                 self.config_type[key] = {"hidden": True}
-        self._templates: dict[str, np.ndarray] = {}
+        self._init_vision_state()
         self._state = "waiting"
         self._home_bright_since: float | None = None
         self._login_clicked_at: float | None = None
@@ -132,9 +154,6 @@ class AutoLoginTask(BaseBD2Task):
         self._session_window = None
         self._touch_candidate = None
         self._login_retry_used = False
-        self._missing_template_names: set[str] = set()
-        self._match_error_names: set[str] = set()
-        self._match_pause_until = 0.0
         self._news_page_back_attempts = 0
         self._news_page_back_exhausted = False
         self._window_unstable_since = None
@@ -648,51 +667,6 @@ class AutoLoginTask(BaseBD2Task):
         self._reset_login_state()
         self._login_retry_not_before = now + retry_delay
 
-    @staticmethod
-    def _empty_match() -> MatchResult:
-        return MatchResult(-1.0, (0, 0), (0, 0))
-
-    def _match(self, frame, spec: TemplateSpec) -> MatchResult:
-        empty = self._empty_match()
-        if monotonic() < self._match_pause_until:
-            return empty
-
-        try:
-            return task_vision.match_template(
-                frame,
-                spec,
-                self.config,
-                TEMPLATE_DIR,
-                cache=self._templates,
-                min_size=8,
-                loader=lambda _template_dir, spec: (
-                    self._load_template(spec),
-                    self._load_template_mask(spec),
-                ),
-            )
-        except RuntimeError as exc:
-            if spec.name not in self._missing_template_names:
-                self._missing_template_names.add(spec.name)
-                self.log_warning(str(exc), notify=True)
-            return empty
-        except (cv2.error, MemoryError) as exc:
-            self._match_pause_until = monotonic() + 2.0
-            message = f"图像匹配内存不足，暂停识别2秒：{spec.name}"
-            self.info_set("匹配错误", message)
-            if spec.name not in self._match_error_names:
-                self._match_error_names.add(spec.name)
-                self.log_warning(f"{message}；{exc}", notify=True)
-            return empty
-
-    def _load_template(self, spec: TemplateSpec) -> np.ndarray:
-        return task_vision.load_template(TEMPLATE_DIR, spec, cache=self._templates)[0]
-
-    def _load_template_mask(self, spec: TemplateSpec) -> np.ndarray | None:
-        return task_vision.load_template(TEMPLATE_DIR, spec, cache=self._templates)[1]
-
-    def _passes(self, result: MatchResult, spec: TemplateSpec) -> bool:
-        return task_vision.passes_match(result, spec, self.config)
-
     def _passes_strict(self, result: MatchResult, spec: TemplateSpec) -> bool:
         if not self._passes(result, spec):
             return False
@@ -900,33 +874,3 @@ class AutoLoginTask(BaseBD2Task):
         return " ".join(box.name for box in boxes if getattr(box, "name", ""))
 
     _normalize_ocr_text = staticmethod(normalize_ocr_text)
-
-
-BROWNDUSTX_TEMPLATE = TemplateSpec(
-    name="browndustx",
-    file_name="browndustx.png",
-    threshold_key="BrownDustX 阈值",
-    default_threshold=0.82,
-    candidate_threshold=0.0,
-)
-
-CONFIRM_TEMPLATE = TemplateSpec(
-    name="browndustx_confirm",
-    file_name="browndustx-confirm.png",
-    threshold_key="BrownDustX Confirm 阈值",
-    default_threshold=0.82,
-)
-
-TOUCH_TO_START_TEMPLATE = TemplateSpec(
-    name="touch_to_start",
-    file_name="touch-to-start.png",
-    threshold_key="TOUCH TO START 阈值",
-    default_threshold=0.78,
-)
-
-LOADING_TEMPLATE = TemplateSpec(
-    name="ui_loading_black",
-    file_name="image/UI_loading_black.png",
-    threshold_key="加载页面阈值",
-    default_threshold=0.72,
-)

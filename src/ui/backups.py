@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from src.compat.backups import BackupStore, normalized_version
 from src.compat.legacy_electron import inspect_legacy_electron, remove_legacy_electron
 from src.ui.text import tr
+from src.ui.widgets import Hairline as _Hairline
 
 DEFAULT_HINT = "恢复前会自动备份当前配置；仅可恢复当前版本的快照。"
 
@@ -52,17 +53,6 @@ def _format_timestamp(raw: str) -> str:
         return parsed.strftime("%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError):
         return str(raw)[:19]
-
-
-class _Hairline(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(1)
-        theme.changed.connect(self.update)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), theme.color("separator"))
 
 
 class CleanupWorker(QThread):

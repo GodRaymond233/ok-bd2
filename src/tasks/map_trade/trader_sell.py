@@ -332,14 +332,10 @@ class SellFlowMixin:
             if _frame_has_spinner(frame):
                 blank_hits = 0
                 continue
-            title = self._normal(self.vision.ocr_text(
-                frame, f"卡带{shop}出售页标题", relative_roi=SHOP_MODE_TITLE_REGION,
-            ))
-            dialog = self._normal(self.vision.ocr_text(
-                frame, f"卡带{shop}出售弹窗", relative_roi=SALE_DIALOG_REGION,
-            ))
-            if "出售" in title and not any(
-                word in dialog for word in SALE_BLOCKING_DIALOG_KEYWORDS
+            if self._is_clean_sell_page_frame(
+                frame,
+                f"卡带{shop}出售页标题",
+                f"卡带{shop}出售弹窗",
             ):
                 blank_hits += 1
             else:
@@ -439,6 +435,22 @@ class SellFlowMixin:
             self.task.log_warning("最高价出售失败：" + "、".join(entry.item for entry in failed))
         return not failed
 
+    def _is_clean_sell_page_frame(
+        self,
+        frame: np.ndarray,
+        title_label: str,
+        dialog_label: str,
+        *,
+        blocking_keywords: tuple[str, ...] = SALE_BLOCKING_DIALOG_KEYWORDS,
+    ) -> bool:
+        title = self._normal(self.vision.ocr_text(
+            frame, title_label, relative_roi=SHOP_MODE_TITLE_REGION,
+        ))
+        dialog = self._normal(self.vision.ocr_text(
+            frame, dialog_label, relative_roi=SALE_DIALOG_REGION,
+        ))
+        return "出售" in title and not any(word in dialog for word in blocking_keywords)
+
     def _sale_list_ready_to_continue(self, *, allow_blank_grid: bool = False) -> bool:
         from src.tasks import run_history
 
@@ -448,13 +460,7 @@ class SellFlowMixin:
         frame = self.vision.capture()
         if _frame_has_spinner(frame):
             return False
-        title = self._normal(self.vision.ocr_text(
-            frame, "出售继续页面", relative_roi=SHOP_MODE_TITLE_REGION,
-        ))
-        dialog = self._normal(self.vision.ocr_text(
-            frame, "出售继续弹窗", relative_roi=SALE_DIALOG_REGION,
-        ))
-        if "出售" not in title or any(word in dialog for word in SALE_BLOCKING_DIALOG_KEYWORDS):
+        if not self._is_clean_sell_page_frame(frame, "出售继续页面", "出售继续弹窗"):
             return False
         if allow_blank_grid:
             return True
@@ -777,13 +783,12 @@ class SellFlowMixin:
         while True:
             frame = self.vision.capture()
             if require_sell_page:
-                title = self._normal(self.vision.ocr_text(
-                    frame, "出售库存复核页面", relative_roi=SHOP_MODE_TITLE_REGION,
-                ))
-                dialog = self._normal(self.vision.ocr_text(
-                    frame, "出售库存复核弹窗", relative_roi=SALE_DIALOG_REGION,
-                ))
-                if "出售" not in title or "拥有" in dialog or "可购买" in dialog:
+                if not self._is_clean_sell_page_frame(
+                    frame,
+                    "出售库存复核页面",
+                    "出售库存复核弹窗",
+                    blocking_keywords=("拥有", "可购买"),
+                ):
                     if monotonic() >= end_at:
                         return None
                     self.task.sleep(interval)
@@ -1017,6 +1022,10 @@ class SellFlowMixin:
                 return len(digits) == 1 and re.fullmatch(r"120[%％]", digits[0]) is not None
         return False
 
+    def _normalized_entry_names(self, entry: CalendarEntry) -> tuple[str, ...]:
+        names = (entry.item, *entry.aliases, *ITEM_ALIASES.get(entry.item, ()))
+        return tuple(self._normal(value) for value in names if value)
+
     def _locate_sale_items(
         self,
         entry: CalendarEntry,
@@ -1030,8 +1039,7 @@ class SellFlowMixin:
         string such as ``4120%`` as a premium marker.
         """
 
-        names = (entry.item, *entry.aliases, *ITEM_ALIASES.get(entry.item, ()))
-        normalized_names = tuple(self._normal(value) for value in names if value)
+        normalized_names = self._normalized_entry_names(entry)
         catalog = self._sale_title_catalog(entry)
         self._sale_reference_view = None
         saw_item_name = False
@@ -1228,8 +1236,7 @@ class SellFlowMixin:
         when OCR temporarily misses one or more 120% markers.
         """
 
-        names = (entry.item, *entry.aliases, *ITEM_ALIASES.get(entry.item, ()))
-        normalized_names = tuple(self._normal(value) for value in names if value)
+        normalized_names = self._normalized_entry_names(entry)
         catalog = self._sale_title_catalog(entry)
         signature = []
         matching_boxes = []
@@ -1556,44 +1563,44 @@ class SellFlowMixin:
                 return False
             self.task.sleep(SALE_OCR_INTERVAL)
 
-    def _wait_owned_quantity(self, timeout: float = SALE_DIALOG_TIMEOUT) -> int | None:
-        end_at = monotonic() + max(0.0, timeout)
-        while True:
-            text = self.vision.ocr_text(
-                self.vision.capture(),
-                "出售弹窗库存",
-                relative_roi=SALE_DIALOG_REGION,
-            )
-            normalized = self.vision.simplify(text)
-            matched = SALE_OWNED_PATTERN.search(normalized)
-            if matched is not None:
-                quantity = self._quantity_from_text(matched.group(1))
-                if quantity is not None:
-                    return quantity
-            if monotonic() >= end_at:
-                return None
-            self.task.sleep(SALE_OCR_INTERVAL)
-
-    def _wait_available_quantity(
+    def _wait_dialog_quantity(
         self,
+        label: str,
+        pattern: re.Pattern[str],
+        *,
+        positive: bool = False,
         timeout: float = SALE_DIALOG_TIMEOUT,
     ) -> int | None:
         end_at = monotonic() + max(0.0, timeout)
         while True:
             text = self.vision.ocr_text(
                 self.vision.capture(),
-                "出售弹窗可购买数量",
+                label,
                 relative_roi=SALE_DIALOG_REGION,
             )
             normalized = self.vision.simplify(text)
-            matched = SALE_AVAILABLE_PATTERN.search(normalized)
+            matched = pattern.search(normalized)
             if matched is not None:
                 quantity = self._quantity_from_text(matched.group(1))
-                if quantity is not None and quantity > 0:
+                if quantity is not None and (not positive or quantity > 0):
                     return quantity
             if monotonic() >= end_at:
                 return None
             self.task.sleep(SALE_OCR_INTERVAL)
+
+    def _wait_owned_quantity(self, timeout: float = SALE_DIALOG_TIMEOUT) -> int | None:
+        return self._wait_dialog_quantity("出售弹窗库存", SALE_OWNED_PATTERN, timeout=timeout)
+
+    def _wait_available_quantity(
+        self,
+        timeout: float = SALE_DIALOG_TIMEOUT,
+    ) -> int | None:
+        return self._wait_dialog_quantity(
+            "出售弹窗可购买数量",
+            SALE_AVAILABLE_PATTERN,
+            positive=True,
+            timeout=timeout,
+        )
 
     def _wait_selected_sale_quantity(
         self,
