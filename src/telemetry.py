@@ -372,12 +372,12 @@ def run_startup_telemetry(
     """Synchronously evaluate and send at most one startup ping; returns True if sent."""
     environ = os.environ if env is None else env
     force = environ.get(TELEMETRY_FORCE_ENV, "").strip().lower() in {"1", "true", "yes"}
-    if not force and installed_base(context.working_dir) is None:
-        return False
-    if not is_telemetry_enabled(context, env=environ):
-        return False
     target = resolve_endpoint(environ) if endpoint is None else endpoint.strip()
-    if not target:
+    if (
+        (not force and installed_base(context.working_dir) is None)
+        or not is_telemetry_enabled(context, env=environ)
+        or not target
+    ):
         return False
 
     path = state_path or default_state_path(environ)
@@ -406,9 +406,7 @@ def schedule_startup_telemetry(
 ) -> threading.Thread | None:
     """Fire startup telemetry in a daemon thread so startup is never delayed."""
     force = os.environ.get(TELEMETRY_FORCE_ENV, "").strip().lower() in {"1", "true", "yes"}
-    if not force and installed_base(context.working_dir) is None:
-        return None
-    if not resolve_endpoint():
+    if (not force and installed_base(context.working_dir) is None) or not resolve_endpoint():
         return None
 
     def _worker() -> None:

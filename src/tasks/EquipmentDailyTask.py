@@ -504,8 +504,6 @@ class EquipmentDailyTask(BaseBD2Task):
             capture_failure_frame(self, "dismantle_reward_mismatch", dialog.frame)
             self.operate_click(*cancel, name="取消品质未确认的分解", after_sleep=0.8)
             screen = self._read_equipment()
-            if screen is None:
-                return False
             if screen.selection_page is not None:
                 screen = self._leave_selection_page(screen)
                 if screen is None:

@@ -103,17 +103,24 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                 )
 
     def test_my_home_sign_in_recovers_from_template_miss_with_header_ocr(self):
+        from unittest.mock import patch
+
+        from src.tasks.map_trade.models import MatchResult
+        from tests.helpers import FakeClock
+
         for title, expected in (("我的小屋", True), ("其他页面", False)):
             with self.subTest(title=title):
+                clock = FakeClock()
                 task = object.__new__(DailyTask)
-                task.config = {"小屋页面等待秒数": 12.0}
+                task.config = {"小屋页面等待秒数": 0.8}
                 task.log_info = lambda *_args, **_kwargs: None
                 task._status_set = lambda *_args, **_kwargs: None
                 task._sleep_after_recognition = lambda: None
-                task.sleep = lambda *_args, **_kwargs: None
+                task.sleep = clock.sleep
                 task.capture_frame = lambda: np.zeros((1080, 1920, 3), dtype=np.uint8)
                 task._wait_loading_or_template = lambda *_args, **_kwargs: ("none", False)
-                task._wait_for_template = lambda *_args, **_kwargs: False
+                task._match = lambda *_args, **_kwargs: MatchResult(-1.0, (0, 0), (0, 0))
+                task._passes = lambda *_args, **_kwargs: False
                 task.prepare_home = lambda *_args, **_kwargs: True
                 task._frame_confirms_home = lambda *_args, **_kwargs: False
                 clicks = []
@@ -126,7 +133,8 @@ class DailyTaskHelperTest(StageHistoryTestCase):
 
                 task._quick_vision = lambda: SimpleNamespace(ocr_text=ocr_text)
 
-                self.assertIs(expected, DailyTask.run_my_home_sign_in(task))
+                with patch("src.tasks.DailyTask.monotonic", clock):
+                    self.assertIs(expected, DailyTask.run_my_home_sign_in(task))
                 # 小屋的返回条比自己更宽，箭头在参考 (172,48)；
                 # 旧值 (100,50) 点在返回条左侧空白上，实机点不动。
                 self.assertEqual(

@@ -1455,8 +1455,9 @@ class TradeNavigationTest(unittest.TestCase):
                     vision = Vision(task)
                     vision.click_client = Mock()
                     navigator = Navigator(task, vision)
-                    navigator.require_home_match = True
-                    navigator.classify = lambda frame=None: ScreenState.SANDBOX
+                    navigator.classify = lambda frame=None: (
+                        ScreenState.SANDBOX if visible else ScreenState.UNKNOWN
+                    )
                     navigator._wait_for_cartridge_home = Mock(return_value=True)
 
                     result = navigator.return_home()

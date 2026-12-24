@@ -308,8 +308,6 @@ class MissionRewardTask(MailboxTaskBase):
                 target_y = badge_y
             else:
                 _, boxes, frame = self._read_pass_claim_view()
-                if frame is None:
-                    return False
                 height, width = frame.shape[:2]
                 if pass_title_count(boxes, width, height) != 1:
                     return False
@@ -330,8 +328,6 @@ class MissionRewardTask(MailboxTaskBase):
             nonlocal first
             if not first:
                 _, boxes, frame = self._read_pass_claim_view()
-                if frame is None:
-                    return False
                 height, width = frame.shape[:2]
                 if pass_title_count(boxes, width, height) != 1:
                     return False
@@ -350,8 +346,6 @@ class MissionRewardTask(MailboxTaskBase):
             nonlocal first
             if not first:
                 _, boxes, frame = self._read_pass_claim_view()
-                if frame is None:
-                    return False
                 height, width = frame.shape[:2]
                 if pass_title_count(boxes, width, height) != 1:
                     return False
@@ -533,8 +527,6 @@ class MissionRewardTask(MailboxTaskBase):
 
         for _step in range(PASS_MAX_BADGE_STEPS):
             _, boxes, frame = self._read_pass_claim_view()
-            if frame is None:
-                return self._fail("通行证画面读取")
             target = self._next_pass_badge(frame, boxes, skipped)
             if target is None:
                 if scrolls < PASS_LIST_SCROLL_ROUNDS:
@@ -607,13 +599,12 @@ class MissionRewardTask(MailboxTaskBase):
             point = pass_slot_point(index)
             _, boxes, frame = self._read_pass_claim_view()
             label = f"第{index + 1}张通行证"
-            if frame is not None:
-                height, width = frame.shape[:2]
-                cards = pass_list_cards(boxes, width, height)
-                name = pass_card_name_near_slot(cards, point[1])
-                if name:
-                    label = name
-                    checked_names.add(name)
+            height, width = frame.shape[:2]
+            cards = pass_list_cards(boxes, width, height)
+            name = pass_card_name_near_slot(cards, point[1])
+            if name:
+                label = name
+                checked_names.add(name)
             if not self._click_pass_point(point, label, after_sleep=.8):
                 return self._fail(f"{label}入口点击")
             outcome = self._claim_opened_pass(label, check_all_tabs=True)
@@ -627,11 +618,9 @@ class MissionRewardTask(MailboxTaskBase):
             if not self._scroll_pass_list(-1, count=6):
                 return self._fail("向下滚动通行证列表")
             _, boxes, frame = self._read_pass_claim_view()
-            unseen_cards = []
-            if frame is not None:
-                height, width = frame.shape[:2]
-                cards = pass_list_cards(boxes, width, height)
-                unseen_cards = [item for item in cards if item[0] not in checked_names]
+            height, width = frame.shape[:2]
+            cards = pass_list_cards(boxes, width, height)
+            unseen_cards = [item for item in cards if item[0] not in checked_names]
             for offset, slot_index in enumerate(overflow_indices):
                 card_number = PASS_VISIBLE_SLOTS + offset + 1
                 if offset < len(unseen_cards):

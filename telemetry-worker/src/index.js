@@ -400,24 +400,24 @@ const DASHBOARD_HTML = `<!doctype html>
     }
 
     function render(data) {
-      const o = data.overview || {};
-      const ch = (data.channels || []).map(c => esc(c.channel) + ': ' + c.users).join(' / ') || '-';
+      const o = data.overview;
+      const ch = data.channels.map(c => esc(c.channel) + ': ' + c.users).join(' / ') || '-';
       document.getElementById('kpis').innerHTML = [
-        ['累计去重用户', o.total_users ?? 0, '渠道 ' + ch],
-        ['今日日活 (DAU)', o.dau ?? 0, '今日新装 ' + (o.today_new_installs ?? 0)],
-        ['7 日活跃 (WAU)', o.wau ?? 0, '今日热更 ' + (o.today_hot_updates ?? 0)],
-        ['30 日活跃 (MAU)', o.mau ?? 0, '今日回退 ' + (o.today_rollbacks ?? 0)],
+        ['累计去重用户', o.total_users, '渠道 ' + ch],
+        ['今日日活 (DAU)', o.dau, '今日新装 ' + o.today_new_installs],
+        ['7 日活跃 (WAU)', o.wau, '今日热更 ' + o.today_hot_updates],
+        ['30 日活跃 (MAU)', o.mau, '今日回退 ' + o.today_rollbacks],
       ].map(([l, v, s]) => '<div class="card"><div class="kpi-label">' + l + '</div><div class="kpi-val">' + v + '</div><div class="kpi-sub">' + s + '</div></div>').join('');
 
-      const trend = data.daily_trend || [];
-      const maxDau = Math.max(1, ...trend.map(t => t.dau || 0));
+      const trend = data.daily_trend;
+      const maxDau = Math.max(1, ...trend.map(t => t.dau));
       document.getElementById('trendBars').innerHTML = trend.map(t => {
-        const h = Math.max(4, Math.round(((t.dau || 0) / maxDau) * 110));
+        const h = Math.max(4, Math.round((t.dau / maxDau) * 110));
         const tip = t.day + ' | DAU:' + t.dau + ' | 热更:' + t.hot_updates + ' | 新装:' + t.new_installs;
         return '<div class="bar-col" title="' + esc(tip) + '"><div class="bar" style="height:' + h + 'px"></div><div class="bar-lbl">' + esc(t.day.slice(5)) + '</div></div>';
       }).join('') || '<div class="kpi-sub">暂无数据</div>';
 
-      document.getElementById('versionsBody').innerHTML = (data.versions || []).map(v =>
+      document.getElementById('versionsBody').innerHTML = data.versions.map(v =>
         '<tr><td><strong>' + esc(v.ver) + '</strong></td>' +
         '<td class="num">' + v.total_users_reached + '</td>' +
         '<td class="num">' + v.active_users_in_window + '</td>' +
@@ -434,7 +434,7 @@ const DASHBOARD_HTML = `<!doctype html>
         installer_upgrade: ['安装包覆盖', 'inst'],
         rollback: ['版本回退', 'rb'],
       };
-      document.getElementById('matrixBody').innerHTML = (data.hot_update_matrix || []).map(m => {
+      document.getElementById('matrixBody').innerHTML = data.hot_update_matrix.map(m => {
         const [label, cls] = viaMap[m.upgrade_via] || [m.upgrade_via, ''];
         return '<tr><td>' + esc(m.prev_ver || '-') + '</td><td><strong>' + esc(m.ver) + '</strong></td>' +
           '<td><span class="badge ' + cls + '">' + esc(label) + '</span></td>' +

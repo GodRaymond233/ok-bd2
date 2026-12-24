@@ -626,9 +626,11 @@ def reply_button_point(
         name = _norm(raw)
         plain = _plain(raw)
         point = _point(box, width, height)
-        if point is None or not _inside(point, roi):
-            continue
-        if require_send_control and point[1] <= send_y:
+        if (
+            point is None
+            or not _inside(point, roi)
+            or (require_send_control and point[1] <= send_y)
+        ):
             continue
         if len(name) < 2:
             single_han = require_send_control and len(name) == 1 and "\u4e00" <= name <= "\u9fff"
@@ -636,7 +638,6 @@ def reply_button_point(
                 require_send_control
                 and not name
                 and bool(_PUNCTUATION_REPLY_RE.fullmatch(plain))
-                and point[1] > send_y
             )
             if not (single_han or punct_reply):
                 continue
@@ -644,9 +645,9 @@ def reply_button_point(
             candidates.append((point[1], point[0], point, label))
             continue
         # "ep2对话结束" is a chapter separator, never a reply button.
-        if _CHAPTER_MARKER_RE.match(name):
-            continue
-        if any(_norm(word) in name for word in REPLY_EXCLUDE_KEYWORDS):
+        if _CHAPTER_MARKER_RE.match(name) or any(
+            _norm(word) in name for word in REPLY_EXCLUDE_KEYWORDS
+        ):
             continue
         candidates.append((point[1], point[0], point, name))
     if ended:

@@ -301,11 +301,6 @@ def collect(
                 "classification": "runtime_failure" if "runtime" in group else "candidate_only",
                 "event_count": len(group["indices"]),
                 "context_records": len(indices),
-                "retained_records": sum(i in used for i in indices),
-                "first_event": refs.get(essential[0]) if essential else None,
-                "last_event": refs.get(essential[-1]) if essential else None,
-                "context_first": next((refs[i] for i in indices if i in refs), None),
-                "context_last": next((refs[i] for i in reversed(indices) if i in refs), None),
                 "context_start_missing": not any(
                     r["time"] is not None and r["time"] <= group["first"] - 30 for r in records
                 ),

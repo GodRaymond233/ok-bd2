@@ -1166,7 +1166,7 @@ class PVPTask(BaseBD2Task):
     def _submit_auto_battle(self, multiplier):
         if not self._open_battle_menu():
             return "failed", multiplier
-        background = bool(self.config.get("PVP 后台模式"))
+        background = self.cfg_bool("PVP 后台模式", False)
         free_only = not self._allow_paid_cocktail()
         balance = self._confirm_free_ap_balance() if free_only else None
         if free_only and not balance:
@@ -1266,52 +1266,47 @@ class PVPTask(BaseBD2Task):
         frame = None
         while monotonic() <= deadline:
             frame = self.capture_frame()
-            if frame is not None:
-                battle_text = self._ocr_text(
-                    frame,
-                    name="PVP 战斗中",
-                    roi=self._mf_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
-                )
-                if self._matches_any(battle_text, [PVP_BATTLE_ONGOING_PATTERN]):
-                    self.info_set("PVP 战斗中 OCR", battle_text)
-                    return "started"
+            battle_text = self._ocr_text(
+                frame,
+                name="PVP 战斗中",
+                roi=self._mf_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
+            )
+            if self._matches_any(battle_text, [PVP_BATTLE_ONGOING_PATTERN]):
+                self.info_set("PVP 战斗中 OCR", battle_text)
+                return "started"
 
-                ap_text = self._ocr_text(frame, name="PVP AP不足")
-                if self._matches_any(ap_text, [PVP_BATTLE_ONGOING_PATTERN]):
-                    return "started"
-                if self._matches_any(ap_text, [PVP_AP_SHORTAGE_PATTERN]):
-                    self.info_set("PVP AP不足 OCR", ap_text)
-                    if multiplier > 1:
-                        return "ap_shortage"
-                    return "ap_depleted"
+            ap_text = self._ocr_text(frame, name="PVP AP不足")
+            if self._matches_any(ap_text, [PVP_BATTLE_ONGOING_PATTERN]):
+                return "started"
+            if self._matches_any(ap_text, [PVP_AP_SHORTAGE_PATTERN]):
+                self.info_set("PVP AP不足 OCR", ap_text)
+                return "ap_shortage" if multiplier > 1 else "ap_depleted"
 
-                result_hits = self._ocr_pattern_match_count(
-                    ap_text, self._pvp_result_patterns(),
+            result_hits = self._ocr_pattern_match_count(
+                ap_text, self._pvp_result_patterns(),
+            )
+            if result_hits >= 4:
+                return "started"
+            now = monotonic()
+            state = None
+            if now - started >= 3 and not self._allow_paid_cocktail():
+                menu = self._ocr_text(
+                    frame, name="PVP 开战菜单复核",
+                    roi=self._mf_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI),
                 )
-                if result_hits >= 4:
-                    return "started"
-                now = monotonic()
-                state = None
-                if now - started >= 3 and not self._allow_paid_cocktail():
-                    menu = self._ocr_text(
-                        frame, name="PVP 开战菜单复核",
-                        roi=self._mf_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI),
+                if "鲜血鸡尾酒" in normalize_ocr_text(menu):
+                    button = self._ocr_text(
+                        frame, name="PVP 开战按钮复核",
+                        roi=self._screen_reference_roi_to_reference_roi(PVP_BATTLE_START_SCREEN_ROI),
                     )
-                    if "鲜血鸡尾酒" in normalize_ocr_text(menu):
-                        button = self._ocr_text(
-                            frame, name="PVP 开战按钮复核",
-                            roi=self._screen_reference_roi_to_reference_roi(PVP_BATTLE_START_SCREEN_ROI),
-                        )
-                        if re.fullmatch(START_BUTTON, normalize_ocr_text(button)):
-                            state = "popup_stuck"
-                    elif "自动战斗" in ap_text and self._formation_return_arrow(frame) is not None:
-                        state = "formation"
-                if state != previous:
-                    previous, since = state, now
-                elif state and now - since >= 1:
-                    return state
-            else:
-                previous = None
+                    if re.fullmatch(START_BUTTON, normalize_ocr_text(button)):
+                        state = "popup_stuck"
+                elif "自动战斗" in ap_text and self._formation_return_arrow(frame) is not None:
+                    state = "formation"
+            if state != previous:
+                previous, since = state, now
+            elif state and now - since >= 1:
+                return state
 
             self.sleep(0.5)
 
@@ -1327,7 +1322,10 @@ class PVPTask(BaseBD2Task):
         return "failed"
 
     def _allow_paid_cocktail(self) -> bool:
-        return bool(self.config.get("允许使用非免费鸡尾酒") and not self.config.get("PVP 后台模式"))
+        return bool(
+            self.cfg_bool("允许使用非免费鸡尾酒", False)
+            and not self.cfg_bool("PVP 后台模式", False)
+        )
 
     def _skip_cocktail_battle(self, reason: str, *, depleted: bool = False) -> str:
         """Cancel the automatic battle menu and confirm home before recording a skip."""

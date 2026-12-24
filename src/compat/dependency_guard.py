@@ -106,7 +106,7 @@ def find_missing_modules() -> list[str]:
                          f"rec={models / OCR_MODEL_FILES[1]}")
                 else:
                     missing.append(module_name)
-        except (ImportError, ValueError, ModuleNotFoundError):
+        except (ImportError, ValueError):
             missing.append(module_name)
     if installed and "onnxocr" in missing:
         message = (

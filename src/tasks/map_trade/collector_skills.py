@@ -1284,7 +1284,7 @@ class SkillExecutionMixin:
                 elif preparations_left:
                     preparations_left -= 1
                 else:
-                    if action is ABSORB_ACTION and not result.review_required:
+                    if action is ABSORB_ACTION:
                         return SkillExecutionResult(
                             False, message=f"吸收准备次数用尽，未发出新点击：{result.message}",
                         )

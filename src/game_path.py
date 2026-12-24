@@ -495,14 +495,17 @@ def _read_registry_app_values(winreg, root_key, app_key_name: str) -> dict[str, 
 
 
 def _extract_registry_path(value: str) -> str:
-    text = _clean_path_part(value)
+    raw = str(value).strip()
+    if not raw:
+        return ""
+    if raw.startswith('"'):
+        end = raw.find('"', 1)
+        if end > 1:
+            return _clean_path_part(raw[1:end])
+
+    text = _clean_path_part(raw)
     if not text:
         return ""
-
-    if text.startswith('"'):
-        end = text.find('"', 1)
-        if end > 1:
-            return text[1:end]
 
     lower_text = text.lower()
     exe_index = lower_text.find(".exe")

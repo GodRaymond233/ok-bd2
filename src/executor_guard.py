@@ -204,10 +204,10 @@ class ExecutorLock:
         except (OSError, ValueError, TypeError):
             return None
         alive_since = self._create_time(info.pid)
-        if alive_since is None:
-            return None
-        if info.create_time is not None and abs(alive_since - info.create_time) > 1.0:
-            return None  # the PID now belongs to another process
+        if alive_since is None or (
+            info.create_time is not None and abs(alive_since - info.create_time) > 1.0
+        ):
+            return None  # dead or the PID now belongs to another process
         return info
 
     def release(self) -> None:

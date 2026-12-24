@@ -572,9 +572,6 @@ class TradeNavigationMixin:
         state = self.classify(frame)
         if state == ScreenState.HOME:
             return True
-        if getattr(self, "require_home_match", False):
-            self._status("箱庭主页按钮", "未识别到主页按钮，保留当前画面")
-            return False
         if state != ScreenState.SANDBOX:
             self._status("箱庭主页按钮", "当前帧未确认箱庭，等待重新定位")
             return False

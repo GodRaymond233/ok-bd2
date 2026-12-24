@@ -690,7 +690,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                     or attempt >= 3
                     or getattr(view, "settlement_page", False)
                     or getattr(view, "paid", False)
-                    or not hasattr(self, "_read")
                 ):
                     return None, view
                 self.sleep(0.35)

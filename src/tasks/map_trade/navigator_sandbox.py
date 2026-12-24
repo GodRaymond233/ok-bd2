@@ -412,15 +412,9 @@ class SandboxNavigationMixin:
         )
 
     def _sandbox_teleport_skill_failure_text(self, frame: np.ndarray) -> str:
-        try:
-            text = self.vision.simplify(
-                self.vision.ocr_text(frame, "箱庭5号传送阵技能失败")
-            )
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self._status("箱庭5号传送阵技能失败 OCR错误", str(exc))
-            return ""
+        text = self.vision.simplify(
+            self.vision.ocr_text(frame, "箱庭5号传送阵技能失败")
+        )
         if not self._sandbox_teleport_skill_failure_matches(text):
             return ""
         self._status("箱庭5号传送阵技能失败 OCR", text)
@@ -639,17 +633,11 @@ class SandboxNavigationMixin:
     def _click_sandbox_navigation_menu_teleport(self, frame: np.ndarray) -> bool:
         """Select a stacked navigation-map teleport submenu by OCR center."""
 
-        try:
-            boxes = self.vision.ocr_boxes(frame, "箱庭徒步导航传送阵菜单")
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self._status("箱庭徒步导航传送阵菜单 OCR错误", str(exc))
-            return False
+        boxes = self.vision.ocr_boxes(frame, "箱庭徒步导航传送阵菜单")
         candidates = []
         for box in boxes:
             label = normalize_text(
-                self.vision.simplify(str(getattr(box, "name", "")))
+                self.vision.simplify(getattr(box, "name", "") or "")
             )
             # “自动移动中：魔法阵”是行走状态提示，不能作为菜单项再次点击。
             if "魔法阵" not in label or "自动移动" in label:
@@ -672,16 +660,10 @@ class SandboxNavigationMixin:
     ) -> bool:
         """Confirm the selected navigation destination when its OCR button appears."""
 
-        try:
-            boxes = self.vision.ocr_boxes(frame, "箱庭徒步导航传送阵确认")
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self._status("箱庭徒步导航传送阵确认 OCR错误", str(exc))
-            return False
+        boxes = self.vision.ocr_boxes(frame, "箱庭徒步导航传送阵确认")
         for box in boxes:
             label = normalize_text(
-                self.vision.simplify(str(getattr(box, "name", "")))
+                self.vision.simplify(getattr(box, "name", "") or "")
             )
             if "生成魔法阵" in label:
                 continue
@@ -3469,17 +3451,11 @@ class SandboxNavigationMixin:
 
     def _click_auto_move_dialog_button(self, frame: np.ndarray, label: str) -> bool:
         """Click a unique button paired with a known movement dialog on the same frame."""
-        try:
-            boxes = self.vision.ocr_boxes(
-                frame, "出口自动移动确认窗", relative_roi=AUTO_MOVE_TEXT_RELATIVE_ROI,
-            )
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self._status("出口自动移动确认窗 OCR错误", str(exc))
-            return False
+        boxes = self.vision.ocr_boxes(
+            frame, "出口自动移动确认窗", relative_roi=AUTO_MOVE_TEXT_RELATIVE_ROI,
+        )
         normalized = [
-            normalize_text(self.vision.simplify(str(getattr(box, "name", ""))))
+            normalize_text(self.vision.simplify(getattr(box, "name", "") or ""))
             for box in boxes
         ]
         text = "".join(normalized)
@@ -3565,16 +3541,10 @@ class SandboxNavigationMixin:
         other_titles.difference_update(wanted)
         full_title = normalize_text(target.title)
         for ocr_scale in (1.0, 2.0):
-            try:
-                boxes = self.vision.ocr_boxes(
-                    frame, "区域地图出口", relative_roi=AREA_MAP_EXIT_LABEL_RELATIVE_ROI,
-                    ocr_scale=ocr_scale, target_height=0,
-                )
-            except (TaskDisabledException, FinishedException):
-                raise
-            except Exception as exc:
-                self._status("区域地图出口 OCR错误", str(exc))
-                return [], None
+            boxes = self.vision.ocr_boxes(
+                frame, "区域地图出口", relative_roi=AREA_MAP_EXIT_LABEL_RELATIVE_ROI,
+                ocr_scale=ocr_scale, target_height=0,
+            )
             for box in boxes:
                 raw = str(getattr(box, "name", ""))
                 simplified = re.sub(r"\s+", "", self.vision.simplify(raw))

@@ -26,14 +26,16 @@ def _stage_is_today(stage: dict, anchor: float) -> bool:
     prefix = str(anchor)
     if scope == prefix or scope.startswith(f"{prefix}:"):
         return True
-    return float(stage.get("time") or 0) >= anchor
+    raw_time = stage.get("time")
+    return float(0 if raw_time is None else raw_time) >= anchor
 
 
 def _run_state(done: bool, record: dict | None, anchor: float) -> tuple[str, str, float | None]:
     if done:
         finished = record.get("finished") if record and record.get("ok") else None
         return "done", "", finished
-    if record and float(record.get("finished") or 0) >= anchor:
+    raw_finished = record.get("finished") if record else None
+    if record and raw_finished is not None and float(raw_finished) >= anchor:
         if record.get("skipped"):
             return "skipped", str(record.get("status") or ""), record.get("finished")
         if not record.get("ok"):
@@ -74,7 +76,7 @@ def _settlement_substeps(
     evidence = (stage.get("evidence") or {}) if stage_today else {}
     stage_time = stage.get("time") if stage_today else None
     base_state, base_detail, base_finished = _run_state(done, record, anchor)
-    finished = stage_time or base_finished
+    finished = stage_time if stage_time is not None else base_finished
 
     rows = evidence.get("rows") if isinstance(evidence.get("rows"), dict) else {}
     before = evidence.get("before") if isinstance(evidence.get("before"), list) else []

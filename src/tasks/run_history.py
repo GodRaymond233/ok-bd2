@@ -359,14 +359,21 @@ class RunHistoryStore:
             cycle == day_start_ts(now) if cycle is not None else completed >= day_start_ts(now)
         ))
 
-    def is_completed_this_week(self, task_name: str, now: float | None = None) -> bool:
+    def is_completed_this_week(
+        self,
+        task_name: str,
+        now: float | None = None,
+        *,
+        scope: str | None = None,
+    ) -> bool:
         record = self.last_run(task_name)
-        completed = (record.get("completed", record["finished"] if record.get("ok") else 0)
-                     if record else 0)
+        if not record or (scope is not None and record.get("completion_scope", scope) != scope):
+            return False
+        completed = record.get("completed", record["finished"] if record.get("ok") else 0)
         if task_name == "每周跑图":
             anchor = week_start_ts(now, refresh_hour=COLLECTION_REFRESH_HOUR)
             return bool(
-                record and record.get("collection_period") == "weekly" and completed
+                record.get("collection_period") == "weekly" and completed
                 and record.get("collection_cycle") == _to_beijing(anchor).date().isoformat()
             )
         return bool(completed and completed >= week_start_ts(now))
@@ -374,11 +381,9 @@ class RunHistoryStore:
     def is_completed(self, task_name: str, now: float | None = None,
                      *, scope: str | None = None) -> bool:
         """Whether the task is complete for its current daily or weekly cycle."""
-        record = self.last_run(task_name)
-        if scope is not None and record and record.get("completion_scope", scope) != scope:
-            return False
         return self.is_completed_today(task_name, now=now, scope=scope) or (
-            task_name == "每周跑图" and self.is_completed_this_week(task_name, now=now)
+            task_name == "每周跑图"
+            and self.is_completed_this_week(task_name, now=now, scope=scope)
         )
 
     def record_task_done(
@@ -405,8 +410,12 @@ class RunHistoryStore:
             info.get("PVP 结算休战") or info.get("PVP 跳过原因") or info.get("活动跳过原因"))))
         finished = time.time() if finished is None else finished
         if started is None:
-            started = getattr(task, "start_time", 0) or 0
-        duration = max(0.0, finished - started) if started else None
+            raw_started = getattr(task, "start_time", None)
+            started = float(raw_started) if raw_started is not None else None
+        has_valid_start = started is not None and (
+            started > 0 or getattr(task, "start_time", None) == 0.0
+        )
+        duration = max(0.0, finished - started) if has_valid_start else None
         if status is None:
             if skipped:
                 status = str(info.get("活动跳过原因") or info.get("PVP 跳过原因") or "赛季结算")

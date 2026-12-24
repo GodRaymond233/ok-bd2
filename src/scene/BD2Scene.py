@@ -47,9 +47,7 @@ class BD2Scene(BaseScene):
 
     def _poll_home(self, executor, frame, now):
         pending = self._pending_home_sample
-        if pending and not pending[0].done():
-            return
-        if not pending and now < self._next_home_sample:
+        if (pending and not pending[0].done()) or (not pending and now < self._next_home_sample):
             return
         from src.tasks.trigger.AutoLoginTask import AutoLoginTask, touch_prompt_point
 
@@ -71,11 +69,13 @@ class BD2Scene(BaseScene):
                 if confirmed is False and current is None and login.enabled and login._finished:
                     login.check_login_screen(sampled_frame, prompt_visible=title)
                 return
-        if now < self._next_home_sample or capture is None or "default" not in executor._ocr_lib:
-            return
-        if current is None and login.login_pending:
-            return
-        if frame is None and now < self._next_idle_capture:
+        if (
+            now < self._next_home_sample
+            or capture is None
+            or "default" not in executor._ocr_lib
+            or (current is None and login.login_pending)
+            or (frame is None and now < self._next_idle_capture)
+        ):
             return
         self._next_home_sample = now + 2.0
         future = Future()

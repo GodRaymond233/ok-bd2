@@ -92,7 +92,7 @@ class AffinityTalkTask(HomePageTask):
                                         if text)
                     questions.append((ranked[0][0], ranked[1][0], prompts))
             return str(entry["id"]), tuple(questions)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError):
             return None
 
     @staticmethod

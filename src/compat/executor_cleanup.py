@@ -73,9 +73,7 @@ def _execute(self):
                 self.scene.observe_home(self)
             self._wait_for_activity(self.next_trigger_delay(), wake_version)
             continue
-        if cycled:
-            self.reset_scene()
-        elif time.time() - self._last_frame_time > 0.2:
+        if cycled or time.time() - self._last_frame_time > 0.2:
             self.reset_scene()
         returned = False
         pin = None

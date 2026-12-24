@@ -390,8 +390,6 @@ def masked_zncc(
         return -1.0
 
     score = float(np.dot(region_centered, template_centered) / denominator)
-    if not np.isfinite(score):
-        return -1.0
     return float(np.clip(score, -1.0, 1.0))
 
 
@@ -486,8 +484,7 @@ def _iter_response_peaks(
     """Yield independent peaks in score order within the permitted center region."""
     if response.ndim != 2 or response.size == 0:
         return
-    sanitize_template_response(response)
-    working = response.copy()
+    working = sanitize_template_response(response.copy())
     height, width = template_shape[:2]
     if center_bounds is not None:
         center_left, center_top, center_right, center_bottom = center_bounds
@@ -512,7 +509,7 @@ def _iter_response_peaks(
 
     for _ in range(max(1, int(maximum_candidates))):
         _minimum, score, _minimum_location, location = cv2.minMaxLoc(working)
-        if not np.isfinite(score) or score < template_threshold or score > 1.000001:
+        if score < template_threshold:
             return
         x, y = int(location[0]), int(location[1])
         yield float(score), (x, y)

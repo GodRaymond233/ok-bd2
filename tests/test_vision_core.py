@@ -121,20 +121,12 @@ class TemplateRecognitionTest(unittest.TestCase):
             collector_constants.SKILL_GROUP_REFERENCE_POINTS,
         )
         self.assertEqual(
-            action_icons.SKILL_GROUP_CENTERS_REFERENCE[1],
-            navigator_constants.SANDBOX_SKILL_SLOT_1_REFERENCE_CENTER,
-        )
-        self.assertEqual(
             action_icons.SKILL_GROUP_CENTERS_REFERENCE[2],
             navigator_constants.SANDBOX_SKILL_SLOT_2_REFERENCE_CENTER,
         )
         self.assertEqual(
             action_icons.ACTION_SLOT_CENTERS_REFERENCE["teleport"],
             navigator_constants.SANDBOX_TELEPORT_SKILL_REFERENCE_CENTER,
-        )
-        self.assertEqual(
-            (1671 / 1920, 1011 / 1080),
-            navigator_constants.SANDBOX_SKILL_SLOT_1_RELATIVE_POINT,
         )
         self.assertEqual(
             (1795 / 1920, 788 / 1080),

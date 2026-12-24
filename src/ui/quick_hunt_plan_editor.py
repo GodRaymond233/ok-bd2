@@ -100,7 +100,7 @@ class QuickHuntPlanDialog(QDialog):
         self._add_plan_controls(layout)
         self._add_rule_area(layout)
         self._add_preview_controls(layout)
-        self._add_save_controls(layout, load_error)
+        self._add_save_controls(layout)
         self.render()
         if load_error:
             self.error.setText(load_error)
@@ -164,8 +164,8 @@ class QuickHuntPlanDialog(QDialog):
         self.preview_label = create_label("")
         layout.addWidget(self.preview_label)
 
-    def _add_save_controls(self, layout, load_error):
-        self.error = create_label(load_error)
+    def _add_save_controls(self, layout):
+        self.error = create_label("")
         layout.addWidget(self.error)
         footer = QHBoxLayout()
         footer.addWidget(create_label("仅使用免费米饭；预览不操作游戏。"), 1)

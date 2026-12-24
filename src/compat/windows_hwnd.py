@@ -53,14 +53,15 @@ def _replacements(window, manager, hwnd_window, bitblt_utils):
                 name, full_path, cmdline = window.get_exe_by_hwnd(hwnd)
                 tx, ty, _, _, tcw, tch, m_ts = window.get_window_bounds(hwnd)
                 top_results.append((hwnd, full_path, tcw, tch, tx, ty, text, cname, m_ts, t_idx))
-            if not is_main_class:
+            if not is_main_class or (
+                title
+                and (
+                    title != text
+                    if isinstance(title, str)
+                    else not window.re.search(title, text)
+                )
+            ):
                 return True
-            if title:
-                if isinstance(title, str):
-                    if title != text:
-                        return True
-                elif not window.re.search(title, text):
-                    return True
             name, full_path, cmdline = window.get_exe_by_hwnd(hwnd)
             if exe_names:
                 if not name or not any(
@@ -93,9 +94,8 @@ def _replacements(window, manager, hwnd_window, bitblt_utils):
         biggest = w_biggest
         if w_selected:
             biggest = w_selected
-        elif w_last and w_biggest:
-            if w_biggest[2] * w_biggest[3] <= w_last[2] * w_last[3] * 1.1:
-                biggest = w_last
+        elif w_last and w_biggest[2] * w_biggest[3] <= w_last[2] * w_last[3] * 1.1:
+            biggest = w_last
         results = [biggest]
         if top_hwnd_class is not None:
             bg_exe_path, bg_dir = (biggest[1], None)
@@ -116,7 +116,7 @@ def _replacements(window, manager, hwnd_window, bitblt_utils):
                     if top_item[0] != biggest[0] and (
                         not any(r[0] == top_item[0] for r in results)
                     ):
-                        results.insert(0, top_item[:9] if len(top_item) > 9 else top_item)
+                        results.insert(0, top_item[:9])
                 sorted_results = window.sort_hwnds_top_to_bottom(results)
                 if [r[0] for r in sorted_results] != [r[0] for r in results]:
                     window.logger.debug(

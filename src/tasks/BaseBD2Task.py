@@ -40,6 +40,7 @@ from src.tasks.pvp_background import (
     stop_auto_battle_cancel_point,
 )
 from src.tasks.task_notifications import log_task_completion
+from src.utils import task_vision
 from src.utils.activity_screen import ActivityScreen
 from src.utils.calibration import HD_720
 from src.utils.home_confirmation import (
@@ -92,6 +93,7 @@ from src.utils.ocr_utils import normalize_ocr_text
 from src.utils.repeated_action import RepeatedAction
 from src.utils.template_resolution import offline_template_scale
 from src.utils.user_action_hint import report_user_action
+from src.utils.vision_models import TemplateSpec
 
 logger = Logger.get_logger(__name__)
 _BACKGROUND_HOME_TASK = ContextVar("bd2_background_home_task", default=None)
@@ -261,6 +263,40 @@ class BaseBD2Task(BaseTask):
             }
         )
         self.config_type["后台PVP经珍藏集绕行"] = {"hidden": True}
+
+    def _cfg_value(self, key: str, fallback: Any = None) -> Any:
+        config = getattr(self, "config", None)
+        if config is not None and key in config:
+            return config[key]
+        defaults = getattr(self, "default_config", None)
+        if defaults is not None and key in defaults:
+            return defaults[key]
+        return fallback
+
+    def cfg_bool(self, key: str, default: bool = False) -> bool:
+        return bool(self._cfg_value(key, default))
+
+    def cfg_int(self, key: str, default: int = 0) -> int:
+        return int(self._cfg_value(key, default))
+
+    def cfg_float(self, key: str, default: float = 0.0) -> float:
+        return float(self._cfg_value(key, default))
+
+    def _resolve_ocr_threshold(
+        self,
+        *fallback_keys: str,
+        default: float = 0.2,
+    ) -> float:
+        config = getattr(self, "config", None) or {}
+        own_key = getattr(self, "ocr_threshold_key", None)
+        candidate_keys = (*( (own_key,) if own_key else () ), *fallback_keys)
+        for key in candidate_keys:
+            if key in config:
+                return float(config[key])
+        defaults = getattr(self, "default_config", None) or {}
+        if own_key and own_key in defaults:
+            return float(defaults[own_key])
+        return default
 
     def log_completion(self, message: str) -> None:
         """Publish a completion popup unless this task is running as a batch child."""
@@ -891,13 +927,6 @@ class BaseBD2Task(BaseTask):
     def _match_house_button(self, frame):
         """用专门的 1080p 基准模板识别右上角小房子按钮。"""
         try:
-            from src.utils import task_vision
-            from src.utils.vision_models import TemplateSpec
-        except Exception as exc:
-            self.log_warning(f"自动返回主页：加载房子模板匹配依赖失败：{exc}")
-            return None
-
-        try:
             threshold = float(self.config.get("返回主页房子模板阈值", 0.85))
             spec = TemplateSpec(
                 name="return_home_house_button_alpha",
@@ -1267,7 +1296,7 @@ class BaseBD2Task(BaseTask):
                 boxes = list(
                     self.ocr(
                         frame=frame,
-                        threshold=float(self.config.get("日常 OCR 阈值", 0.2)),
+                        threshold=self._resolve_ocr_threshold("日常 OCR 阈值", default=0.2),
                         target_height=720,
                         log=False,
                         name=f"{context}整页",
@@ -1415,12 +1444,6 @@ class BaseBD2Task(BaseTask):
 
     def _click_top_left_back(self, frame, step: int) -> bool:
         """左上角 ROI + 统一模板匹配“返回”条；命中才点击。"""
-        try:
-            from src.tasks.map_trade.models import TemplateSpec
-            from src.utils import task_vision
-        except Exception as exc:
-            self.log_warning(f"自动返回主页：导入模板匹配失败：{exc}")
-            return False
         try:
             threshold = float(self.config.get("左上角返回模板阈值", 0.55))
             spec = TemplateSpec(
@@ -2495,19 +2518,12 @@ class BaseBD2Task(BaseTask):
         try:
             if frame is None:
                 frame = self.capture_frame()
-            config = getattr(self, "config", {})
-            threshold = next(
-                (
-                    float(config[key])
-                    for key in (
-                        "PVP OCR 阈值",
-                        "广场 OCR 阈值",
-                        "跑商 OCR 阈值",
-                        "跑图 OCR 阈值",
-                    )
-                    if key in config
-                ),
-                0.2,
+            threshold = self._resolve_ocr_threshold(
+                "PVP OCR 阈值",
+                "跑图跑商 OCR 阈值",
+                "跑商 OCR 阈值",
+                "跑图 OCR 阈值",
+                default=0.2,
             )
             boxes = self.ocr(
                 frame=frame,

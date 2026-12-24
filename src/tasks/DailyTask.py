@@ -430,31 +430,6 @@ class DailyTask(TaskVisionMixin, BaseBD2Task):
 
     def _wait_for_my_home_arrival(self, timeout: float) -> bool:
         vision = self._quick_vision()
-        if "_wait_for_template" in self.__dict__:
-            if self._wait_for_template(MY_HOME_TEMPLATE, timeout=timeout, name="my_home"):
-                return True
-            for attempt in range(MY_HOME_TITLE_OCR_RETRIES):
-                try:
-                    frame = self.capture_frame()
-                except (TaskDisabledException, FinishedException):
-                    raise
-                except Exception:
-                    frame = None
-                if frame is None:
-                    continue
-                title = vision.ocr_text(
-                    frame,
-                    "小屋页面标题",
-                    relative_roi=MY_HOME_TITLE_RELATIVE_ROI,
-                    target_height=0,
-                    ocr_scale=2.0,
-                )
-                if self._keyword_match_count(title, ["我的小屋"]) >= 1:
-                    return True
-                if attempt + 1 < MY_HOME_TITLE_OCR_RETRIES:
-                    self.sleep(MY_HOME_TITLE_OCR_RETRY_INTERVAL)
-            return False
-
         end_at = monotonic() + max(0.0, timeout)
         while monotonic() <= end_at:
             try:

@@ -459,13 +459,13 @@ def _scene_glyph_candidates(crop, gray, frame_h: int) -> list[ScenePlateBox]:
         width = int(stats[index][cv2.CC_STAT_WIDTH])
         height = int(stats[index][cv2.CC_STAT_HEIGHT])
         area = int(stats[index][cv2.CC_STAT_AREA])
-        if width < 6 or height < 7:
-            continue
-        if not (min_h <= height / frame_h <= max_h):
-            continue
-        if not (min_aspect <= width / float(height) <= max_aspect):
-            continue
-        if area / float(width * height) < SCENE_HOME_BUTTON_GLYPH_MIN_FILL:
+        if (
+            width < 6
+            or height < 7
+            or not (min_h <= height / frame_h <= max_h)
+            or not (min_aspect <= width / float(height) <= max_aspect)
+            or area / float(width * height) < SCENE_HOME_BUTTON_GLYPH_MIN_FILL
+        ):
             continue
         pad_x = int(round(pad_x_scale * width))
         pad_y = int(round(pad_y_scale * height))
@@ -552,9 +552,10 @@ def scene_home_button_point(frame) -> tuple[float, float] | None:
         center_y = y + height / 2.0 - SCENE_HOME_BUTTON_HOUSE_OFFSET * height
         point_x = (left + center_x) / frame_w
         point_y = (top + center_y) / frame_h
-        if not (SCENE_HOME_BUTTON_RELATIVE_ROI[0] - 0.03 <= point_x <= 1.0):
-            continue
-        if not (0.0 <= point_y <= SCENE_HOME_BUTTON_RELATIVE_ROI[3]):
+        if not (
+            SCENE_HOME_BUTTON_RELATIVE_ROI[0] - 0.03 <= point_x <= 1.0
+            and 0.0 <= point_y <= SCENE_HOME_BUTTON_RELATIVE_ROI[3]
+        ):
             continue
         # 方块越大、H 字形可确认的（而不是「太小判不了」的）越可信。
         score = width / float(frame_h) + (0.01 if h_like else 0.0)
@@ -896,8 +897,6 @@ def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
             interpolation=cv2.INTER_AREA,
         )
     work_height, work_width = work.shape[:2]
-    if work_height <= 0 or work_width <= 0:
-        return None
 
     kernel_size = max(3, int(round(min(work_height, work_width) * 0.02)))
     if kernel_size % 2 == 0:
@@ -947,13 +946,11 @@ def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
                 continue
             center_x = (left + panel_width / 2) / work_width
             center_y = (top + panel_height / 2) / work_height
-            if not (min_center_x <= center_x <= max_center_x):
-                continue
-            if not (min_center_y <= center_y <= max_center_y):
-                continue
-            # The panel must cover the frame centre, not sit off to one side.
             if not (
-                left < work_width * 0.5 < left + panel_width
+                min_center_x <= center_x <= max_center_x
+                and min_center_y <= center_y <= max_center_y
+                # The panel must cover the frame centre, not sit off to one side.
+                and left < work_width * 0.5 < left + panel_width
                 and top < work_height * 0.5 < top + panel_height
             ):
                 continue
@@ -1237,11 +1234,12 @@ def modal_cancel_point(
     best_key: tuple[float, float] | None = None
     for box in boxes:
         name = normalize_ocr_text(getattr(box, "name", ""), alnum_only=True)
-        if not name or len(name) > MODAL_CANCEL_MAX_TEXT_LENGTH:
-            continue
-        if any(word in name for word in MODAL_CANCEL_FORBIDDEN_KEYWORDS):
-            continue
-        if not any(word in name for word in MODAL_CANCEL_KEYWORDS):
+        if (
+            not name
+            or len(name) > MODAL_CANCEL_MAX_TEXT_LENGTH
+            or any(word in name for word in MODAL_CANCEL_FORBIDDEN_KEYWORDS)
+            or not any(word in name for word in MODAL_CANCEL_KEYWORDS)
+        ):
             continue
         geometry = _box_geometry(box)
         if geometry is None:
@@ -1252,7 +1250,7 @@ def modal_cancel_point(
         try:
             confidence = float(getattr(box, "confidence", 1.0))
         except (TypeError, ValueError):
-            confidence = 1.0
+            confidence = 0.0
         if confidence < MODAL_CANCEL_MIN_CONFIDENCE:
             continue
         center_x = (x + box_width / 2) / float(frame_w)

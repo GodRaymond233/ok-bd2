@@ -432,11 +432,11 @@ def _is_managed_voice_config(data):
             k = key.lower()
             v = raw_value.strip().lower()
             if sec == "general":
-                if k == "mode" and v in mode_keys:
-                    continue
-                if k == "stubthresholdbytes" and v == "51200":
-                    continue
-                if k == "restorevoiceactornames" and v in {"true", "false"}:
+                if (
+                    (k == "mode" and v in mode_keys)
+                    or (k == "stubthresholdbytes" and v == "51200")
+                    or (k == "restorevoiceactornames" and v in {"true", "false"})
+                ):
                     continue
                 return False
             if sec == "logging":
@@ -444,9 +444,9 @@ def _is_managed_voice_config(data):
                     continue
                 return False
             if sec == "ui":
-                if k == "showfloatingbutton" and v == "false":
-                    continue
-                if k == "togglehotkey" and v == "f8":
+                if (k == "showfloatingbutton" and v == "false") or (
+                    k == "togglehotkey" and v == "f8"
+                ):
                     continue
                 return False
             return False
@@ -907,10 +907,7 @@ def install_voice_patch(
             data = download_asset(
                 "bepinex", cache_dir=cache_dir, channel=channel, cancel=cancel, progress=progress
             )
-            if _sha(data) != ASSETS["bepinex"].sha256:
-                raise VoicePatchError("底座 SHA-256 不匹配")
             files.update(_verified_files(_zip_files(data)))
-        files = _verified_files(files)
         if not clean:
             files = {PLUGIN: files[PLUGIN]}
         # Reinspect after downloads so a game started meanwhile never reaches the write phase.

@@ -535,12 +535,13 @@ class SellFlowMixin:
                     )
                     return True
                 if sold_count:
+                    prior_reason = self._last_sale_reason or "未知原因"
                     self._last_sale_reason = (
                         "剩余商品未出售：出售后商品仍可见，120%最高价标志未确认"
                     )
                     self.task.log_warning(
                         f"卖：{entry.item}出售后仍可见商品名但120%标志未确认"
-                        f"（{self._last_sale_reason or '未知原因'}），"
+                        f"（{prior_reason}），"
                         "不能判定当前页已售完。"
                     )
                 elif self._last_sale_unavailable and self._last_sale_page_empty:

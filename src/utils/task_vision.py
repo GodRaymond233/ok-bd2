@@ -200,7 +200,7 @@ def match_template(
             scaled,
             scaled_mask,
             template_threshold=template_threshold,
-            pixel_threshold=(spec.min_pixel_score or 0.0),
+            pixel_threshold=0.0 if spec.min_pixel_score is None else spec.min_pixel_score,
             zncc_threshold=spec.min_zncc_score,
             center_bounds=center_bounds,
         )
@@ -227,13 +227,11 @@ def passes_match(
 
     if threshold is None:
         threshold = resolve_match_threshold(spec, config)
-    if result.score < threshold:
-        return False
-    if spec.min_pixel_score is not None and result.pixel_score < spec.min_pixel_score:
-        return False
-    if spec.min_zncc_score is not None and result.zncc_score < spec.min_zncc_score:
-        return False
-    return True
+    return not (
+        result.score < threshold
+        or (spec.min_pixel_score is not None and result.pixel_score < spec.min_pixel_score)
+        or (spec.min_zncc_score is not None and result.zncc_score < spec.min_zncc_score)
+    )
 
 
 def brightness_ratio(

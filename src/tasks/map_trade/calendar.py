@@ -122,11 +122,8 @@ def parse_calendar_payload(payload: str | bytes | dict, source: str = "payload")
             sell = raw.get("sell", True)
             if not isinstance(sell, bool):
                 raise ValueError(f"第 {day} 日 sell 必须是布尔值")
-            raw_reserve = raw.get("reserve", 0)
-            if isinstance(raw_reserve, bool) or not isinstance(raw_reserve, int):
-                raise ValueError(f"第 {day} 日 reserve 必须是非负整数")
-            reserve = raw_reserve
-            if reserve < 0:
+            reserve = raw.get("reserve", 0)
+            if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 0:
                 raise ValueError(f"第 {day} 日 reserve 必须是非负整数")
             if not item or not shop:
                 raise ValueError(f"第 {day} 日条目缺少 item/shop")
@@ -317,7 +314,7 @@ class PriceCalendarClient:
         try:
             envelope = json.loads(self.cache_path.read_text(encoding="utf-8"))
             return envelope if isinstance(envelope, dict) else None
-        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return None
 
     @staticmethod

@@ -226,19 +226,13 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
                 self._known_story_map_title_in_text(normalized_header)
                 or normalized_header.startswith(("战斗", "安全"))
             )
-            try:
-                footer_text = self.vision.simplify(
-                    self.vision.ocr_text(
-                        frame,
-                        "箱庭大地图底部控件",
-                        relative_roi=SANDBOX_LARGE_MAP_FOOTER_OCR_RELATIVE_ROI,
-                    )
+            footer_text = self.vision.simplify(
+                self.vision.ocr_text(
+                    frame,
+                    "箱庭大地图底部控件",
+                    relative_roi=SANDBOX_LARGE_MAP_FOOTER_OCR_RELATIVE_ROI,
                 )
-            except (TaskDisabledException, FinishedException):
-                raise
-            except Exception as exc:
-                self._status("箱庭大地图底部控件 OCR错误", str(exc))
-                footer_text = ""
+            )
             normalized_footer = normalize_text(footer_text)
             keyword_hits = sum(
                 normalize_text(keyword) in normalized_footer

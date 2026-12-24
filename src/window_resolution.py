@@ -247,9 +247,8 @@ def _plan_resize(
             return style, _target_outer_rect(target, frame_size, area)
         except ManualResolutionError as exc:
             last_error = exc
-    if last_error is not None:
-        raise last_error
-    raise ManualResolutionError(f"当前显示器无法容纳 {format_resolution(target)} 游戏客户区。")
+    assert last_error is not None
+    raise last_error
 
 
 def _restore_window(
