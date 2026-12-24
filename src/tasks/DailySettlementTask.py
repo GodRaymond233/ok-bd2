@@ -707,7 +707,18 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         previous = None
         for attempt in range(4):
             if not view.modal_page:
-                return None, view
+                # 首次未确认在弹窗内，或已退回结算页/出现付费提示，立即停止，绝不读背景数字。
+                if (
+                    attempt == 0
+                    or attempt >= 3
+                    or getattr(view, "settlement_page", False)
+                    or getattr(view, "paid", False)
+                    or not hasattr(self, "_read")
+                ):
+                    return None, view
+                self.sleep(0.35)
+                view = self._read()
+                continue
             boxes = self.ocr(
                 frame=view.frame,
                 x=left,

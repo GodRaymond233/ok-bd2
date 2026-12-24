@@ -190,6 +190,73 @@ class StoneStockTest(unittest.TestCase):
         self.assertEqual((None, page), DailySettlementTask._read_stone_stock(task, page))
         task.ocr.assert_not_called()
 
+    def test_modal_title_tolerates_middle_dot_punctuation_and_rejects_unrelated_titles(self):
+        for title, expected in (
+            ("圣石洞穴 设置", ROW_STONE),
+            ("圣石洞穴·设置", ROW_STONE),
+            ("圣石洞穴・设置", ROW_STONE),
+            ("圣石洞穴.设置", ROW_STONE),
+            ("狩猎场·设置", ROW_HUNT),
+            ("哥布林遗迹·设置", ROW_GOBLIN),
+            ("史莱姆王国·设置", ROW_SLIME),
+            ("圣石洞穴极难设置", None),
+            ("购买设置", None),
+        ):
+            with self.subTest(title=title):
+                view = screen(
+                    box(title, 0.50, 0.25),
+                    box("极难", 0.64, 0.30),
+                )
+                self.assertEqual(expected, view.modal_name)
+                self.assertEqual(expected is not None, view.modal_page)
+                if expected is not None:
+                    self.assertIsNotNone(view.modal_tab("极难")[1])
+                else:
+                    self.assertIsNone(view.modal_tab("极难")[1])
+
+    def test_stone_stock_recovers_mid_read_modal_glitch_but_stops_on_settlement(self):
+        good = SimpleNamespace(
+            modal_page=True, settlement_page=False, paid=False,
+            frame=object(), width=FRAME_W, height=FRAME_H,
+        )
+        glitch = SimpleNamespace(
+            modal_page=False, settlement_page=False, paid=False,
+            frame=object(), width=FRAME_W, height=FRAME_H,
+        )
+        back_to_settlement = SimpleNamespace(
+            modal_page=False, settlement_page=True, paid=False,
+            frame=object(), width=FRAME_W, height=FRAME_H,
+        )
+        boxes = stock_boxes([28041, 26149, 27861, 28092, 32712])
+
+        # Frame 0 ok -> Frame 1 transient title glitch (skipped, no OCR) -> Frame 2 ok matches!
+        task = SimpleNamespace(
+            _ocr_threshold=lambda: 0.5,
+            ocr=Mock(side_effect=[boxes, boxes]),
+            _read=Mock(side_effect=[glitch, good]),
+            sleep=Mock(),
+        )
+        stock, final = DailySettlementTask._read_stone_stock(task, good)
+        self.assertEqual(
+            {"火": 28041, "水": 26149, "风": 27861, "光": 28092, "暗": 32712},
+            stock,
+        )
+        self.assertIs(good, final)
+        self.assertEqual(2, task.ocr.call_count)
+
+        # Returning to settlement page mid-read still aborts immediately without retrying.
+        task_exit = SimpleNamespace(
+            _ocr_threshold=lambda: 0.5,
+            ocr=Mock(side_effect=[boxes]),
+            _read=Mock(side_effect=[back_to_settlement]),
+            sleep=Mock(),
+        )
+        self.assertEqual(
+            (None, back_to_settlement),
+            DailySettlementTask._read_stone_stock(task_exit, good),
+        )
+        self.assertEqual(1, task_exit.ocr.call_count)
+
     def test_set_count_corrects_max_overshoot_and_retries_lost_clicks_and_missing_counts(self):
         from src.tasks.daily_settlement_vision import MAX_X, MIN_X, PLUS_TEN_X, PLUS_X
 

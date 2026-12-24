@@ -468,10 +468,19 @@ class SettlementScreen:
         ]
         return pairs[1] if len(pairs) == 2 else None
 
+    _MODAL_TITLE_ROI = (0.38, 0.18, 0.62, 0.48)
+    _MODAL_TITLE_SEP = r"[·•・.。,，、:：\-]?"
+
+    def _modal_title_point(self, name: str):
+        # 弹窗标题如「圣石洞穴 设置」中间空格偶发被 OCR 读成间隔点「圣石洞穴·设置」。
+        return self.find(
+            f"{re.escape(name)}{self._MODAL_TITLE_SEP}设置", self._MODAL_TITLE_ROI
+        )[1]
+
     @property
     def modal_name(self):
         for name in HUNT_ROWS:
-            if self.find(name + "设置", (0.38, 0.18, 0.62, 0.48))[1]:
+            if self._modal_title_point(name):
                 return name
         return None
 
@@ -480,7 +489,8 @@ class SettlementScreen:
         return self.modal_name is not None
 
     def modal_tab(self, difficulty):
-        _, title = self.find(str(self.modal_name) + "设置", (0.38, 0.18, 0.62, 0.48))
+        name = self.modal_name
+        title = self._modal_title_point(name) if name else None
         if not title:
             return None, None
         return self.find(difficulty, (0.40, title[1] + 0.02, 0.69, title[1] + 0.10))
