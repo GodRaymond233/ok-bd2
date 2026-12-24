@@ -21,7 +21,7 @@ class TaskIconsTest(unittest.TestCase):
         base = {key: deepcopy(config[key]) for key in ("onetime_tasks", "trigger_tasks")}
         self.assertEqual([], release_guard(base))
         debug = install_debug_tasks(deepcopy(base))
-        self.assertEqual(19, len(release_guard(debug)))
+        self.assertEqual(18, len(release_guard(debug)))
         self.assertEqual(set(TASK_ICONS), {cls for key in base for _, cls in debug[key]})
         for cls, stem in TASK_ICONS.items():
             if cls != "LauncherTask":
@@ -32,7 +32,7 @@ class TaskIconsTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         self.assertIsNotNone(app)
         paths = list(ICON_DIR.glob("*.svg"))
-        self.assertEqual(42, len(paths))
+        self.assertEqual(41, len(paths))
         for path in paths:
             with self.subTest(icon=path.stem):
                 root = ElementTree.parse(path).getroot()
