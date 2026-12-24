@@ -27,6 +27,7 @@ from typing import Callable
 
 from src.compat.backups import MARKER as CONFIG_VERSION_MARKER
 from src.compat.backups import installed_base, normalized_version
+from src.utils.beijing_time import to_beijing_datetime
 
 TELEMETRY_OPTION = "匿名版本与活跃统计"
 TELEMETRY_OPTION_DESCRIPTION = (
@@ -43,7 +44,6 @@ TELEMETRY_DISABLED_ENV = "OK_BD2_TELEMETRY_DISABLED"
 TELEMETRY_FORCE_ENV = "OK_BD2_TELEMETRY_FORCE"
 TELEMETRY_TIMEOUT_SECONDS = 3.0
 
-_BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
 _UUID_V4_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
     re.IGNORECASE,
@@ -67,10 +67,7 @@ def _parse_version_tuple(version: str) -> tuple[int, int, int] | None:
 
 
 def beijing_today(now: datetime.datetime | None = None) -> str:
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=datetime.timezone.utc)
-    return current.astimezone(_BEIJING_TZ).strftime("%Y-%m-%d")
+    return to_beijing_datetime(now, naive_as_beijing=False).strftime("%Y-%m-%d")
 
 
 def default_state_path(env: dict[str, str] | None = None) -> Path:

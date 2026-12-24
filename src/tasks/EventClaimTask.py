@@ -10,6 +10,7 @@ from src.icons import TaskIcon
 from src.tasks import run_history
 from src.tasks.HomeRewardTasks import HomePageTask, _button_brightness
 from src.tasks.mission_rewards import reward_popup
+from src.utils.calibration import FHD_1080
 from src.utils.image_utils import (
     independent_pixel_valid_matches,
     relative_roi_frame,
@@ -19,10 +20,14 @@ from src.utils.image_utils import (
 from src.utils.vision_models import TemplateSpec
 
 LIST_REGION = (.16, .24, .28, .76)
+LIST_IMAGE_SIZE = (60, 120)
 LIST_SCROLL_POINT = (.22, .50)
 BULK_LABELS = {"全部领取", "全部获得", "全部領取", "全部獲得"}
 PAID_LABELS = ("付费", "付費", "购买", "購買")
 ROW_HAND = TemplateSpec("event_reward_hand", "event_reward_hand.png", .84)
+ROW_HAND_PIXEL_THRESHOLD = .83
+ROW_HAND_ZNCC_THRESHOLD = .78
+ROW_HAND_MAX_MATCHES = 12
 ROW_REWARD_REGION = (.75, .235, .845, .785)
 CONFIRM_LABELS = {"确认", "确定", "取消", "確認", "確定"}
 FREE_SPIN = re.compile(r"(?:旋)?[转轉]1次(?:1次免[费費])?")
@@ -81,10 +86,10 @@ class EventClaimTask(HomePageTask):
         h, w = frame.shape[:2]
         x0, y0, x1, y1 = LIST_REGION
         image = frame[round(y0 * h):round(y1 * h), round(x0 * w):round(x1 * w), :3]
-        return cv2.resize(image, (60, 120), interpolation=cv2.INTER_AREA)
+        return cv2.resize(image, LIST_IMAGE_SIZE, interpolation=cv2.INTER_AREA)
 
     def _row_points(self, frame):
-        reference = cv2.resize(frame[:, :, :3], (1920, 1080))
+        reference = cv2.resize(frame[:, :, :3], (FHD_1080.width, FHD_1080.height))
         left, top, region = relative_roi_frame(reference, ROW_REWARD_REGION)
         search = to_gray(region)
         template = self._load_template(ROW_HAND)
@@ -92,7 +97,9 @@ class EventClaimTask(HomePageTask):
         response = template_match_response(search, template, mask)
         matches = independent_pixel_valid_matches(
             response, search, template, mask, template_threshold=ROW_HAND.threshold,
-            pixel_threshold=.83, zncc_threshold=.78, max_matches=12,
+            pixel_threshold=ROW_HAND_PIXEL_THRESHOLD,
+            zncc_threshold=ROW_HAND_ZNCC_THRESHOLD,
+            max_matches=ROW_HAND_MAX_MATCHES,
         )
         height, width = template.shape[:2]
         points = []
@@ -102,7 +109,12 @@ class EventClaimTask(HomePageTask):
             blue_ring = (blue > 170) & (cv2.subtract(blue, red) > 45)
             blue_ring &= cv2.subtract(blue, green) > 12
             if float(blue_ring.mean()) >= .07:
-                points.append(((left + x + width / 2) / 1920, (top + y + height / 2) / 1080))
+                points.append(
+                    (
+                        (left + x + width / 2) / FHD_1080.width,
+                        (top + y + height / 2) / FHD_1080.height,
+                    )
+                )
         return sorted(points, key=lambda point: point[1])
 
     def _claim_event(self, name):

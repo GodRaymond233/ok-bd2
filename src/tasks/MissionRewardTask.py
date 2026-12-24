@@ -33,6 +33,8 @@ from src.tasks.mission_rewards import (
     season_pass_view,
 )
 from src.tasks.settlement_sweep import sweep_reward_rows
+from src.utils.calibration import FHD_1080
+from src.utils.home_confirmation import HOME_DIMMED_P95_THRESHOLD_DEFAULT
 from src.utils.image_utils import read_template_image
 
 PASS_PAGE_STATES = ("list", "claim", "empty")
@@ -65,7 +67,7 @@ class MissionRewardTask(MailboxTaskBase):
             PASS_SLOT_COUNT_KEY: PASS_VISIBLE_SLOTS,
             "领取邮件": True,
             "奖励 OCR 阈值": .55, "页面等待秒数": 12.0, "领奖等待秒数": 25.0,
-            "最多领取次数": 5, "主页压暗阈值": 185.0,
+            "最多领取次数": 5, "主页压暗阈值": HOME_DIMMED_P95_THRESHOLD_DEFAULT,
         })
         self.config_description.update({
             "启用": "领取已完成任务的奖励，不执行尚未完成的任务。",
@@ -105,7 +107,7 @@ class MissionRewardTask(MailboxTaskBase):
     def _read_reward_frame(self):
         frame = self.capture_frame()
         boxes = self.ocr(frame=frame, threshold=float(self.config.get("奖励 OCR 阈值", .55)),
-                         target_height=1080, log=False)
+                         target_height=FHD_1080.height, log=False)
         self.info_set("奖励页面 OCR", " ".join(box.name for box in boxes))
         return frame, boxes
 

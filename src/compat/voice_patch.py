@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from src.compat.backups import has_link_or_junction_ancestor, is_link_or_junction
 from src.game_path import DEFAULT_GAME_EXE, discover_client_installs
 from src.telemetry import detect_channel
 
@@ -312,13 +313,11 @@ def _relative(value):
 
 def _safe(root, relative):
     target = root / _relative(relative)
-    if root.is_symlink() or root.is_junction():
+    if (
+        is_link_or_junction(root)
+        or has_link_or_junction_ancestor(target, stop_at=root) is not None
+    ):
         raise VoicePatchError("安装路径不能经过符号链接或 junction")
-    path = target
-    while path != root:
-        if path.is_symlink() or path.is_junction():
-            raise VoicePatchError("安装路径不能经过符号链接或 junction")
-        path = path.parent
     if not target.resolve().is_relative_to(root.resolve()):
         raise VoicePatchError("文件路径超出目标目录")
     return target
@@ -823,9 +822,8 @@ class _Transaction:
 
 def _local_path(path):
     path = Path(path or "configs/voice_patch_manifest.json").absolute()
-    for parent in (path, *path.parents):
-        if parent.is_symlink() or parent.is_junction():
-            raise VoicePatchError("缓存或清单路径不能经过符号链接或 junction")
+    if has_link_or_junction_ancestor(path) is not None:
+        raise VoicePatchError("缓存或清单路径不能经过符号链接或 junction")
     return path
 
 

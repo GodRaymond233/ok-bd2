@@ -5,7 +5,7 @@ import os
 import shutil
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 from uuid import uuid4
@@ -22,9 +22,10 @@ from src.tasks.map_trade.models import (
     collection_action_name,
     collection_action_policy,
 )
-from src.tasks.run_history import COLLECTION_REFRESH_HOUR
+from src.utils.beijing_time import BEIJING_TZ, COLLECTION_REFRESH_HOUR
+from src.utils.json_store import atomic_write_json, read_json_dict_with_corrupt_backup
 
-UTC_PLUS_8 = timezone(timedelta(hours=8), name="UTC+8")
+UTC_PLUS_8 = BEIJING_TZ
 # Version 3 introduced role-specific weekly cards.  Version 4 added the
 # daily/card/role/action ledger.  Version 5 records cooking per recipe so a
 # partial cooking run remains safely resumable. Version 6 separates weekly
@@ -691,23 +692,13 @@ class ProgressStore:
         state.action_records = {}
 
     def _read_json(self) -> dict:
-        if not self.path.exists():
-            return {}
-        try:
-            value = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(value, dict):
-                raise ValueError("账本根节点必须是对象")
-            return value
-        except (OSError, ValueError, TypeError) as err:
-            try:
-                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                backup = self.path.with_suffix(f".corrupt-{stamp}.json")
-                shutil.copy2(self.path, backup)
-            except OSError:
-                pass
-            raise RuntimeError(
+        return read_json_dict_with_corrupt_backup(
+            self.path,
+            non_dict_is_corrupt=True,
+            corrupt_error_message=(
                 f"账本无法读取，已尝试备份；不会新建空进度覆盖：{self.path}"
-            ) from err
+            ),
+        )
 
     def save(self) -> None:
         if self.state is None:
@@ -759,13 +750,7 @@ class ProgressStore:
             "count_epochs": self.state.count_epochs,
             "count_reset_requests": self.state.count_reset_requests,
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self.path.with_suffix(self.path.suffix + ".tmp")
-        temp_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-        temp_path.replace(self.path)
+        atomic_write_json(self.path, payload, indent=2, sort_keys=True)
 
     def _remember_weekly_action(self, record: dict, source: str) -> None:
         if str(record.get("map_role", "")) in ESCAPE_SUPPRESS_ROLES:

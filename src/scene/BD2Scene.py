@@ -8,11 +8,16 @@ from ok.feature.FeatureSet import resize_image
 from ok.task.exceptions import CaptureBusyException
 
 from src.tasks.map_trade.vision import Vision
+from src.utils.calibration import HD_720
 from src.utils.home_confirmation import read_home_signals
 
 logger = Logger.get_logger(__name__)
 IDLE_CAPTURE_SECONDS = 1.0
 IDLE_CAPTURE_BACKOFF = (4, 8, 16, 30)
+HOME_OBSERVATION_TTL_SECONDS = 5.0
+HOME_SAMPLE_INTERVAL_SECONDS = 2.0
+TITLE_PROMPT_OCR_THRESHOLD = 0.2
+TITLE_PROMPT_STRIP_TARGET_HEIGHT = 360
 
 
 class BD2Scene(BaseScene):
@@ -29,13 +34,15 @@ class BD2Scene(BaseScene):
     @property
     def at_home(self):
         sample = self._home_observation
-        return sample[1] if sample and monotonic() - sample[0] < 5.0 else None
+        if sample and monotonic() - sample[0] < HOME_OBSERVATION_TTL_SECONDS:
+            return sample[1]
+        return None
 
     def record_home(self, confirmed, sampled_at=None):
         self._home_revision += 1
         sampled_at = monotonic() if sampled_at is None else sampled_at
         self._home_observation = sampled_at, confirmed
-        self._next_home_sample = sampled_at + 2.0
+        self._next_home_sample = sampled_at + HOME_SAMPLE_INTERVAL_SECONDS
 
     def observe_home(self, executor, frame=None):
         """Publish fresh observations on the executor thread, with one sample in flight."""
@@ -61,7 +68,7 @@ class BD2Scene(BaseScene):
         if pending:
             future, sampled_context, started = pending
             self._pending_home_sample = None
-            if context == sampled_context and now - started < 5.0:
+            if context == sampled_context and now - started < HOME_OBSERVATION_TTL_SECONDS:
                 confirmed, sampled_frame, details, title = future.result()
                 self.record_home(confirmed, started)
                 for key, value in details.items():
@@ -77,7 +84,7 @@ class BD2Scene(BaseScene):
             or (frame is None and now < self._next_idle_capture)
         ):
             return
-        self._next_home_sample = now + 2.0
+        self._next_home_sample = now + HOME_SAMPLE_INTERVAL_SECONDS
         future = Future()
         config = dict(login.config)
         threshold = login._home_p95_threshold()
@@ -108,9 +115,17 @@ class BD2Scene(BaseScene):
                     if confirmed is False and current is None and login.enabled and login._finished:
                         height, width = image.shape[:2]
                         strip = image[int(.45 * height):, int(.1 * width):int(.94 * width)]
-                        words = read_boxes(frame=strip, threshold=.2, target_height=360)
+                        words = read_boxes(
+                            frame=strip,
+                            threshold=TITLE_PROMPT_OCR_THRESHOLD,
+                            target_height=TITLE_PROMPT_STRIP_TARGET_HEIGHT,
+                        )
                         if any("touch" in b.name.lower().replace("0", "o") for b in words):
-                            boxes = read_boxes(frame=image, threshold=.2, target_height=720)
+                            boxes = read_boxes(
+                                frame=image,
+                                threshold=TITLE_PROMPT_OCR_THRESHOLD,
+                                target_height=HD_720.height,
+                            )
                             title = (not login._prompt_obscured(" ".join(b.name for b in boxes))
                                      and touch_prompt_point(image, boxes) is not None)
             except Exception as error:

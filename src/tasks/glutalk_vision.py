@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 from src.utils.image_utils import relative_roi_frame
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 # Home-screen left icon column. Real OCR merges "经营管理格鲁TALK" into ONE box
 # whose center points at 经营管理 (~0.171); the 格鲁TALK icon sits near 0.205.
@@ -131,15 +131,7 @@ def _plain(value: object) -> str:
 
 
 def _point(box, width: int, height: int) -> tuple[float, float] | None:
-    if width <= 0 or height <= 0:
-        return None
-    x = getattr(box, "x", None)
-    y = getattr(box, "y", None)
-    w = getattr(box, "width", 0) or 0
-    h = getattr(box, "height", 0) or 0
-    if x is None or y is None:
-        return None
-    return ((float(x) + float(w) / 2) / width, (float(y) + float(h) / 2) / height)
+    return ocr_box_relative_center(box, width, height)
 
 
 def _inside(point: tuple[float, float], roi: tuple[float, float, float, float]) -> bool:

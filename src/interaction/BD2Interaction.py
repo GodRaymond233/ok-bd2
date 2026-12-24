@@ -11,7 +11,7 @@ from ok.device.intercation import INPUT, MOUSEINPUT, PostMessageInteraction, Sen
 from ok.util.logger import Logger
 from pywintypes import error as WindowsError
 from win32api import GetCursorPos, SetCursorPos
-from winerror import ERROR_ACCESS_DENIED
+from winerror import ERROR_ACCESS_DENIED, ERROR_INVALID_WINDOW_HANDLE
 
 logger = Logger.get_logger(__name__)
 
@@ -27,6 +27,7 @@ INPUT_DESKTOP_WINERRORS = frozenset({0, ERROR_ACCESS_DENIED})
 MOUSE_PRESS_MIN_SECONDS = 0.05
 MOUSE_RELEASE_SETTLE_SECONDS = 0.05
 MAX_UNSENT_RETRIES = 5
+UNSENT_RETRY_PAUSE_SECONDS = 0.3
 _unsent_retry_offset = ContextVar("unsent_retry_offset", default=0)
 _unsent_retry_depth = ContextVar("unsent_retry_depth", default=0)
 
@@ -83,7 +84,7 @@ def retry_unsent_step(task, observe_and_act, *args, **kwargs):
             if not retry.allow(error):
                 raise
         task.info_set("输入恢复", f"原地重新识别（{retry.used}/{MAX_UNSENT_RETRIES}）")
-        task.sleep(.3)
+        task.sleep(UNSENT_RETRY_PAUSE_SECONDS)
 
 
 class BD2Interaction(PostMessageInteraction):
@@ -120,7 +121,7 @@ class BD2Interaction(PostMessageInteraction):
             width, height = right - left, bottom - top
             return (target, width, height) if width > 0 and height > 0 else (target, None, None)
         except WindowsError as error:
-            if error.winerror != 1400:
+            if error.winerror != ERROR_INVALID_WINDOW_HANDLE:
                 raise
             return target, None, None
 

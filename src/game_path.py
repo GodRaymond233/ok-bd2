@@ -34,11 +34,20 @@ REGISTRY_VALUE_NAMES = (
 )
 
 
+def read_env_str(env: dict[str, str] | None, key: str, default: str = "") -> str:
+    return (env if env is not None else os.environ).get(key, default).strip()
+
+
+def parse_csv_exe_names(raw: str, default: str | None = None) -> list[str]:
+    names = [_clean_path_part(part) for part in raw.split(",")]
+    cleaned = [name for name in names if name]
+    if cleaned:
+        return cleaned
+    return [default] if default else []
+
+
 def get_game_exe_names(env: dict[str, str] | None = None) -> list[str]:
-    value = _env(env, ENV_GAME_EXE, DEFAULT_GAME_EXE)
-    names = [_clean_path_part(part) for part in value.split(",")]
-    names = [name for name in names if name]
-    return names or [DEFAULT_GAME_EXE]
+    return parse_csv_exe_names(read_env_str(env, ENV_GAME_EXE, DEFAULT_GAME_EXE), DEFAULT_GAME_EXE)
 
 
 def get_game_exe_config_value(env: dict[str, str] | None = None) -> str | list[str]:
@@ -47,10 +56,10 @@ def get_game_exe_config_value(env: dict[str, str] | None = None) -> str | list[s
 
 
 def get_launcher_exe_names(env: dict[str, str] | None = None) -> list[str]:
-    value = _env(env, ENV_LAUNCHER_EXE, DEFAULT_LAUNCHER_EXE)
-    names = [_clean_path_part(part) for part in value.split(",")]
-    names = [name for name in names if name]
-    return names or [DEFAULT_LAUNCHER_EXE]
+    return parse_csv_exe_names(
+        read_env_str(env, ENV_LAUNCHER_EXE, DEFAULT_LAUNCHER_EXE),
+        DEFAULT_LAUNCHER_EXE,
+    )
 
 
 def get_launcher_exe_config_value(env: dict[str, str] | None = None) -> str | list[str]:
@@ -342,8 +351,7 @@ def seed_device_manager_launch_path(device_manager, env: dict[str, str] | None =
     return path
 
 
-def _env(env: dict[str, str] | None, key: str, default: str) -> str:
-    return (env if env is not None else os.environ).get(key, default).strip()
+_env = read_env_str
 
 
 def _clean_path_part(value: object) -> str:

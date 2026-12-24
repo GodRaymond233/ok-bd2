@@ -13,19 +13,28 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 
 from ok import Logger
-from ok.util.file import get_relative_path, read_json_file, write_json_file
+from ok.util.file import get_relative_path, read_json_file
 
 from src.tasks.run_history import (
-    BEIJING_TZ,
+    ACTIVITY_REFRESH_HOUR,
     COLLECTION_REFRESH_HOUR,
     DAILY_REFRESH_HOUR,
     activity_record_cycle,
     pvp_settlement_end_ts,
     task_day_start_ts,
 )
+from src.tasks.run_history import (
+    BEIJING_TZ as BEIJING_TZ,
+)
+from src.utils.activity_screen import ACTIVITY_DAILY_NAME
+from src.utils.beijing_time import (
+    next_daily_anchor_ts,
+    next_weekly_anchor_ts,
+    to_beijing_datetime,
+)
+from src.utils.json_store import atomic_write_json
 
 logger = Logger.get_logger(__name__)
 
@@ -36,34 +45,8 @@ DEFAULT_FILE = ("configs", "task_schedule.json")
 DEFAULT_FAILURE_INTERVAL_MINUTES = 30.0
 
 
-def _to_beijing(ts: float) -> datetime:
-    return datetime.fromtimestamp(ts, tz=BEIJING_TZ)
-
-
-def next_daily_anchor_ts(
-    now: float | None = None, *, refresh_hour: int = DAILY_REFRESH_HOUR,
-) -> float:
-    """Return the next daily Beijing refresh strictly after ``now``."""
-    moment = _to_beijing(time.time() if now is None else now)
-    anchor = moment.replace(
-        hour=refresh_hour, minute=0, second=0, microsecond=0
-    )
-    if anchor <= moment:
-        anchor += timedelta(days=1)
-    return anchor.timestamp()
-
-
-def next_weekly_anchor_ts(
-    now: float | None = None, *, refresh_hour: int = DAILY_REFRESH_HOUR,
-) -> float:
-    """Return the next Monday Beijing refresh strictly after ``now``."""
-    moment = _to_beijing(time.time() if now is None else now)
-    anchor = moment.replace(hour=refresh_hour, minute=0, second=0, microsecond=0)
-    if anchor <= moment:
-        anchor += timedelta(days=1)
-    while anchor.weekday() != 0:
-        anchor += timedelta(days=1)
-    return anchor.timestamp()
+def _to_beijing(ts: float):
+    return to_beijing_datetime(ts)
 
 
 @dataclass(frozen=True)
@@ -96,7 +79,7 @@ TASK_POLICIES: dict[str, SchedulePolicy] = {
     "镜中之战": SchedulePolicy("daily"),
     "每日跑商": SchedulePolicy("daily"),
     "装备分解与精炼": SchedulePolicy("daily"),
-    "每日活动": SchedulePolicy("daily", refresh_hour=8),
+    ACTIVITY_DAILY_NAME: SchedulePolicy("daily", refresh_hour=ACTIVITY_REFRESH_HOUR),
     "每日及每周奖励": SchedulePolicy("daily"),
     "每周跑图": SchedulePolicy("weekly", refresh_hour=COLLECTION_REFRESH_HOUR),
 }
@@ -136,7 +119,7 @@ class TaskScheduleStore:
 
     def _save(self) -> None:
         try:
-            write_json_file(
+            atomic_write_json(
                 self.path,
                 {"version": STORE_VERSION, "tasks": self._records},
             )
@@ -181,7 +164,7 @@ class TaskScheduleStore:
         """Schedule standalone and batch runs from the same completion evidence."""
         policy = None
         record = history.last_run(task_name) or {}
-        if task_name == "每日活动" and not ok:
+        if task_name == ACTIVITY_DAILY_NAME and not ok:
             moment = time.time() if now is None else now
             stages = [history.stage("ActivityDailyTask", key)
                       for key in ("活动快速战斗", "活动普通推关")]
@@ -193,7 +176,7 @@ class TaskScheduleStore:
                 last = max(deferred, key=lambda s: s.get("time", 0))
                 retry_at = last.get("evidence", {}).get("retry_at")
                 if retry_at is None:
-                    retry_at = next_daily_anchor_ts(moment, refresh_hour=8)
+                    retry_at = next_daily_anchor_ts(moment, refresh_hour=ACTIVITY_REFRESH_HOUR)
                 return self.delay_after_run(
                     task_name, ok=False, now=moment,
                     policy=SchedulePolicy(
@@ -276,16 +259,19 @@ class TaskScheduleStore:
 
 
 _default_store: TaskScheduleStore | None = None
+_default_store_lock = threading.RLock()
 
 
 def default_store() -> TaskScheduleStore:
     global _default_store
-    if _default_store is None:
-        _default_store = TaskScheduleStore()
-    return _default_store
+    with _default_store_lock:
+        if _default_store is None:
+            _default_store = TaskScheduleStore()
+        return _default_store
 
 
 def set_default_store(store: TaskScheduleStore | None) -> None:
     """Override the process-wide store (tests); None restores lazy creation."""
     global _default_store
-    _default_store = store
+    with _default_store_lock:
+        _default_store = store

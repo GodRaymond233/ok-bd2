@@ -8,7 +8,7 @@ from time import time
 from typing import Literal
 
 from src.ui.text import tr
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 BACKGROUND_STAGE = "后台自动战斗"
 BACKGROUND_INDICATOR_ROI = (0.21, 0.135, 0.275, 0.197)
@@ -145,8 +145,10 @@ def recent_cartridge_state(boxes, frame_width, frame_height, template_passed=Fal
         return RecentCartridgeState()
     region_labels = {"box": [], "indicator": []}
     for box in boxes:
-        x = (box.x + box.width / 2) / frame_width
-        y = (box.y + box.height / 2) / frame_height
+        point = ocr_box_relative_center(box, frame_width, frame_height)
+        if point is None:
+            continue
+        x, y = point
         text = normalize_ocr_text(str(box.name))
         if .72 <= x <= .85 and .84 <= y <= .98:
             recent |= any(word in text for word in ("mirror", "wars", "镜中之战", "黄金竞技"))

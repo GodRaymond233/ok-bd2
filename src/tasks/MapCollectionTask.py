@@ -5,7 +5,7 @@ from src.tasks.map_trade.collection_selection import (
     COLLECTION_CARD_NAMES,
     resolve_collection_cards,
 )
-from src.tasks.map_trade.collector import Collector
+from src.tasks.map_trade.collector import CARD_RETRY_DEFAULT, Collector
 from src.tasks.map_trade.collector_constants import BATTLE_ACTIONS, SUPPRESS_ACTION
 from src.tasks.map_trade.navigator import Navigator
 from src.tasks.map_trade.progress import ProgressStore
@@ -45,7 +45,7 @@ class MapCollectionTask(MapAutomationTaskBase):
                 MAP_VISION_THRESHOLD_KEY: 0.72,
                 MAP_OCR_THRESHOLD_KEY: 0.20,
                 "加载页面等待秒数": 45.0,
-                "卡带单步重试次数": 2,
+                "卡带单步重试次数": CARD_RETRY_DEFAULT,
                 "自定义采集关卡": False,
                 "采集关卡": list(COLLECTION_CARD_NAMES),
                 "单章模式": False,

@@ -1,9 +1,8 @@
 """Commit a UI change to disk before updating the live task configuration."""
 
-import json
-import os
-import tempfile
 from pathlib import Path
+
+from src.utils.json_store import atomic_write_json
 
 
 def save_option(config, key, value):
@@ -15,16 +14,4 @@ def save_option(config, key, value):
 
 
 def write_config(path, values):
-    content = json.dumps(values, ensure_ascii=False, indent=4, allow_nan=False)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_json(Path(path), values, indent=4, allow_nan=False)

@@ -8,6 +8,30 @@ param(
 
 $ErrorActionPreference = "Stop"
 $workspace = Split-Path -Parent $PSScriptRoot
+$PROHIBITED_KEYBOARD_PATTERNS = @(
+    "send_key",
+    "send_key_down",
+    "send_key_up",
+    "register_hotkey",
+    "KEYBDINPUT",
+    "pydirectinput",
+    "pynput.keyboard",
+    "from pynput import keyboard",
+    "from pynput.keyboard",
+    "keyboard.press",
+    "keyboard.send",
+    "keyboard.type",
+    "keyboard.hotkey",
+    "keyboard.Key",
+    "keyboard.Listener",
+    "keyDown",
+    "keyUp",
+    "keybd_event",
+    "KEYEVENTF",
+    "keyboard_mapping",
+    "keyboard_map",
+    "key_mapping"
+)
 
 function Resolve-PythonExecutable {
     $candidates = @()
@@ -64,32 +88,8 @@ function Invoke-NativeCommand {
 }
 
 function Assert-NoKeyboardAutomation {
-    $patterns = @(
-        "send_key",
-        "send_key_down",
-        "send_key_up",
-        "register_hotkey",
-        "KEYBDINPUT",
-        "pydirectinput",
-        "pynput.keyboard",
-        "from pynput import keyboard",
-        "from pynput.keyboard",
-        "keyboard.press",
-        "keyboard.send",
-        "keyboard.type",
-        "keyboard.hotkey",
-        "keyboard.Key",
-        "keyboard.Listener",
-        "keyDown",
-        "keyUp",
-        "keybd_event",
-        "KEYEVENTF",
-        "keyboard_mapping",
-        "keyboard_map",
-        "key_mapping"
-    )
     $matches = Get-ChildItem -LiteralPath (Join-Path $workspace "src") -Recurse -File `
-        -Filter "*.py" | Select-String -Pattern $patterns -CaseSensitive:$false
+        -Filter "*.py" | Select-String -Pattern $PROHIBITED_KEYBOARD_PATTERNS -CaseSensitive:$false
     if ($matches) {
         $matches | ForEach-Object { Write-Host $_ }
         throw "Prohibited keyboard automation implementation was found under src."

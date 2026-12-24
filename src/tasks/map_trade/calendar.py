@@ -5,17 +5,22 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
 from src.tasks.map_trade.models import KNOWN_SHOPS, CalendarEntry
+from src.utils.beijing_time import (
+    BEIJING_TZ,
+    PURCHASE_STOCK_REFRESH_HOUR,
+    SALE_PRICE_REFRESH_HOUR,
+    to_beijing_datetime,
+)
+from src.utils.json_store import atomic_write_json
 
 CALENDAR_SCHEMA_VERSION = 1
 MAX_CALENDAR_BYTES = 256 * 1024
-UTC_PLUS_8 = timezone(timedelta(hours=8), name="UTC+8")
-SALE_PRICE_REFRESH_HOUR = 23
-PURCHASE_STOCK_REFRESH_HOUR = 8
+UTC_PLUS_8 = BEIJING_TZ
 MAX_CALENDAR_CACHE_AGE = timedelta(hours=24)
 BUNDLED_CALENDAR_HISTORY = (
     (date(2026, 11, 19), "price_calendar.20260728.v1.json"),
@@ -25,10 +30,7 @@ BUNDLED_CALENDAR_HISTORY = (
 
 def _china_time(now: datetime) -> datetime:
     """Return a deterministic UTC+8 time, treating naive inputs as local game time."""
-
-    if now.tzinfo is None:
-        return now.replace(tzinfo=UTC_PLUS_8)
-    return now.astimezone(UTC_PLUS_8)
+    return to_beijing_datetime(now, naive_as_beijing=True)
 
 
 def sale_price_calendar_date(now: datetime) -> date:
@@ -296,7 +298,6 @@ class PriceCalendarClient:
             return loaded, payload, str(response.headers.get("ETag", ""))
 
     def _write_cache(self, payload: bytes, etag: str, source: str) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         parsed = json.loads(payload.decode("utf-8"))
         envelope = {
             "cached_at": self._now().isoformat(timespec="seconds"),
@@ -304,9 +305,7 @@ class PriceCalendarClient:
             "source": source,
             "payload": parsed,
         }
-        temp = self.cache_path.with_suffix(self.cache_path.suffix + ".tmp")
-        temp.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(self.cache_path)
+        atomic_write_json(self.cache_path, envelope, indent=2)
 
     def _read_cache_envelope(self) -> dict | None:
         if not self.cache_path.exists():

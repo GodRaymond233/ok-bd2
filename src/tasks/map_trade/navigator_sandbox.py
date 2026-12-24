@@ -160,6 +160,24 @@ NAV_MENU_ENTRY_ALIASES = {"狩猎场": ("狩猎", "猎场")}
 # 恶梦之城2的回阵路线经过监视型康德D02的巡逻区。
 TELEPORT_SKILL_FIRST_CARD_IDS = frozenset({"Q_ep2"})
 WALK_PATROL_LIMIT_MESSAGE = "自动移动连续遭巡逻驱逐，已达次数上限"
+AUTO_MOVE_TEXT_RELATIVE_ROI = (
+    560 / FHD_1080.width,
+    80 / FHD_1080.height,
+    1360 / FHD_1080.width,
+    980 / FHD_1080.height,
+)
+AUTO_MOVE_QUESTION_KEYWORDS = ("是否自动移动", "前往所选目的地")
+CONSUMABLE_INVENTORY_FULL_KEYWORDS = ("无法移动", "消耗品背包需有空位")
+FIELD_BATTLE_TURN_RELATIVE_ROI = (0.40, 0.05, 0.60, 0.16)
+FIELD_BATTLE_TIMEOUT = 180.0
+# Pause button in the user's 1920x1080 battle capture.
+FIELD_BATTLE_PAUSE_POINT = (1792 / FHD_1080.width, 52 / FHD_1080.height)
+FIELD_RETREAT_TIMEOUT = 30.0
+FIELD_RETREAT_ATTEMPTS = 3
+FIELD_RETREAT_PAUSE_ATTEMPTS = 8
+FIELD_ESCAPE_NAVIGATION_LIMIT = 3
+
+TELEPORT_PAGE_ARROW_REFERENCE = {"left": (380, 520), "right": (1540, 520)}
 
 
 class SandboxNavigationMixin:
@@ -3348,13 +3366,16 @@ class SandboxNavigationMixin:
         known = WALK_LABEL_EDGES.get(edge)
         if not points and known is not None:
             # 角色站在出口处可能遮挡标签，此时使用路线配置中的标定位置。
-            scale = frame.shape[0] / 1080
-            x = round(known[0] * frame.shape[1] / 1920)
+            scale = frame.shape[0] / FHD_1080.height
+            x = round(known[0] * frame.shape[1] / FHD_1080.width)
             y = round(known[1] * scale)
             points = [(x, y + round(dy * scale)) for dy in AREA_MAP_EXIT_ICON_OFFSETS]
             self._status("区域地图出口", f"{target.title}: 标签被遮住，用记录位置 {points}")
         for x, y in EVENT_WALK_EDGES.get(edge, ()):
-            point = (round(x * frame.shape[1] / 1920), round(y * frame.shape[0] / 1080))
+            point = (
+                round(x * frame.shape[1] / FHD_1080.width),
+                round(y * frame.shape[0] / FHD_1080.height),
+            )
             if point not in points:
                 points.append(point)
         for point in points:
@@ -3529,7 +3550,7 @@ class SandboxNavigationMixin:
 
     def _read_exit_label(self, frame, target, *, allow_prefix):
         wanted = tuple(normalize_text(title) for title in target.titles)
-        scale = frame.shape[0] / 1080
+        scale = frame.shape[0] / FHD_1080.height
         points = []
         prefixes = []
         other_titles = {
@@ -3668,17 +3689,3 @@ class SandboxNavigationMixin:
             )
             self.task.log_warning("跑图：前往确认弹窗未关闭，已尝试取消。")
         return "stuck"
-
-AUTO_MOVE_TEXT_RELATIVE_ROI = (560 / 1920, 80 / 1080, 1360 / 1920, 980 / 1080)
-AUTO_MOVE_QUESTION_KEYWORDS = ("是否自动移动", "前往所选目的地")
-CONSUMABLE_INVENTORY_FULL_KEYWORDS = ("无法移动", "消耗品背包需有空位")
-FIELD_BATTLE_TURN_RELATIVE_ROI = (0.40, 0.05, 0.60, 0.16)
-FIELD_BATTLE_TIMEOUT = 180.0
-# Pause button in the user's 1920x1080 battle capture.
-FIELD_BATTLE_PAUSE_POINT = (1792 / 1920, 52 / 1080)
-FIELD_RETREAT_TIMEOUT = 30.0
-FIELD_RETREAT_ATTEMPTS = 3
-FIELD_RETREAT_PAUSE_ATTEMPTS = 8
-FIELD_ESCAPE_NAVIGATION_LIMIT = 3
-
-TELEPORT_PAGE_ARROW_REFERENCE = {"left": (380, 520), "right": (1540, 520)}

@@ -9,6 +9,44 @@ from ok import Logger
 
 logger = Logger.get_logger(__name__)
 
+STARTER_ORANGE_HSV_RANGE = ((5, 110, 130), (30, 255, 255))
+STARTER_BLUE_HSV_RANGE = ((90, 65, 110), (120, 255, 255))
+STARTER_FAILURE_KEYWORDS = (
+    "下载失败",
+    "下載失敗",
+    "更新失败",
+    "更新失敗",
+    "解压失败",
+    "解壓失敗",
+    "磁盘空间不足",
+    "磁碟空間不足",
+    "downloadfailed",
+    "updatefailed",
+    "extractionfailed",
+    "notenoughdiskspace",
+    "无法连接服务器",
+    "無法連接伺服器",
+)
+STARTER_STAGE_KEYWORDS = (
+    ("解压", ("正在解压", "正在解壓", "解压中", "解壓中", "extracting", "unpacking")),
+    ("下载", ("正在下载", "正在下載", "下载中", "下載中", "downloading")),
+    ("校验", ("正在校验", "正在校驗", "正在验证", "正在驗證", "verifying", "validating")),
+    ("安装", ("正在安装", "正在安裝", "installing")),
+    ("更新", ("正在更新", "更新中", "updating", "patching")),
+)
+STARTER_WIZARD_KEYWORDS = (
+    "选择安装游戏的位置",
+    "選擇安裝遊戲的位置",
+    "选择安装位置",
+    "選擇安裝位置",
+    "选择目标位置",
+    "選擇目標位置",
+    "choosetheinstalllocation",
+    "chooseinstalllocation",
+    "selectdestinationlocation",
+)
+STARTER_MIN_CLIENT_SIZE = 16
+
 
 @dataclass(frozen=True)
 class StarterObservation:
@@ -41,8 +79,8 @@ def progress_bars(frame: np.ndarray) -> tuple[float, float] | None:
                 result.append((x, y, w, h))
         return result
 
-    orange = rectangles((5, 110, 130), (30, 255, 255))
-    blue = rectangles((90, 65, 110), (120, 255, 255))
+    orange = rectangles(*STARTER_ORANGE_HSV_RANGE)
+    blue = rectangles(*STARTER_BLUE_HSV_RANGE)
     for ox, oy, ow, oh in sorted(orange, key=lambda rect: rect[1], reverse=True):
         for bx, by, bw, bh in blue:
             if (
@@ -57,47 +95,16 @@ def progress_bars(frame: np.ndarray) -> tuple[float, float] | None:
 
 def classify_starter_frame(frame: np.ndarray | None, text: str = "") -> StarterObservation:
     text = "".join(text.casefold().split())
-    failures = (
-        "下载失败",
-        "下載失敗",
-        "更新失败",
-        "更新失敗",
-        "解压失败",
-        "解壓失敗",
-        "磁盘空间不足",
-        "磁碟空間不足",
-        "downloadfailed",
-        "updatefailed",
-        "extractionfailed",
-        "notenoughdiskspace",
-        "无法连接服务器",
-        "無法連接伺服器",
-    )
-    if any(word in text for word in failures):
+    if any(word in text for word in STARTER_FAILURE_KEYWORDS):
         return StarterObservation("error", "启动器报告下载、解压或连接失败，请检查更新窗口")
-    stages = (
-        ("解压", ("正在解压", "正在解壓", "解压中", "解壓中", "extracting", "unpacking")),
-        ("下载", ("正在下载", "正在下載", "下载中", "下載中", "downloading")),
-        ("校验", ("正在校验", "正在校驗", "正在验证", "正在驗證", "verifying", "validating")),
-        ("安装", ("正在安装", "正在安裝", "installing")),
-        ("更新", ("正在更新", "更新中", "updating", "patching")),
-    )
     bars = progress_bars(frame) if frame is not None else None
-    stage = next((name for name, words in stages if any(word in text for word in words)), "")
+    stage = next(
+        (name for name, words in STARTER_STAGE_KEYWORDS if any(word in text for word in words)),
+        "",
+    )
     if stage or bars is not None:
         return StarterObservation("updating", stage or "更新", bars)
-    wizard = (
-        "选择安装游戏的位置",
-        "選擇安裝遊戲的位置",
-        "选择安装位置",
-        "選擇安裝位置",
-        "选择目标位置",
-        "選擇目標位置",
-        "choosetheinstalllocation",
-        "chooseinstalllocation",
-        "selectdestinationlocation",
-    )
-    if any(word in text for word in wizard):
+    if any(word in text for word in STARTER_WIZARD_KEYWORDS):
         return StarterObservation("wizard", "请选择游戏安装位置并完成启动器向导")
     return StarterObservation("unknown", "暂时无法识别更新窗口内容")
 
@@ -127,7 +134,7 @@ class StarterWindowCapture:
             return None
         left, top, right, bottom = win32gui.GetClientRect(hwnd)
         width, height = right - left, bottom - top
-        if width < 16 or height < 16:
+        if width < STARTER_MIN_CLIENT_SIZE or height < STARTER_MIN_CLIENT_SIZE:
             return None
         key = (window.pid, hwnd, width, height)
         if key != self.key:

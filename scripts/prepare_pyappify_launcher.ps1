@@ -8,6 +8,10 @@
 
 $ErrorActionPreference = "Stop"
 
+$PYAPPIFY_REPO_URL = "https://github.com/ok-oldking/pyappify.git"
+$PYAPPIFY_AUDITED_COMMIT = "47f086f2a4471265e49c2c431b3f58288c7d94de"
+$RUSTUP_INIT_URL = "https://win.rustup.rs/x86_64"
+
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
 if ((Test-Path -LiteralPath $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
     $env:PATH = "$cargoBin;$env:PATH"
@@ -50,7 +54,7 @@ function Ensure-Cargo {
     }
 
     $rustupInitPath = Join-Path ([System.IO.Path]::GetTempPath()) "rustup-init.exe"
-    Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupInitPath
+    Invoke-WebRequest -Uri $RUSTUP_INIT_URL -OutFile $rustupInitPath
     & $rustupInitPath -y --no-modify-path --default-toolchain stable
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to install Rust."
@@ -179,31 +183,7 @@ function Update-InstallerNsiTemplate {
     Write-Host "Patched installer.nsi template for stale uninstaller tolerance (BUG-20260905-06)."
 }
 
-function Assert-UnderWorkspace {
-    param(
-        [string]$PathToCheck,
-        [string]$Workspace
-    )
-
-    $resolvedWorkspace = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Workspace).Path)
-    $resolvedWorkspace = $resolvedWorkspace.TrimEnd(
-        [System.IO.Path]::DirectorySeparatorChar,
-        [System.IO.Path]::AltDirectorySeparatorChar
-    )
-    $resolvedPath = if ([System.IO.Path]::IsPathRooted($PathToCheck)) {
-        [System.IO.Path]::GetFullPath($PathToCheck)
-    } else {
-        [System.IO.Path]::GetFullPath((Join-Path $resolvedWorkspace $PathToCheck))
-    }
-    $workspacePrefix = $resolvedWorkspace + [System.IO.Path]::DirectorySeparatorChar
-    if (
-        [string]::Equals($resolvedPath, $resolvedWorkspace, [System.StringComparison]::OrdinalIgnoreCase) -or
-        -not $resolvedPath.StartsWith($workspacePrefix, [System.StringComparison]::OrdinalIgnoreCase)
-    ) {
-        throw "Refusing to write outside workspace: $PathToCheck"
-    }
-    return $resolvedPath
-}
+. (Join-Path $PSScriptRoot "common.ps1")
 
 $workspace = (Resolve-Path -LiteralPath ".").Path
 $buildRoot = $workspace
@@ -235,18 +215,17 @@ if (Test-Path -LiteralPath $buildPath) {
     Remove-Item -LiteralPath $buildPath -Recurse -Force
 }
 
-$pyappifyCommit = "47f086f2a4471265e49c2c431b3f58288c7d94de"
-git clone https://github.com/ok-oldking/pyappify.git $buildPath
+git clone $PYAPPIFY_REPO_URL $buildPath
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to clone pyappify."
 }
-git -C $buildPath checkout --detach $pyappifyCommit
+git -C $buildPath checkout --detach $PYAPPIFY_AUDITED_COMMIT
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to check out audited pyappify commit $pyappifyCommit."
+    throw "Failed to check out audited pyappify commit $PYAPPIFY_AUDITED_COMMIT."
 }
 $checkedOutCommit = (git -C $buildPath rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $checkedOutCommit -ne $pyappifyCommit) {
-    throw "Pyappify checkout did not resolve to audited commit $pyappifyCommit."
+if ($LASTEXITCODE -ne 0 -or $checkedOutCommit -ne $PYAPPIFY_AUDITED_COMMIT) {
+    throw "Pyappify checkout did not resolve to audited commit $PYAPPIFY_AUDITED_COMMIT."
 }
 
 $assetConfigPath = Join-Path $buildPath "src-tauri\assets\pyappify.yml"

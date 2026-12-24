@@ -40,6 +40,8 @@ from src.tasks.daily_settlement_vision import (
     STONE_OFF,
     STONE_ORDER,
     STONE_STOCK_ROI,
+    TITLE_ROI,
+    TOP_BAR_ROI,
     SettlementScreen,
     clean_sublabel,
     double_badge_present,
@@ -50,8 +52,12 @@ from src.tasks.daily_settlement_vision import (
 )
 from src.tasks.settlement_costs import footer_costs
 from src.tasks.task_vision_mixin import TaskVisionMixin
+from src.utils.calibration import FHD_1080
 
 SETTLEMENT_NAME = "每日结算"
+FOOTER_CHECK_ROI = (0.70, 0.90, 0.96, 0.99)
+FOOTER_OCR_ROI = (0.72, 0.90, 0.96, 0.99)
+PAGE_POLL_INTERVAL = 0.4
 DIFFICULTY_RETRIES = 5
 RICE_STRATEGY_DOUBLE = "双倍图优先"
 RICE_STRATEGIES = (
@@ -277,39 +283,41 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         boxes = self.ocr(
             frame=frame,
             threshold=self._ocr_threshold(),
-            target_height=1080,
+            target_height=FHD_1080.height,
             log=False,
             name="每日结算",
         )
         view = SettlementScreen(frame, boxes)
         if (
-            view.contains(SETTLEMENT_NAME, (0.07, 0.005, 0.26, 0.065))
+            view.contains(SETTLEMENT_NAME, TITLE_ROI)
             and not view.button
             and not any(
                 text in ("一键进行", "键进行")
-                for text, _, _ in view.labels_in((0.70, 0.90, 0.96, 0.99))
+                for text, _, _ in view.labels_in(FOOTER_CHECK_ROI)
             )
             and not view.modal_page
         ):
+            footer_left, footer_top, footer_right, footer_bottom = FOOTER_OCR_ROI
             footer = self.ocr(
                 frame=frame,
-                x=0.72,
-                y=0.90,
-                to_x=0.96,
-                to_y=0.99,
+                x=footer_left,
+                y=footer_top,
+                to_x=footer_right,
+                to_y=footer_bottom,
                 threshold=self._ocr_threshold(),
                 name="结算页脚",
             )
             view = SettlementScreen(frame, [*boxes, *footer])
         if view.settlement_page:
+            top_left, top_top, top_right, top_bottom = TOP_BAR_ROI
             top = self.ocr(
-                frame=frame, x=.45, y=.018, to_x=.90, to_y=.072,
-                target_height=1080, threshold=self._ocr_threshold(),
+                frame=frame, x=top_left, y=top_top, to_x=top_right, to_y=top_bottom,
+                target_height=FHD_1080.height, threshold=self._ocr_threshold(),
                 name="结算持有物资", log=False,
             )
             boxes = [box for box in view.boxes if not (
-                .45 < (box.x + box.width / 2) / view.width < .90
-                and .018 < (box.y + box.height / 2) / view.height < .072
+                top_left < (box.x + box.width / 2) / view.width < top_right
+                and top_top < (box.y + box.height / 2) / view.height < top_bottom
             )]
             view = SettlementScreen(frame, [*boxes, *top])
         return view
@@ -321,7 +329,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             view = self._read()
             if predicate(view):
                 return view
-            self.sleep(0.4)
+            self.sleep(PAGE_POLL_INTERVAL)
         return None
 
     def _click(self, point, after_sleep: float = 0.6, name=None, *, fresh=False):

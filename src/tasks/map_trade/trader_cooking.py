@@ -28,6 +28,7 @@ from src.tasks.map_trade.trader_constants import COOK_SUBMENU_TEMPLATE, split_it
 from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import to_gray
+from src.utils.ocr_utils import ocr_box_pixel_center
 
 # The supplied 1920x1080 PC recording shows the complete recipe grid on one
 # page.  Every fixed control below is stored as a ratio; recipe and action
@@ -673,11 +674,9 @@ class CookingFlowMixin:
             text = normalize_text(self.vision.simplify(str(getattr(box, "name", ""))))
             if text != wanted:
                 continue
-            attrs = tuple(getattr(box, key, None) for key in ("x", "y", "width", "height"))
-            if any(value is None for value in attrs):
+            center = ocr_box_pixel_center(box)
+            if center is None:
                 continue
-            x, y, width, height = (float(value) for value in attrs)
-            center = (round(x + width / 2), round(y + height / 2))
             self._status(f"料理-{recipe}数量点击中心", f"{choice}: center={center}")
             self.vision.click_client(center, detail.frame.shape, after_sleep=0.0)
             self.task.sleep(COOKING_QUANTITY_CLICK_SETTLE_SECONDS)

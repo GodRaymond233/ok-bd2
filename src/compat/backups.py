@@ -52,9 +52,39 @@ class ConfigVersionError(ValueError):
         self.backups = backups
 
 
+def is_link_or_junction(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> Path | None:
+    if stop_at is not None:
+        current = path
+        while current != stop_at:
+            if is_link_or_junction(current):
+                return current
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+        return None
+    for part in (path, *path.parents):
+        if is_link_or_junction(part):
+            return part
+    return None
+
+
+def legacy_electron_owned_paths(base: Path, working: Path) -> tuple[Path, ...]:
+    return (
+        base / "shell",
+        base / "shell-data",
+        working / "main_desktop.py",
+        working / "src/desktop",
+    )
+
+
 def regular_tree(root: Path) -> list[Path]:
     """Never follow links out of the owned data directory, including Windows junctions."""
-    if root.is_symlink() or root.is_junction():
+    if is_link_or_junction(root):
         raise ValueError("配置或备份目录不能是符号链接或目录联接")
     result = []
     if not root.exists():
@@ -68,7 +98,7 @@ def regular_tree(root: Path) -> list[Path]:
     for directory, folders, files in os.walk(root, followlinks=False, onerror=unreadable):
         for name in folders + files:
             path = Path(directory) / name
-            if path.is_symlink() or path.is_junction():
+            if is_link_or_junction(path):
                 raise ValueError("配置或备份中存在链接，已停止操作")
             if path.is_file():
                 result.append(path)
@@ -98,10 +128,8 @@ class BackupStore:
     def _check_paths(self):
         base = installed_base(self.working) or self.working
         for path in (self.configs, self.root):
-            while path != base:
-                if path.is_symlink() or path.is_junction():
-                    raise ValueError("配置或备份路径不能经过链接")
-                path = path.parent
+            if has_link_or_junction_ancestor(path, stop_at=base) is not None:
+                raise ValueError("配置或备份路径不能经过链接")
 
     def _root(self):
         self._check_paths()
@@ -268,10 +296,10 @@ class BackupStore:
         if (base is not None and base.name.lower() == "ok-bd2"
                 and previous_order is not None and current_order is not None
                 and previous_order[:3] <= (2, 2, 6) < current_order[:3]
-                and any(path.exists() for path in (
-                    base / "shell", base / "shell-data", self.working / "main_desktop.py",
-                    self.working / "src/desktop",
-                ))
+                and any(
+                    path.exists()
+                    for path in legacy_electron_owned_paths(base, self.working)
+                )
                 and not any(item.get("reason") == "pre-qt-migration" for item in self.list())):
             reason = "pre-qt-migration"
         result = self.create(previous, reason) if self.configs.exists() else None

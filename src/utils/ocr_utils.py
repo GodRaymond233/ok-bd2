@@ -60,3 +60,79 @@ def keyword_match_count(
             )
         matches += int(matched)
     return matches
+
+
+def ocr_box_geometry(box: object) -> tuple[float, float, float, float] | None:
+    """Extract ``(x, y, width, height)`` floats from an OCR box or ``box.box`` fallback.
+
+    @param box OCR result object exposing ``x/y/width/height`` attributes or a 4-tuple ``box``.
+    @returns ``(x, y, width, height)`` in frame pixels, or ``None`` if coordinates are missing.
+    """
+    values = [getattr(box, key, None) for key in ("x", "y", "width", "height")]
+    if any(value is None for value in values):
+        raw_box = getattr(box, "box", None)
+        if raw_box is None or len(raw_box) < 4:
+            return None
+        values = list(raw_box[:4])
+    try:
+        x, y, width, height = (float(value) for value in values)
+    except (TypeError, ValueError):
+        return None
+    return x, y, width, height
+
+
+def ocr_box_center(
+    box: object,
+    *,
+    require_positive_size: bool = False,
+) -> tuple[float, float] | None:
+    """Return the floating-point center ``(cx, cy)`` of an OCR box in pixels.
+
+    @param box OCR result object.
+    @param require_positive_size Reject zero/negative width or height boxes when True.
+    @returns ``(cx, cy)`` in pixels, or ``None`` if geometry is invalid.
+    """
+    geometry = ocr_box_geometry(box)
+    if geometry is None:
+        return None
+    x, y, width, height = geometry
+    if require_positive_size and (width <= 0 or height <= 0):
+        return None
+    return x + width / 2.0, y + height / 2.0
+
+
+def ocr_box_pixel_center(
+    box: object,
+    *,
+    require_positive_size: bool = False,
+) -> tuple[int, int] | None:
+    """Return the rounded integer pixel center ``(cx, cy)`` of an OCR box.
+
+    @param box OCR result object.
+    @param require_positive_size Reject zero/negative width or height boxes when True.
+    @returns ``(round(cx), round(cy))`` in pixels, or ``None`` if geometry is invalid.
+    """
+    center = ocr_box_center(box, require_positive_size=require_positive_size)
+    if center is None:
+        return None
+    return round(center[0]), round(center[1])
+
+
+def ocr_box_relative_center(
+    box: object,
+    frame_width: int,
+    frame_height: int,
+) -> tuple[float, float] | None:
+    """Return the normalized ``(0..1, 0..1)`` center of an OCR box within a frame.
+
+    @param box OCR result object.
+    @param frame_width Frame width in pixels.
+    @param frame_height Frame height in pixels.
+    @returns Normalized ``(rx, ry)`` center, or ``None`` if dimensions or box are invalid.
+    """
+    if frame_width <= 0 or frame_height <= 0:
+        return None
+    center = ocr_box_center(box)
+    if center is None:
+        return None
+    return center[0] / frame_width, center[1] / frame_height

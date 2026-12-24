@@ -10,6 +10,27 @@ FREE = "仅使用免费鲜血鸡尾酒"
 SKIP = "自动跳过战斗"
 BACKGROUND = "后台模式"
 START_BUTTON = r"(?:(\d{1,2})倍)?(?:战斗开始|开始战斗)(?:[^\d]{0,2}(\d{1,4}))?"
+SWITCH_LABEL_X_RANGE = (0.29, 0.66)
+SWITCH_LABEL_Y_RANGE = (0.21, 0.50)
+SWITCH_TRACK_LEFT_MIN = 0.60
+SWITCH_TRACK_RIGHT = 0.705
+SWITCH_TRACK_Y_PADDING = (0.021, 0.025)
+SWITCH_KNOB_MIN_CHANNEL = 147
+SWITCH_KNOB_MAX_SPREAD = 55
+SWITCH_KNOB_HEIGHT_RATIO_RANGE = (0.014, 0.026)
+SWITCH_KNOB_ASPECT_RANGE = (0.75, 1.3)
+SWITCH_KNOB_FILL_RANGE = (0.57, 1)
+SWITCH_TRACK_OFFSET_RATIO = 0.83
+SWITCH_TRACK_RADIUS_RATIO = 0.17
+SWITCH_GOLD_MIN_R = 145
+SWITCH_GOLD_MIN_G = 103
+SWITCH_GOLD_MAX_B = 95
+SWITCH_DARK_MAX_CHANNEL = 49
+SWITCH_DARK_BG_GAP = 4
+LEGACY_AUTO_BATTLE_TITLE_ROI = (0.46, 0.21, 0.54, 0.29)
+LEGACY_FREE_SWITCH_ROI = (0.29, 0.35, 0.50, 0.43)
+LEGACY_SKIP_SWITCH_ROI = (0.29, 0.44, 0.50, 0.51)
+BATTLE_COUNT_ROI = (0.40, 0.61, 0.60, 0.69)
 
 
 class BattleMenu(SettlementScreen):
@@ -20,35 +41,42 @@ class BattleMenu(SettlementScreen):
             box
             for box in self.boxes
             if normalize_ocr_text(box.name) == label
-            and 0.29 < box.x / self.width < 0.66
-            and 0.21 < box.y / self.height < 0.50
+            and SWITCH_LABEL_X_RANGE[0] < box.x / self.width < SWITCH_LABEL_X_RANGE[1]
+            and SWITCH_LABEL_Y_RANGE[0] < box.y / self.height < SWITCH_LABEL_Y_RANGE[1]
         ]
         if len(anchors) != 1:
             return None
         box = anchors[0]
         y = (box.y + box.height / 2) / self.height
-        left = max(int(0.60 * self.width), box.x + box.width)
-        top = int((y - 0.021) * self.height)
+        left = max(int(SWITCH_TRACK_LEFT_MIN * self.width), box.x + box.width)
+        top = int((y - SWITCH_TRACK_Y_PADDING[0]) * self.height)
         region = self.frame[
-            top : int((y + 0.025) * self.height), left : int(0.705 * self.width), :3
+            top : int((y + SWITCH_TRACK_Y_PADDING[1]) * self.height),
+            left : int(SWITCH_TRACK_RIGHT * self.width),
+            :3,
         ]
         if region.size == 0:
             return None
         pixels = region.astype(np.int16)
-        neutral = (pixels.min(axis=2) > 147) & (np.ptp(pixels, axis=2) < 55)
+        neutral = (
+            (pixels.min(axis=2) > SWITCH_KNOB_MIN_CHANNEL)
+            & (np.ptp(pixels, axis=2) < SWITCH_KNOB_MAX_SPREAD)
+        )
         _, _, stats, centers = cv2.connectedComponentsWithStats(neutral.astype(np.uint8))
         controls = []
         for (_, _, w, h, area), (cx, cy) in zip(stats[1:], centers[1:]):
             if not (
-                0.014 <= h / self.height <= 0.026
-                and 0.75 < w / h < 1.3
-                and 0.57 < area / (w * h) <= 1
+                SWITCH_KNOB_HEIGHT_RATIO_RANGE[0]
+                <= h / self.height
+                <= SWITCH_KNOB_HEIGHT_RATIO_RANGE[1]
+                and SWITCH_KNOB_ASPECT_RANGE[0] < w / h < SWITCH_KNOB_ASPECT_RANGE[1]
+                and SWITCH_KNOB_FILL_RANGE[0] < area / (w * h) <= SWITCH_KNOB_FILL_RANGE[1]
             ):
                 continue
             # The knob sits on the right of a gold track or the left of a dark track.
             for enabled, direction in ((True, -1), (False, 1)):
-                px, py = round(cx + direction * w * 0.83), round(cy)
-                radius = max(1, round(w * 0.17))
+                px, py = round(cx + direction * w * SWITCH_TRACK_OFFSET_RATIO), round(cy)
+                radius = max(1, round(w * SWITCH_TRACK_RADIUS_RATIO))
                 if not (
                     radius <= px < region.shape[1] - radius
                     and radius <= py < region.shape[0] - radius
@@ -58,8 +86,16 @@ class BattleMenu(SettlementScreen):
                     region[py - radius : py + radius + 1, px - radius : px + radius + 1],
                     axis=(0, 1),
                 )
-                gold = r > 145 and g > 103 and b < 95 and r > g > b
-                dark = max(r, g, b) < 49 and np.median(region[:, -3:]) - np.median([r, g, b]) > 4
+                gold = (
+                    r > SWITCH_GOLD_MIN_R
+                    and g > SWITCH_GOLD_MIN_G
+                    and b < SWITCH_GOLD_MAX_B
+                    and r > g > b
+                )
+                dark = (
+                    max(r, g, b) < SWITCH_DARK_MAX_CHANNEL
+                    and np.median(region[:, -3:]) - np.median([r, g, b]) > SWITCH_DARK_BG_GAP
+                )
                 if (enabled and gold) or (not enabled and dark):
                     controls.append(
                         (enabled, ((left + (cx + px) / 2) / self.width, (top + cy) / self.height))
@@ -74,9 +110,9 @@ class BattleMenu(SettlementScreen):
             return control
         # On the old layout the title is centered and the free switch is below it.
         if (
-            self.find("自动战斗", (0.46, 0.21, 0.54, 0.29))[1]
-            and self.find(FREE, (0.29, 0.35, 0.50, 0.43))[1]
-            and self.find(SKIP, (0.29, 0.44, 0.50, 0.51))[1]
+            self.find("自动战斗", LEGACY_AUTO_BATTLE_TITLE_ROI)[1]
+            and self.find(FREE, LEGACY_FREE_SWITCH_ROI)[1]
+            and self.find(SKIP, LEGACY_SKIP_SWITCH_ROI)[1]
             and not self.contains(BACKGROUND)
         ):
             return False, None
@@ -84,7 +120,7 @@ class BattleMenu(SettlementScreen):
 
     @property
     def count(self):
-        match, _ = self.find(r"自动战斗(\d{1,4})次", (0.40, 0.61, 0.60, 0.69))
+        match, _ = self.find(r"自动战斗(\d{1,4})次", BATTLE_COUNT_ROI)
         return int(match[1]) if match else None
 
     def start_point(self, multiplier):

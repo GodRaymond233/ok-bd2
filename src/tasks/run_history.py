@@ -26,25 +26,33 @@ import os
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from ok import Logger
 from ok.util.file import get_relative_path, read_json_file, write_json_file
 
 from src.tasks.BaseBD2Task import task_info_snapshot
+from src.utils.activity_screen import ACTIVITY_DAILY_NAME
+from src.utils.beijing_time import (
+    ACTIVITY_REFRESH_HOUR,
+    COLLECTION_REFRESH_HOUR,
+    DAILY_REFRESH_HOUR,
+    day_start_ts,
+    to_beijing_datetime,
+    week_start_ts,
+)
+from src.utils.beijing_time import (
+    BEIJING_TZ as BEIJING_TZ,
+)
 
 logger = Logger.get_logger(__name__)
-
-# Daily task anchors use Beijing time (UTC+8, no DST); collection uses its own 08:00 anchor.
-BEIJING_TZ = timezone(timedelta(hours=8))
-DAILY_REFRESH_HOUR = 4
-ACTIVITY_REFRESH_HOUR = 8
-COLLECTION_REFRESH_HOUR = 8
 
 STORE_VERSION = 1
 RETIRED_STAGE_LIMIT = 64
 DEFAULT_FILE = ("configs", "task_run_history.json")
 RECENT_LIMIT = 300
+SECONDS_PER_DAY = 86400
+RECENT_DETAIL_CHAR_LIMIT = 4000
 
 # Status texts containing any of these markers never count as a completion.
 # Match explicit failure/safety wording instead of the bare ``停止`` token:
@@ -66,8 +74,8 @@ _FAILURE_MARKERS = (
 _NO_FAILURE_VALUES = frozenset({"", "-", "0", "无", "[]", "none", "false"})
 
 
-def _to_beijing(ts: float) -> datetime:
-    return datetime.fromtimestamp(ts, tz=BEIJING_TZ)
+def _to_beijing(ts: float):
+    return to_beijing_datetime(ts)
 
 
 def pvp_settlement_end_ts(now: float | None = None) -> float | None:
@@ -80,25 +88,9 @@ def pvp_settlement_end_ts(now: float | None = None) -> float | None:
     return moment.replace(hour=8, minute=0, second=0, microsecond=0).timestamp()
 
 
-def day_start_ts(now: float | None = None, *, refresh_hour: int = DAILY_REFRESH_HOUR) -> float:
-    """Return the current daily refresh anchor in Beijing time."""
-    moment = _to_beijing(time.time() if now is None else now)
-    anchor = moment.replace(hour=refresh_hour, minute=0, second=0, microsecond=0)
-    if moment < anchor:
-        anchor -= timedelta(days=1)
-    return anchor.timestamp()
-
-
-def week_start_ts(now: float | None = None, *, refresh_hour: int = DAILY_REFRESH_HOUR) -> float:
-    """Return the current Monday refresh anchor in Beijing time."""
-    day_start = _to_beijing(day_start_ts(now, refresh_hour=refresh_hour))
-    monday = day_start - timedelta(days=day_start.weekday())
-    return monday.timestamp()
-
-
 def task_day_start_ts(task_name: str, now: float | None = None) -> float:
     return day_start_ts(now, refresh_hour=(
-        ACTIVITY_REFRESH_HOUR if task_name == "每日活动" else DAILY_REFRESH_HOUR
+        ACTIVITY_REFRESH_HOUR if task_name == ACTIVITY_DAILY_NAME else DAILY_REFRESH_HOUR
     ))
 
 
@@ -111,9 +103,9 @@ def activity_record_cycle(record: dict) -> float | None:
         if scope != day_start_ts(scope):
             return None
         submitted = record.get("evidence", {}).get("submitted_at", record.get("time"))
-        if submitted is None or not scope <= float(submitted) < scope + 86400:
+        if submitted is None or not scope <= float(submitted) < scope + SECONDS_PER_DAY:
             return None
-        return task_day_start_ts("每日活动", float(submitted))
+        return task_day_start_ts(ACTIVITY_DAILY_NAME, float(submitted))
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return None
 
@@ -333,7 +325,7 @@ class RunHistoryStore:
                 and record.get("collection_cycle") == _to_beijing(anchor).date().isoformat()
             )
         cycle = record.get("daily_cycle")
-        if task_name == "每日活动":
+        if task_name == ACTIVITY_DAILY_NAME:
             anchor = task_day_start_ts(task_name, now)
             if self.pending_stages("ActivityDailyTask", ""):
                 return False
@@ -440,7 +432,7 @@ class RunHistoryStore:
             }
             if skipped:
                 record["skipped"] = True
-            if task.name == "每日活动":
+            if task.name == ACTIVITY_DAILY_NAME:
                 record["activity_cycle"] = (
                     info.get("活动周期") if successful else previous.get("activity_cycle")
                 )
@@ -452,7 +444,7 @@ class RunHistoryStore:
                 "duration": duration,
                 "ok": successful,
                 "status": status,
-                "details": {key: str(info[key])[:4000]
+                "details": {key: str(info[key])[:RECENT_DETAIL_CHAR_LIMIT]
                             for key in ("Error", "结果", "失败", "当前阶段")
                             if info.get(key) not in (None, "", "-")},
             }

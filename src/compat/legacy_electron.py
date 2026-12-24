@@ -10,7 +10,12 @@ from pathlib import Path
 
 import psutil
 
-from src.compat.backups import installed_base, regular_tree
+from src.compat.backups import (
+    has_link_or_junction_ancestor,
+    installed_base,
+    legacy_electron_owned_paths,
+    regular_tree,
+)
 
 REMOVING = re.compile(r"\.removing-electron-[0-9a-f]{32}")
 
@@ -40,9 +45,9 @@ class CleanupResult:
 
 
 def _assert_no_links(path: Path):
-    for part in (path, *path.parents):
-        if part.is_symlink() or part.is_junction():
-            raise ValueError(f"旧版清理路径中存在链接，已停止操作：{part}")
+    linked = has_link_or_junction_ancestor(path)
+    if linked is not None:
+        raise ValueError(f"旧版清理路径中存在链接，已停止操作：{linked}")
 
 
 def _base(working: Path):
@@ -68,8 +73,7 @@ def inspect_legacy_electron(working: Path) -> LegacyElectronReport:
     report = LegacyElectronReport()
     if base is None:
         return report
-    paths = [base / "shell", base / "shell-data", working / "main_desktop.py",
-             working / "src/desktop"]
+    paths = list(legacy_electron_owned_paths(base, working))
     for parent in (base, working):
         if parent.exists():
             paths.extend(path for path in sorted(parent.iterdir()) if REMOVING.fullmatch(path.name))

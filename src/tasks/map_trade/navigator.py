@@ -75,6 +75,7 @@ from src.tasks.map_trade.navigator_story import StoryCardNavigationMixin
 from src.tasks.map_trade.navigator_trade import TradeNavigationMixin
 from src.tasks.map_trade.vision import Vision, normalize_text
 from src.utils.home_confirmation import HOME_DIMMED_P95_THRESHOLD_DEFAULT, read_home_signals
+from src.utils.ocr_utils import ocr_box_pixel_center
 
 __all__ = [
     "BARGAIN_CONFIRM_POINT",
@@ -500,16 +501,7 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
 
     @staticmethod
     def _ocr_box_center(box) -> tuple[int, int] | None:
-        values = [getattr(box, key, None) for key in ("x", "y", "width", "height")]
-        raw_box = getattr(box, "box", None)
-        if any(value is None for value in values) and raw_box is not None and len(raw_box) >= 4:
-            values = list(raw_box[:4])
-        if any(value is None for value in values):
-            return None
-        x, y, width, height = (float(value) for value in values)
-        if width <= 0 or height <= 0:
-            return None
-        return round(x + width / 2), round(y + height / 2)
+        return ocr_box_pixel_center(box, require_positive_size=True)
 
     def _status(self, key: str, value) -> None:
         try:

@@ -18,6 +18,82 @@ const VALID_OS = new Set(["win10", "win11", "win", "unknown"]);
 const MAX_BODY_BYTES = 2048;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 20;
+const RATE_BUCKET_CLEANUP_THRESHOLD = 5000;
+const BEIJING_UTC_OFFSET_MINUTES = 8 * 60;
+const MINUTES_PER_DAY = 1440;
+const MAX_VERSION_LENGTH = 32;
+const DEFAULT_STATS_DAYS = 30;
+const MAX_STATS_DAYS = 365;
+const VERSIONS_QUERY_LIMIT = 100;
+const MATRIX_QUERY_LIMIT = 50;
+
+const SQL_UPSERT_USER = `INSERT INTO users (
+       cid, first_seen_date, last_seen_date, current_ver, channel, first_via, os, shell_ver, updated_at
+     ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+     ON CONFLICT(cid) DO UPDATE SET
+       last_seen_date = CASE WHEN excluded.last_seen_date > users.last_seen_date THEN excluded.last_seen_date ELSE users.last_seen_date END,
+       current_ver = excluded.current_ver,
+       channel = CASE WHEN excluded.channel != 'unknown' THEN excluded.channel ELSE users.channel END,
+       os = CASE WHEN excluded.os != 'unknown' THEN excluded.os ELSE users.os END,
+       shell_ver = CASE WHEN excluded.shell_ver != '' THEN excluded.shell_ver ELSE users.shell_ver END,
+       updated_at = excluded.updated_at`;
+
+const SQL_INSERT_EVENT = `INSERT OR IGNORE INTO daily_events (
+       day, cid, event, ver, prev_ver, upgrade_via, channel, shell_ver, os, created_at
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`;
+
+const SQL_STATS_OVERVIEW = `SELECT
+         (SELECT COUNT(*) FROM users) AS total_users,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1) AS dau,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day >= ?2) AS wau,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day >= ?3) AS mau,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'install' AND upgrade_via = 'new_install') AS today_new_installs,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'upgrade' AND upgrade_via = 'hot_update') AS today_hot_updates,
+         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'upgrade' AND upgrade_via = 'rollback') AS today_rollbacks`;
+
+const SQL_STATS_VERSIONS = `SELECT
+         e.ver AS ver,
+         COUNT(DISTINCT e.cid) AS total_users_reached,
+         COUNT(DISTINCT CASE WHEN e.day >= ?1 THEN e.cid END) AS active_users_in_window,
+         (SELECT COUNT(*) FROM users u WHERE u.current_ver = e.ver) AS current_users,
+         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'hot_update' THEN e.cid END) AS hot_updates_to_ver,
+         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'installer_upgrade' THEN e.cid END) AS installer_upgrades_to_ver,
+         COUNT(DISTINCT CASE WHEN e.event = 'install' AND e.upgrade_via = 'new_install' THEN e.cid END) AS new_installs_on_ver,
+         COUNT(DISTINCT CASE WHEN e.event = 'install' AND e.upgrade_via = 'legacy_migration' THEN e.cid END) AS legacy_migrations_to_ver,
+         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'rollback' THEN e.cid END) AS rollbacks_to_ver
+       FROM daily_events e
+       GROUP BY e.ver
+       ORDER BY MAX(e.day) DESC, total_users_reached DESC
+       LIMIT ${VERSIONS_QUERY_LIMIT}`;
+
+const SQL_STATS_MATRIX = `SELECT
+         prev_ver,
+         ver,
+         upgrade_via,
+         COUNT(DISTINCT cid) AS users
+       FROM daily_events
+       WHERE day >= ?1 AND event = 'upgrade'
+       GROUP BY prev_ver, ver, upgrade_via
+       ORDER BY users DESC
+       LIMIT ${MATRIX_QUERY_LIMIT}`;
+
+const SQL_STATS_CHANNELS = `SELECT channel, COUNT(*) AS users
+       FROM users
+       GROUP BY channel
+       ORDER BY users DESC`;
+
+const SQL_STATS_TREND = `SELECT
+         day,
+         COUNT(DISTINCT cid) AS dau,
+         COUNT(DISTINCT CASE WHEN event = 'install' AND upgrade_via = 'new_install' THEN cid END) AS new_installs,
+         COUNT(DISTINCT CASE WHEN event = 'install' AND upgrade_via = 'legacy_migration' THEN cid END) AS legacy_migrations,
+         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'hot_update' THEN cid END) AS hot_updates,
+         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'installer_upgrade' THEN cid END) AS installer_upgrades,
+         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'rollback' THEN cid END) AS rollbacks
+       FROM daily_events
+       WHERE day >= ?1
+       GROUP BY day
+       ORDER BY day ASC`;
 
 // In-memory per-isolate rate limiter; client IPs are never written to D1.
 const rateBuckets = new Map();
@@ -30,7 +106,7 @@ export function checkRateLimit(key, nowMs = Date.now()) {
   if (!key) return true;
   const bucket = rateBuckets.get(key);
   if (!bucket || nowMs >= bucket.resetAt) {
-    if (rateBuckets.size > 5000) {
+    if (rateBuckets.size > RATE_BUCKET_CLEANUP_THRESHOLD) {
       for (const [k, v] of rateBuckets) {
         if (nowMs >= v.resetAt) rateBuckets.delete(k);
       }
@@ -46,7 +122,9 @@ export function checkRateLimit(key, nowMs = Date.now()) {
 }
 
 export function beijingDate(now = new Date(), offsetDays = 0) {
-  const shifted = new Date(now.getTime() + (8 * 60 + offsetDays * 1440) * 60_000);
+  const shifted = new Date(
+    now.getTime() + (BEIJING_UTC_OFFSET_MINUTES + offsetDays * MINUTES_PER_DAY) * 60_000
+  );
   return shifted.toISOString().slice(0, 10);
 }
 
@@ -63,11 +141,11 @@ export function validatePayload(raw) {
     return { ok: false, error: "Invalid event." };
   }
   const ver = typeof raw.ver === "string" ? raw.ver.trim().replace(/^v/i, "") : "";
-  if (!ver || ver.length > 32 || !VERSION_RE.test(ver)) {
+  if (!ver || ver.length > MAX_VERSION_LENGTH || !VERSION_RE.test(ver)) {
     return { ok: false, error: "Invalid ver." };
   }
   const prevVerRaw = typeof raw.prev_ver === "string" ? raw.prev_ver.trim().replace(/^v/i, "") : "";
-  if (prevVerRaw && (prevVerRaw.length > 32 || !VERSION_RE.test(prevVerRaw))) {
+  if (prevVerRaw && (prevVerRaw.length > MAX_VERSION_LENGTH || !VERSION_RE.test(prevVerRaw))) {
     return { ok: false, error: "Invalid prev_ver." };
   }
   const upgradeVia = typeof raw.upgrade_via === "string" ? raw.upgrade_via.trim() : "none";
@@ -170,24 +248,13 @@ async function handlePing(request, env, now = new Date()) {
   const isoNow = now.toISOString();
   const firstVia = d.event === "install" ? d.upgrade_via : "unknown";
 
-  const upsertUser = env.DB.prepare(
-    `INSERT INTO users (
-       cid, first_seen_date, last_seen_date, current_ver, channel, first_via, os, shell_ver, updated_at
-     ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-     ON CONFLICT(cid) DO UPDATE SET
-       last_seen_date = CASE WHEN excluded.last_seen_date > users.last_seen_date THEN excluded.last_seen_date ELSE users.last_seen_date END,
-       current_ver = excluded.current_ver,
-       channel = CASE WHEN excluded.channel != 'unknown' THEN excluded.channel ELSE users.channel END,
-       os = CASE WHEN excluded.os != 'unknown' THEN excluded.os ELSE users.os END,
-       shell_ver = CASE WHEN excluded.shell_ver != '' THEN excluded.shell_ver ELSE users.shell_ver END,
-       updated_at = excluded.updated_at`
-  ).bind(d.cid, day, d.ver, d.channel, firstVia, d.os, d.shell_ver, isoNow);
+  const upsertUser = env.DB.prepare(SQL_UPSERT_USER).bind(
+    d.cid, day, d.ver, d.channel, firstVia, d.os, d.shell_ver, isoNow
+  );
 
-  const insertEvent = env.DB.prepare(
-    `INSERT OR IGNORE INTO daily_events (
-       day, cid, event, ver, prev_ver, upgrade_via, channel, shell_ver, os, created_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
-  ).bind(day, d.cid, d.event, d.ver, d.prev_ver, d.upgrade_via, d.channel, d.shell_ver, d.os, isoNow);
+  const insertEvent = env.DB.prepare(SQL_INSERT_EVENT).bind(
+    day, d.cid, d.event, d.ver, d.prev_ver, d.upgrade_via, d.channel, d.shell_ver, d.os, isoNow
+  );
 
   await env.DB.batch([upsertUser, insertEvent]);
   return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
@@ -199,8 +266,10 @@ async function handleStats(request, env, now = new Date()) {
   }
 
   const url = new URL(request.url);
-  const rawDays = Number.parseInt(url.searchParams.get("days") || "30", 10);
-  const days = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 365) : 30;
+  const rawDays = Number.parseInt(url.searchParams.get("days") || String(DEFAULT_STATS_DAYS), 10);
+  const days = Number.isFinite(rawDays)
+    ? Math.min(Math.max(rawDays, 1), MAX_STATS_DAYS)
+    : DEFAULT_STATS_DAYS;
 
   const today = beijingDate(now, 0);
   const wauStart = beijingDate(now, -6);
@@ -208,64 +277,11 @@ async function handleStats(request, env, now = new Date()) {
   const windowStart = beijingDate(now, -(days - 1));
 
   const [overviewRes, versionsRes, matrixRes, channelsRes, trendRes] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM users) AS total_users,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1) AS dau,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day >= ?2) AS wau,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day >= ?3) AS mau,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'install' AND upgrade_via = 'new_install') AS today_new_installs,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'upgrade' AND upgrade_via = 'hot_update') AS today_hot_updates,
-         (SELECT COUNT(DISTINCT cid) FROM daily_events WHERE day = ?1 AND event = 'upgrade' AND upgrade_via = 'rollback') AS today_rollbacks`
-    ).bind(today, wauStart, mauStart),
-    env.DB.prepare(
-      `SELECT
-         e.ver AS ver,
-         COUNT(DISTINCT e.cid) AS total_users_reached,
-         COUNT(DISTINCT CASE WHEN e.day >= ?1 THEN e.cid END) AS active_users_in_window,
-         (SELECT COUNT(*) FROM users u WHERE u.current_ver = e.ver) AS current_users,
-         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'hot_update' THEN e.cid END) AS hot_updates_to_ver,
-         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'installer_upgrade' THEN e.cid END) AS installer_upgrades_to_ver,
-         COUNT(DISTINCT CASE WHEN e.event = 'install' AND e.upgrade_via = 'new_install' THEN e.cid END) AS new_installs_on_ver,
-         COUNT(DISTINCT CASE WHEN e.event = 'install' AND e.upgrade_via = 'legacy_migration' THEN e.cid END) AS legacy_migrations_to_ver,
-         COUNT(DISTINCT CASE WHEN e.event = 'upgrade' AND e.upgrade_via = 'rollback' THEN e.cid END) AS rollbacks_to_ver
-       FROM daily_events e
-       GROUP BY e.ver
-       ORDER BY MAX(e.day) DESC, total_users_reached DESC
-       LIMIT 100`
-    ).bind(windowStart),
-    env.DB.prepare(
-      `SELECT
-         prev_ver,
-         ver,
-         upgrade_via,
-         COUNT(DISTINCT cid) AS users
-       FROM daily_events
-       WHERE day >= ?1 AND event = 'upgrade'
-       GROUP BY prev_ver, ver, upgrade_via
-       ORDER BY users DESC
-       LIMIT 50`
-    ).bind(windowStart),
-    env.DB.prepare(
-      `SELECT channel, COUNT(*) AS users
-       FROM users
-       GROUP BY channel
-       ORDER BY users DESC`
-    ),
-    env.DB.prepare(
-      `SELECT
-         day,
-         COUNT(DISTINCT cid) AS dau,
-         COUNT(DISTINCT CASE WHEN event = 'install' AND upgrade_via = 'new_install' THEN cid END) AS new_installs,
-         COUNT(DISTINCT CASE WHEN event = 'install' AND upgrade_via = 'legacy_migration' THEN cid END) AS legacy_migrations,
-         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'hot_update' THEN cid END) AS hot_updates,
-         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'installer_upgrade' THEN cid END) AS installer_upgrades,
-         COUNT(DISTINCT CASE WHEN event = 'upgrade' AND upgrade_via = 'rollback' THEN cid END) AS rollbacks
-       FROM daily_events
-       WHERE day >= ?1
-       GROUP BY day
-       ORDER BY day ASC`
-    ).bind(windowStart),
+    env.DB.prepare(SQL_STATS_OVERVIEW).bind(today, wauStart, mauStart),
+    env.DB.prepare(SQL_STATS_VERSIONS).bind(windowStart),
+    env.DB.prepare(SQL_STATS_MATRIX).bind(windowStart),
+    env.DB.prepare(SQL_STATS_CHANNELS),
+    env.DB.prepare(SQL_STATS_TREND).bind(windowStart),
   ]);
 
   return jsonResponse({

@@ -89,7 +89,7 @@ from src.utils.network_spinner import (
     NETWORK_IDLE_TIMEOUT,
     network_spinner_visible,
 )
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_center
 from src.utils.repeated_action import RepeatedAction
 from src.utils.template_resolution import offline_template_scale
 from src.utils.user_action_hint import report_user_action
@@ -2550,16 +2550,7 @@ class BaseBD2Task(BaseTask):
                 return box
         return None
 
-    @staticmethod
-    def _ocr_box_center(box) -> tuple[float, float] | None:
-        values = tuple(getattr(box, key, None) for key in ("x", "y", "width", "height"))
-        if any(value is None for value in values):
-            raw_box = getattr(box, "box", None)
-            if raw_box is None or len(raw_box) < 4:
-                return None
-            values = tuple(raw_box[:4])
-        x, y, width, height = (float(value) for value in values)
-        return x + width / 2, y + height / 2
+    _ocr_box_center = staticmethod(ocr_box_center)
 
     def _check_action_interval(self, action_name: Any, interval: float) -> bool:
         if interval <= 0:

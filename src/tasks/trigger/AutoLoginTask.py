@@ -15,7 +15,7 @@ from src.tasks.BaseBD2Task import BaseBD2Task, GameFrameUnavailable, HomeModalSt
 from src.tasks.login_gate import login_ready, release_after_login
 from src.tasks.map_trade.models import MatchResult, TemplateSpec
 from src.utils import task_vision
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE_DIR = PROJECT_ROOT / "recognition-assets" / "template-assets"
@@ -29,13 +29,11 @@ TITLE_VERSION_PATTERN = re.compile(r"v\d+\.\d+\.\d+", re.IGNORECASE)
 
 
 def _title_box_in_roi(frame, box, roi):
-    coordinates = [getattr(box, key, None) for key in ("x", "y", "width", "height")]
-    if any(value is None for value in coordinates):
-        return False
-    x, y, width, height = coordinates
     frame_height, frame_width = frame.shape[:2]
-    return (roi[0] <= (x + width / 2) / frame_width <= roi[2]
-            and roi[1] <= (y + height / 2) / frame_height <= roi[3])
+    point = ocr_box_relative_center(box, frame_width, frame_height)
+    if point is None:
+        return False
+    return roi[0] <= point[0] <= roi[2] and roi[1] <= point[1] <= roi[3]
 
 
 def _title_version_visible(frame, boxes):

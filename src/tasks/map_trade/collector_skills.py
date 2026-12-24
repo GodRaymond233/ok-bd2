@@ -74,9 +74,15 @@ from src.tasks.map_trade.models import (
     MatchResult,
 )
 from src.tasks.map_trade.vision import parse_used_limit
+from src.utils.calibration import FHD_1080
 from src.utils.image_utils import relative_roi_frame
 from src.utils.network_spinner import network_spinner_visible, wait_network_idle
 from src.utils.user_action_hint import report_user_action
+
+COUNT_ACTIONS_BY_ICON = {
+    action.icon.name: action for action in (ABSORB_ACTION, SUMMON_ACTION, SUPPRESS_ACTION)
+}
+LOCAL_DONE_STATES = frozenset({"local_done", "pending", "settled", "preexisting_used"})
 
 
 class SkillExecutionMixin:
@@ -914,7 +920,7 @@ class SkillExecutionMixin:
     def _sample_action_feedback(self, action, frame):
         text = self.vision.ocr_text(
             frame, f"{action.name}执行反馈", relative_roi=ACTION_FEEDBACK_RELATIVE_ROI,
-            target_height=1080,
+            target_height=FHD_1080.height,
         )
         simplify = getattr(self.vision, "simplify", str)
         normalized = simplify(text)
@@ -2345,7 +2351,7 @@ class SkillExecutionMixin:
                     region = None
                 text = self.vision.ocr_text(
                     ocr_frame, f"{action.name}次数", relative_roi=region,
-                    target_height=1080, ocr_scale=scale,
+                    target_height=FHD_1080.height, ocr_scale=scale,
                 )
                 self._status(f"{action.name}原始次数", text or "未读清")
                 self._last_skill_observations.setdefault(action.name, {})["raw_count"] = text[:80]
@@ -2393,7 +2399,7 @@ class SkillExecutionMixin:
             frame,
             "探查倒计时",
             relative_roi=SEARCH_COUNTDOWN_RELATIVE_ROI,
-            target_height=1080,
+            target_height=FHD_1080.height,
             ocr_scale=SKILL_OCR_UPSCALE,
         )
         countdown = text.strip()
@@ -2544,9 +2550,3 @@ class SkillExecutionMixin:
         if self._search_running():
             return None
         return self._start_search(card_id=card_id, map_role=map_role)
-
-COUNT_ACTIONS_BY_ICON = {
-    action.icon.name: action for action in (ABSORB_ACTION, SUMMON_ACTION, SUPPRESS_ACTION)
-}
-
-LOCAL_DONE_STATES = frozenset({"local_done", "pending", "settled", "preexisting_used"})

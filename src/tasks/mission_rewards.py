@@ -6,10 +6,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.calibration import FHD_1080
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 SECTIONS = ("每日任务", "每周任务")
 DISABLED_BUTTON_ROI = (1580, 982, 1790, 1028)
+HOME_MISSION_ENTRY_ROI = (.28, .85, .42, .98)
+MISSION_TITLE_ROI = (.12, .01, .26, .10)
+MISSION_INTERVAL_ROI = (.28, .01, .43, .1)
+MISSION_BULK_BUTTON_ROI = (.81, .89, .94, .96)
+MISSION_TAB_ROI = (.10, .11, .25, .25)
+MISSION_TITLE_MIN_P95 = 180
+HOME_PASS_ENTRY_ROI = (.78, .24, .91, .31)
+PASS_TITLE_ROI = (.13, .015, .205, .08)
 DISABLED_BUTTON_FILE = (
     Path(__file__).resolve().parents[2]
     / "recognition-assets/template-assets/mission_rewards/all_obtain_disabled.png"
@@ -41,13 +50,16 @@ class RewardView:
 
 
 def _point(box, width, height):
-    return ((box.x + box.width / 2) / width, (box.y + box.height / 2) / height)
+    return ocr_box_relative_center(box, width, height)
 
 
 def _in(box, width, height, bounds):
     if getattr(box, "width", 0) <= 0 or getattr(box, "height", 0) <= 0:
         return False
-    x, y = _point(box, width, height)
+    point = _point(box, width, height)
+    if point is None:
+        return False
+    x, y = point
     return bounds[0] < x < bounds[2] and bounds[1] < y < bounds[3]
 
 
@@ -55,7 +67,7 @@ def home_mission_entry(boxes, width, height):
     """The labelled mission item in the confirmed home's bottom navigation."""
     entries = [box for box in boxes
                if normalize_ocr_text(box.name, alnum_only=True) == "任务"
-               and _in(box, width, height, (.28, .85, .42, .98))]
+               and _in(box, width, height, HOME_MISSION_ENTRY_ROI)]
     return _point(entries[0], width, height) if len(entries) == 1 else None
 
 
@@ -104,17 +116,17 @@ def mission_reward_view(frame, boxes, disabled_template):
         return popup
     titles = [(box, _clean_section_text(text)) for box, text in labels
               if _clean_section_text(text) in SECTIONS
-              and _in(box, width, height, (.12, .01, .26, .10))]
+              and _in(box, width, height, MISSION_TITLE_ROI)]
     intervals = [box for box, text in labels if text == "区间奖励"
-                 and _in(box, width, height, (.28, .01, .43, .1))]
+                 and _in(box, width, height, MISSION_INTERVAL_ROI)]
     buttons = [box for box, text in labels if text == "全部获得"
-               and _in(box, width, height, (.81, .89, .94, .96))]
+               and _in(box, width, height, MISSION_BULK_BUTTON_ROI)]
     tabs = []
     for section in SECTIONS:
         # 页签允许短噪声前后缀；同一页签被拆成多个框时取最靠左上的一个，
         # 不再因为 OCR 抖动把整页判成 unknown。
         matches = [box for box, text in labels if _tab_matches(text, section)
-                   and _in(box, width, height, (.10, .11, .25, .25))]
+                   and _in(box, width, height, MISSION_TAB_ROI)]
         if not matches:
             return unknown(f"页签未识别:{section}")
         best = min(matches, key=lambda box: (box.y, box.x))
@@ -125,11 +137,11 @@ def mission_reward_view(frame, boxes, disabled_template):
     title, section = titles[0]
     title_crop = frame[max(0, int(title.y)):min(height, int(title.y + title.height)),
                        max(0, int(title.x)):min(width, int(title.x + title.width))]
-    if title_crop.size == 0 or np.percentile(title_crop, 95) < 180:
+    if title_crop.size == 0 or np.percentile(title_crop, 95) < MISSION_TITLE_MIN_P95:
         return unknown("标题区域过暗或不可裁剪")
     x1, y1, x2, y2 = DISABLED_BUTTON_ROI
-    button = frame[round(y1 * height / 1080):round(y2 * height / 1080),
-                   round(x1 * width / 1920):round(x2 * width / 1920)]
+    button = frame[round(y1 * height / FHD_1080.height):round(y2 * height / FHD_1080.height),
+                   round(x1 * width / FHD_1080.width):round(x2 * width / FHD_1080.width)]
     if button.size == 0 or disabled_template is None:
         return unknown("按钮区域为空或缺少禁用态素材")
     resized = cv2.resize(button, (x2 - x1, y2 - y1), interpolation=cv2.INTER_AREA)
@@ -182,7 +194,7 @@ BADGE_MARK_MIN_VALUE = 0.85
 
 def home_pass_entry(boxes, width, height, *, rescan=None):
     """Find the pass shortcut on a confirmed home frame."""
-    region = (.78, .24, .91, .31)
+    region = HOME_PASS_ENTRY_ROI
     entries = [box for box in boxes
                if normalize_ocr_text(box.name, alnum_only=True) == "通行证"
                and _in(box, width, height, region)]
@@ -192,7 +204,7 @@ def home_pass_entry(boxes, width, height, *, rescan=None):
 
 
 def pass_title_count(boxes, width, height):
-    return sum(1 for box in boxes if _in(box, width, height, (.13, .015, .205, .08))
+    return sum(1 for box in boxes if _in(box, width, height, PASS_TITLE_ROI)
                and normalize_ocr_text(box.name, alnum_only=True).endswith("通行证"))
 
 

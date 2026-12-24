@@ -68,6 +68,7 @@ from src.tasks.map_trade.vision import normalize_text
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import relative_roi_frame, to_gray
 from src.utils.network_spinner import network_spinner_visible
+from src.utils.ocr_utils import ocr_box_geometry, ocr_box_pixel_center
 from src.utils.task_vision import reference_view
 
 # 等待单个日历条目全部可售卡片 OCR 确认的总时长与轮询间隔。
@@ -1425,27 +1426,8 @@ class SellFlowMixin:
             for amount in re.findall(r"[+＋]\s*([0-9]+(?:[,，.][0-9]{3})*)(?![0-9,，.])", text)
         }
 
-    @staticmethod
-    def _ocr_box_geometry(box) -> tuple[float, float, float, float] | None:
-        x = getattr(box, "x", None)
-        y = getattr(box, "y", None)
-        width = getattr(box, "width", None)
-        height = getattr(box, "height", None)
-        if any(value is None for value in (x, y, width, height)):
-            raw_box = getattr(box, "box", None)
-            if raw_box is not None and len(raw_box) >= 4:
-                x, y, width, height = raw_box[:4]
-        if any(value is None for value in (x, y, width, height)):
-            return None
-        return float(x), float(y), float(width), float(height)
-
-    @classmethod
-    def _ocr_box_center(cls, box) -> tuple[int, int] | None:
-        geometry = cls._ocr_box_geometry(box)
-        if geometry is None:
-            return None
-        x, y, width, height = geometry
-        return round(x + width / 2), round(y + height / 2)
+    _ocr_box_geometry = staticmethod(ocr_box_geometry)
+    _ocr_box_center = staticmethod(ocr_box_pixel_center)
 
     @classmethod
     def _deduplicate_ocr_boxes(cls, boxes: list[object]) -> list[object]:

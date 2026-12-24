@@ -13,7 +13,7 @@ from ok import Logger, og
 from ok.core.events import EventSignal
 
 from src.compat.starter_update import StarterObservation, StarterObserver
-from src.game_path import get_launcher_exe_names
+from src.game_path import get_launcher_exe_names, parse_csv_exe_names, read_env_str
 
 logger = Logger.get_logger(__name__)
 
@@ -49,9 +49,7 @@ class StarterWindow:
 
 
 def get_setup_exe_names(env: dict[str, str] | None = None) -> list[str]:
-    value = _env(env, ENV_SETUP_EXE, DEFAULT_SETUP_EXE)
-    names = [_clean_exe_name(part) for part in value.split(",")]
-    return [name for name in names if name]
+    return parse_csv_exe_names(read_env_str(env, ENV_SETUP_EXE, DEFAULT_SETUP_EXE))
 
 
 def get_watcher_exe_names(env: dict[str, str] | None = None) -> set[str]:
@@ -61,7 +59,7 @@ def get_watcher_exe_names(env: dict[str, str] | None = None) -> set[str]:
 
 
 def get_wizard_grace_seconds(env: dict[str, str] | None = None) -> float:
-    raw = _env(env, ENV_WIZARD_GRACE_SECONDS, str(DEFAULT_WIZARD_GRACE_SECONDS))
+    raw = read_env_str(env, ENV_WIZARD_GRACE_SECONDS, str(DEFAULT_WIZARD_GRACE_SECONDS))
     try:
         return max(1.0, float(raw))
     except ValueError:
@@ -512,11 +510,3 @@ def _enumerate_visible_windows(allowed_exe_names: set[str]) -> list[StarterWindo
 
     win32gui.EnumWindows(enum_callback, None)
     return windows
-
-
-def _env(env: dict[str, str] | None, key: str, default: str) -> str:
-    return (env if env is not None else os.environ).get(key, default).strip()
-
-
-def _clean_exe_name(value: object) -> str:
-    return str(value or "").strip().strip("\"'")

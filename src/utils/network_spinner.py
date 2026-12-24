@@ -9,12 +9,17 @@ from time import monotonic
 import cv2
 import numpy as np
 
-SPINNER_CENTER = (0.5, 420 / 1080)
+from src.utils.calibration import FHD_1080
+
+SPINNER_CENTER = (0.5, 420 / FHD_1080.height)
 RING_MIN_COVERAGE = 0.70
 STAR_MIN_CONTRAST = 20.0
 NETWORK_IDLE_TIMEOUT = 20.0
 NETWORK_IDLE_FRAMES = 2
 NETWORK_IDLE_INTERVAL = 0.25
+MIN_CROP_SIZE = 24
+SAMPLE_CENTERS = (34.0, 35.5, 37.0)
+STAR_RADII = (0, 1.5, 3)
 
 # Offsets inside a 72x72 patch normalised to a 1080-pixel-high client.
 _HALF, _RADIUS, _GAP, _RIDGE = 36, 21.5, 6.5, 5.0
@@ -25,12 +30,12 @@ _COS, _SIN = np.cos(_ANGLES), np.sin(_ANGLES)
 def spinner_evidence(frame) -> tuple[float, float]:
     """Return (ring coverage 0-1, centre-star contrast) at the fixed relative position."""
     height, width = frame.shape[:2]
-    scale = height / 1080
+    scale = height / FHD_1080.height
     size = round(2 * _HALF * scale)
     left = round(SPINNER_CENTER[0] * width - _HALF * scale)
     top = round(SPINNER_CENTER[1] * height - _HALF * scale)
     crop = frame[max(0, top):top + size, max(0, left):left + size, :3]
-    if size < 24 or crop.shape[:2] != (size, size):
+    if size < MIN_CROP_SIZE or crop.shape[:2] != (size, size):
         return 0.0, 0.0
     crop = cv2.resize(
         crop, (2 * _HALF, 2 * _HALF),
@@ -46,13 +51,13 @@ def spinner_evidence(frame) -> tuple[float, float]:
         )[0]
 
     best = (0.0, 0.0)
-    for cx in (34.0, 35.5, 37.0):
-        for cy in (34.0, 35.5, 37.0):
+    for cx in SAMPLE_CENTERS:
+        for cy in SAMPLE_CENTERS:
             ring = circle(cx, cy, _RADIUS)
             sides = np.maximum(circle(cx, cy, _RADIUS - _GAP), circle(cx, cy, _RADIUS + _GAP))
             coverage = float((ring - sides > _RIDGE).mean())
             star = float(
-                np.mean([circle(cx, cy, radius).mean() for radius in (0, 1.5, 3)])
+                np.mean([circle(cx, cy, radius).mean() for radius in STAR_RADII])
                 - np.median(np.r_[circle(cx, cy, 9.5), circle(cx, cy, 12)])
             )
             best = max(best, (coverage, star))

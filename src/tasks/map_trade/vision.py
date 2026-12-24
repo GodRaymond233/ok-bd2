@@ -32,6 +32,7 @@ from src.utils.image_utils import (
     template_match_response,
     to_gray,
 )
+from src.utils.ocr_utils import ocr_box_geometry, ocr_box_pixel_center
 from src.utils.template_resolution import (
     offline_template_scale,
     offline_template_search_region,
@@ -1202,27 +1203,16 @@ class Vision:
             return list(boxes)
         adjusted = []
         for box in boxes:
+            geometry = ocr_box_geometry(box)
             values = {
                 "name": getattr(box, "name", ""),
                 "confidence": getattr(box, "confidence", getattr(box, "score", None)),
-                "x": getattr(box, "x", None),
-                "y": getattr(box, "y", None),
-                "width": getattr(box, "width", None),
-                "height": getattr(box, "height", None),
+                "x": geometry[0] / ocr_scale + offset_x if geometry is not None else None,
+                "y": geometry[1] / ocr_scale + offset_y if geometry is not None else None,
+                "width": geometry[2] / ocr_scale if geometry is not None else None,
+                "height": geometry[3] / ocr_scale if geometry is not None else None,
             }
-            raw_box = getattr(box, "box", None)
-            if any(values[key] is None for key in ("x", "y", "width", "height")):
-                if raw_box is not None and len(raw_box) >= 4:
-                    values["x"], values["y"], values["width"], values["height"] = raw_box[:4]
-            if values["x"] is not None:
-                values["x"] = float(values["x"]) / ocr_scale + offset_x
-            if values["y"] is not None:
-                values["y"] = float(values["y"]) / ocr_scale + offset_y
-            if values["width"] is not None:
-                values["width"] = float(values["width"]) / ocr_scale
-            if values["height"] is not None:
-                values["height"] = float(values["height"]) / ocr_scale
-            if all(values[key] is not None for key in ("x", "y", "width", "height")):
+            if geometry is not None:
                 values["box"] = (
                     values["x"],
                     values["y"],
@@ -1275,13 +1265,10 @@ class Vision:
             text = self.simplify(str(getattr(box, "name", "")))
             if not any(pattern.search(text) for pattern in compiled):
                 continue
-            attrs = tuple(getattr(box, key, None) for key in ("x", "y", "width", "height"))
-            if any(value is None for value in attrs):
+            center = ocr_box_pixel_center(box)
+            if center is None:
                 continue
-            x, y, width, height = (float(value) for value in attrs)
-            self.click_client(
-                (round(x + width / 2), round(y + height / 2)), frame.shape, after_sleep
-            )
+            self.click_client(center, frame.shape, after_sleep)
             return True
         return False
 

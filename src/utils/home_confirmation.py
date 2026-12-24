@@ -5,9 +5,9 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from src.utils.calibration import FHD_1080
+from src.utils.calibration import FHD_1080, HD_720
 from src.utils.image_utils import relative_roi_frame, to_gray
-from src.utils.ocr_utils import normalize_ocr_text
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_geometry
 
 HOME_GACHA_OCR_REFERENCE_ROI = (110, 993, 95, 54)
 HOME_GACHA_OCR_RELATIVE_ROI = (
@@ -198,7 +198,7 @@ MODAL_CANCEL_FORBIDDEN_KEYWORDS = (
 MODAL_CANCEL_MIN_CONFIDENCE = 0.75
 MODAL_CANCEL_MAX_TEXT_LENGTH = 8
 MODAL_CANCEL_RELATIVE_REGION = (0.08, 0.10, 0.92, 0.96)
-MODAL_CANCEL_OCR_TARGET_HEIGHT = 720
+MODAL_CANCEL_OCR_TARGET_HEIGHT = HD_720.height
 
 
 @dataclass(frozen=True)
@@ -1134,18 +1134,7 @@ def news_page_detected(ocr_text: object) -> bool:
     return any(keyword in text for keyword in NEWS_PAGE_SUPPORT_KEYWORDS)
 
 
-def _box_geometry(box) -> tuple[float, float, float, float] | None:
-    values = [getattr(box, key, None) for key in ("x", "y", "width", "height")]
-    if any(value is None for value in values):
-        raw = getattr(box, "box", None)
-        if raw is None or len(raw) < 4:
-            return None
-        values = list(raw[:4])
-    try:
-        x, y, width, height = (float(value) for value in values)
-    except (TypeError, ValueError):
-        return None
-    return x, y, width, height
+_box_geometry = ocr_box_geometry
 
 
 def news_back_point(

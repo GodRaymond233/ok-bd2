@@ -5,9 +5,9 @@ from datetime import datetime
 
 from src.tasks.map_trade.data import TRADE_ITEM_VARIANT_CHAR_TABLE
 from src.tasks.map_trade.models import DEFAULT_SALE_WHITELIST
-from src.tasks.map_trade.progress import UTC_PLUS_8
 from src.tasks.map_trade.trader_constants import split_items
 from src.tasks.map_trade.vision import normalize_text
+from src.utils.beijing_time import to_beijing_datetime
 
 
 def normalize_trade_name(value: str) -> str:
@@ -60,7 +60,5 @@ class PriceDiscoveryMixin:
             current = getattr(self, "started_at", None)
             if current is None:
                 current = self.progress.now_provider()
-        if current.tzinfo is None:
-            return current.replace(tzinfo=UTC_PLUS_8)
-        return current.astimezone(UTC_PLUS_8)
+        return to_beijing_datetime(current, naive_as_beijing=True)
 
