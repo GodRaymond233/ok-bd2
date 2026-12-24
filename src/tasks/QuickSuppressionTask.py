@@ -107,7 +107,7 @@ class QuickSuppressionTask(TaskVisionMixin, BaseBD2Task):
     def _switch_chapter(self, chapter_name: str, number: int) -> bool:
         from src.tasks.map_trade.navigator import Navigator
 
-        navigator = Navigator(self, self._quick_vision())
+        navigator = Navigator(self, self._shared_vision())
         if not navigator.click_chapter_from_sandbox(number):
             return False
 

@@ -100,17 +100,27 @@ const SQL_STATS_TREND = `SELECT
 // In-memory per-isolate rate limiter; client IPs are never written to D1.
 const rateBuckets = new Map();
 
+/**
+ * Clear all in-memory per-isolate rate-limiter buckets (primarily for test isolation).
+ */
 export function resetRateLimiter() {
   rateBuckets.clear();
 }
 
+/**
+ * Check and advance the fixed-window rate-limit counter for one caller key.
+ *
+ * @param {string} key Ephemeral client identifier (e.g. connecting IP; never persisted).
+ * @param {number} [nowMs=Date.now()] Reference UNIX timestamp in milliseconds.
+ * @returns {boolean} True when the request is permitted; false when rate-limited.
+ */
 export function checkRateLimit(key, nowMs = Date.now()) {
   if (!key) return true;
   const bucket = rateBuckets.get(key);
   if (!bucket || nowMs >= bucket.resetAt) {
     if (rateBuckets.size > RATE_BUCKET_CLEANUP_THRESHOLD) {
-      for (const [k, v] of rateBuckets) {
-        if (nowMs >= v.resetAt) rateBuckets.delete(k);
+      for (const [bucketKey, entry] of rateBuckets) {
+        if (nowMs >= entry.resetAt) rateBuckets.delete(bucketKey);
       }
     }
     rateBuckets.set(key, { count: 1, resetAt: nowMs + RATE_LIMIT_WINDOW_MS });
@@ -123,6 +133,13 @@ export function checkRateLimit(key, nowMs = Date.now()) {
   return true;
 }
 
+/**
+ * Format a Date into YYYY-MM-DD in Beijing time (UTC+8).
+ *
+ * @param {Date} [now=new Date()] Reference Date instance.
+ * @param {number} [offsetDays=0] Whole-day offset relative to `now`.
+ * @returns {string} ISO date string (YYYY-MM-DD) in UTC+8.
+ */
 export function beijingDate(now = new Date(), offsetDays = 0) {
   const shifted = new Date(
     now.getTime() + (BEIJING_UTC_OFFSET_MINUTES + offsetDays * MINUTES_PER_DAY) * 60_000
@@ -130,6 +147,12 @@ export function beijingDate(now = new Date(), offsetDays = 0) {
   return shifted.toISOString().slice(0, 10);
 }
 
+/**
+ * Validate and normalize an incoming anonymous telemetry ping JSON object.
+ *
+ * @param {unknown} raw Parsed JSON request body.
+ * @returns {{ ok: true, data: object } | { ok: false, error: string }} Validation outcome.
+ */
 export function validatePayload(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, error: "Payload must be a JSON object." };
@@ -245,17 +268,33 @@ async function handlePing(request, env, now = new Date()) {
     return jsonResponse({ error: checked.error }, 400);
   }
 
-  const d = checked.data;
+  const payload = checked.data;
   const day = beijingDate(now, 0);
   const isoNow = now.toISOString();
-  const firstVia = d.event === "install" ? d.upgrade_via : "unknown";
+  const firstVia = payload.event === "install" ? payload.upgrade_via : "unknown";
 
   const upsertUser = env.DB.prepare(SQL_UPSERT_USER).bind(
-    d.cid, day, d.ver, d.channel, firstVia, d.os, d.shell_ver, isoNow
+    payload.cid,
+    day,
+    payload.ver,
+    payload.channel,
+    firstVia,
+    payload.os,
+    payload.shell_ver,
+    isoNow
   );
 
   const insertEvent = env.DB.prepare(SQL_INSERT_EVENT).bind(
-    day, d.cid, d.event, d.ver, d.prev_ver, d.upgrade_via, d.channel, d.shell_ver, d.os, isoNow
+    day,
+    payload.cid,
+    payload.event,
+    payload.ver,
+    payload.prev_ver,
+    payload.upgrade_via,
+    payload.channel,
+    payload.shell_ver,
+    payload.os,
+    isoNow
   );
 
   await env.DB.batch([upsertUser, insertEvent]);
@@ -298,6 +337,14 @@ async function handleStats(request, env, now = new Date()) {
   });
 }
 
+/**
+ * Route an incoming Cloudflare Worker HTTP request across health, ping, stats, and dashboard.
+ *
+ * @param {Request} request Incoming Fetch API Request.
+ * @param {{ DB: object, ADMIN_TOKEN?: string }} env Cloudflare Worker bindings.
+ * @param {Date} [now=new Date()] Injected reference clock for deterministic tests.
+ * @returns {Promise<Response>} HTTP Response.
+ */
 export async function handleRequest(request, env, now = new Date()) {
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/health") {

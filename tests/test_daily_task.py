@@ -131,7 +131,7 @@ class DailyTaskHelperTest(StageHistoryTestCase):
                     ocr_calls.append(kwargs)
                     return title
 
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=ocr_text)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=ocr_text)
 
                 with patch("src.tasks.DailyTask.monotonic", clock):
                     self.assertIs(expected, DailyTask.run_my_home_sign_in(task))

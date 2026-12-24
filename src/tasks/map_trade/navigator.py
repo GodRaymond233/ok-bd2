@@ -288,8 +288,14 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         )
 
     def classify(self, frame=None) -> ScreenState:
-        """Classify shared map states without trade- or PVP-specific templates."""
+        """Classify shared map states without trade- or PVP-specific templates.
 
+        @param frame Optional image frame; captures a fresh frame when None.
+        @returns Detected ScreenState for shared navigation contexts.
+        """
+
+        # 确认信号隔离边界：剧情卡带箱庭、跑商商人场景与 PVP 箱庭相互独立；
+        # 商人模板严禁进入通用 classify，避免跑商交互菜单污染剧情箱庭或通用导航判断。
         started = monotonic()
         state = self._classify_frame(frame)
         self._status("界面分类耗时", f"{monotonic() - started:.3f}s")
@@ -304,30 +310,30 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         ):
             return ScreenState.LOADING
         sandbox_signals = []
-        sandbox_confirmed = False
+        is_sandbox_confirmed = False
         for spec in SANDBOX_TEMPLATES:
             result = self.vision.match(frame, spec)
             passed = self.vision.passes(result, spec)
-            sandbox_confirmed = sandbox_confirmed or passed
+            is_sandbox_confirmed = is_sandbox_confirmed or passed
             sandbox_signals.append(
                 f"{spec.name}={'pass' if passed else 'miss'}"
                 f"(m={result.score:.3f},p={result.pixel_score:.3f},"
                 f"z={result.zncc_score:.3f})"
             )
-        if not sandbox_confirmed:
-            sandbox_confirmed = all(
+        if not is_sandbox_confirmed:
+            is_sandbox_confirmed = all(
                 self.vision.passes(self.vision.match(frame, spec), spec)
                 for spec in FIELD_KEYCAP_TEMPLATES
             )
-            sandbox_signals.append(f"按键CH={'pass' if sandbox_confirmed else 'miss'}")
-        if not sandbox_confirmed:
-            sandbox_confirmed = all(
+            sandbox_signals.append(f"按键CH={'pass' if is_sandbox_confirmed else 'miss'}")
+        if not is_sandbox_confirmed:
+            is_sandbox_confirmed = all(
                 self.vision.passes(self.vision.match(frame, spec), spec)
                 for spec in FIELD_EXTRA_KEYCAP_TEMPLATES
             )
-            sandbox_signals.append(f"按键MQ={'pass' if sandbox_confirmed else 'miss'}")
+            sandbox_signals.append(f"按键MQ={'pass' if is_sandbox_confirmed else 'miss'}")
         self._status("箱庭确认信号", "; ".join(sandbox_signals))
-        if sandbox_confirmed:
+        if is_sandbox_confirmed:
             return ScreenState.SANDBOX
 
         loading_text = normalize_text(
@@ -385,8 +391,14 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         return ScreenState.UNKNOWN
 
     def classify_trade(self, frame=None) -> ScreenState:
-        """Classify trade-only merchant context before falling back to shared states."""
+        """Classify trade-only merchant context before falling back to shared states.
 
+        @param frame Optional image frame; captures a fresh frame when None.
+        @returns MERCHANT_DIALOG for trade merchant menus, otherwise the shared ScreenState.
+        """
+
+        # 跑商专用入口：只在此显式流程中识别商人交互菜单与技能卡，
+        # 未命中后再回落到通用 classify，严禁反向把商人信号放进共享分类器。
         started = monotonic()
         state = self._classify_trade_frame(frame)
         self._status("跑商界面分类耗时", f"{monotonic() - started:.3f}s")
@@ -440,6 +452,12 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         )
 
     def wait_state(self, wanted: set[ScreenState], timeout: float) -> ScreenState:
+        """Poll ``classify`` until one of ``wanted`` screen states appears or timeout expires.
+
+        @param wanted Acceptable ScreenState values.
+        @param timeout Maximum wait duration in seconds.
+        @returns First matched ScreenState, or the last observed state on timeout.
+        """
         end_at = monotonic() + max(0.0, timeout)
         last = ScreenState.UNKNOWN
         while monotonic() <= end_at:
@@ -497,6 +515,10 @@ class Navigator(StoryCardNavigationMixin, SandboxNavigationMixin, TradeNavigatio
         return True
 
     def return_home(self) -> NavigationResult:
+        """Navigate safely back to HOME from supported shared screens.
+
+        @returns NavigationResult indicating whether HOME was confirmed.
+        """
         battle_recovered = False
         state = self.classify()
         if state == ScreenState.HOME:

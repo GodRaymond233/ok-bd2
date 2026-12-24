@@ -298,7 +298,7 @@ class EquipmentFlowTest(unittest.TestCase):
             ("9,000", .895, .052), ("取消", .455, .765), ("强化", .544, .765),
         ]))
         vision = Mock()
-        task._quick_vision = Mock(return_value=vision)
+        task._shared_vision = Mock(return_value=vision)
         off = equipment_screen([
             ("强化设置", .35, .237), ("总计1件装备，将按照选择顺序进行强化。", .42, .275),
             ("金额上限", .335, .539), ("113,293,075", .35, .573),
@@ -2433,7 +2433,7 @@ class QuickSuppressionTaskTest(unittest.TestCase):
                     task._ocr_text = Mock(return_value=NEW_CARTRIDGE_NOTICE)
                     task._wait_for_loading_cycle = Mock(return_value=loaded)
                     task.operate_click = Mock()
-                    task._quick_vision = Mock()
+                    task._shared_vision = Mock()
                     with patch("src.tasks.map_trade.navigator.Navigator") as navigator:
                         self.assertEqual(loaded, task._run_cycle(slot))
                     self.assertEqual(

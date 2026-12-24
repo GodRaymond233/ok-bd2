@@ -293,8 +293,8 @@ class AffinityTalkTask(HomePageTask):
             page = self._read()
 
     def _run_automatic(self):
-        bank = self._read_bank()
-        if not bank:
+        loaded_questions = self._read_bank()
+        if not loaded_questions:
             return self._fail("请核对谈心题库路径")
         if self._start() is None:
             return self._fail("未确认亲密度页面")
@@ -318,7 +318,7 @@ class AffinityTalkTask(HomePageTask):
                 for name, (point, level) in cards.items():
                     if not (fill_records if level == 20 else left_today > 0):
                         continue
-                    questions = self._questions(name, bank)
+                    questions = self._questions(name, loaded_questions)
                     if questions is None or not questions[1] or questions[0] in visited:
                         continue
                     step = f"谈心:{day}:{questions[0]}"
@@ -345,15 +345,19 @@ class AffinityTalkTask(HomePageTask):
             completed += result is True
 
     def run(self):
+        """Run affinity conversations for either auto-selected or configured costume.
+
+        @returns True when finished or skipped cleanly, False on failure.
+        """
         if self.config.get("自动选择服装", False):
             return self._run_automatic()
         costume = _normalize(self.config.get("谈心服装", ""))
         if not costume:
             return self._fail("请填写谈心服装")
-        bank = self._questions(costume)
-        if bank is None or not bank[1]:
+        question_bank = self._questions(costume)
+        if question_bank is None or not question_bank[1]:
             return self._fail("请核对谈心题库路径和服装名称")
-        result = self._run_costume(costume, bank, str(run_history.day_start_ts()))
+        result = self._run_costume(costume, question_bank, str(run_history.day_start_ts()))
         if result is None:
             self.info_set("状态", "该服装暂无可用的谈心次数。")
             return self._finish()

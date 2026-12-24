@@ -2195,6 +2195,11 @@ class StoryCardNavigationMixin:
         return arrival
 
     def click_chapter_from_sandbox(self, number: int) -> bool:
+        """Open the story quick-switcher from a field sandbox and click chapter ``number``.
+
+        @param number 1-based story cartridge number (e.g. 1 for Q_sp1).
+        @returns True once the confirmed story card badge has been clicked.
+        """
         opened = self.open_cartridge_quick_switcher_from_sandbox(category="story")
         if not opened.success:
             return False
@@ -2211,6 +2216,12 @@ class StoryCardNavigationMixin:
         return retry_unsent_step(self.task, locate)
 
     def click_confirmed_story_card(self, located, after_sleep=1.0):
+        """Click a verified story cartridge card center if its card structure is unclipped.
+
+        @param located ``LocatedStoryCard`` carrying the confirmed badge and structure check.
+        @param after_sleep Post-click pause in seconds.
+        @returns ``NavigationResult`` reporting whether the click was dispatched.
+        """
         if not located.structure.complete_region:
             return NavigationResult(False, ScreenState.CARD_MENU, "卡带结构不完整，停止点击")
         card, badge_frame, badge = located.card, located.frame, located.badge

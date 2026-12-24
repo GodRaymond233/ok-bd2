@@ -60,6 +60,11 @@ class ReportBundleBuilder:
         self.redactor = redactor or DiagnosticRedactor(known_roots=[self.project_root])
 
     def recover_logs(self, marker: Path) -> ReportResult:
+        """Build a log-only recovery report after a previous report preparation exited early.
+
+        @param marker Path to the recovery marker file containing the previous crash log name.
+        @returns ``ReportResult`` for the generated recovery ZIP bundle.
+        """
         captured_at = datetime.now().astimezone()
         # Only disk logs survive the interrupted process. Skip live runtime evidence.
         flush_ok_logging()
@@ -263,6 +268,15 @@ class ReportBundleBuilder:
         *,
         include_screenshot: bool,
     ) -> ReportResult:
+        """Assemble, redact, checksum, and archive a complete diagnostic report ZIP.
+
+        @param snapshot Captured runtime snapshot (logs optional; collected if omitted).
+        @param description User-supplied issue description (trimmed and redacted).
+        @param include_screenshot Whether to include the live window screenshot if available.
+        @returns ``ReportResult`` containing report ID, archive path, message, and manifest.
+        @raises ValueError If ``description`` is empty after normalization.
+        @raises RuntimeError If the resulting ZIP exceeds ``MAX_ARCHIVE_BYTES``.
+        """
         description = self._normalize_description(description)
         report_id = _new_report_id()
         archive_name = f"{report_id}.zip"
@@ -373,10 +387,10 @@ class ReportBundleBuilder:
                 omissions.append("diagnostic_frames_count_limit")
                 break
             try:
-                data = evidence.get("data", "")
-                if len(data) > (MAX_SINGLE_DIAGNOSTIC_FRAME_BYTES + 2) // 3 * 4:
+                encoded_frame = evidence.get("data", "")
+                if len(encoded_frame) > (MAX_SINGLE_DIAGNOSTIC_FRAME_BYTES + 2) // 3 * 4:
                     raise ValueError("oversized frame")
-                encoded = base64.b64decode(data, validate=True)
+                encoded = base64.b64decode(encoded_frame, validate=True)
                 if not encoded or hashlib.sha256(encoded).hexdigest() != entry.get("sha256"):
                     raise ValueError("invalid frame checksum")
             except (ValueError, TypeError):

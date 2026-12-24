@@ -1355,7 +1355,7 @@ class PVPTaskTest(unittest.TestCase):
                   box("取消", .457, .6), box("确认", .545, .6)]
             if frame is frames["stop"] else []
         )
-        task._quick_vision = lambda: vision
+        task._shared_vision = lambda: vision
 
         def click(*_, name=None, after_sleep=0, **__):
             if name == "PVP 后台完成图标":
@@ -1473,7 +1473,7 @@ class PVPTaskTest(unittest.TestCase):
         for readings in ([boxes("12740"), []], [[], [box("自动战斗中", .88, .92)]],
                          [RuntimeError("OCR unavailable")]):
             with self.subTest(readings=readings):
-                task._quick_vision().ocr_boxes.side_effect = readings
+                task._shared_vision().ocr_boxes.side_effect = readings
                 self.assertEqual("pending", task.poll_background_pvp(reconcile=True))
                 self.assertTrue(task.background_pvp_pending())
                 task.operate_click.assert_not_called()

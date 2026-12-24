@@ -27,6 +27,11 @@ def failure_detail(record):
 
 
 class FailureState(QObject):
+    """Persist and broadcast daily task failure records from runtime evidence.
+
+    @param evidence ``RuntimeEvidence`` instance emitting failure and success callbacks.
+    @param ledger Optional backing ``Config`` mapping; defaults to ``bd2_failure_ledger``.
+    """
     received = Signal(object)
     succeeded = Signal(str, float)
     changed = Signal()
@@ -141,6 +146,8 @@ class FailureBanner(QFrame):
         )
         state.changed.connect(self.refresh)
         theme.changed.connect(self.apply_theme)
+        # Host assumes ok-script exposes stack, content_layer, navigation, and ReportTab/DailyTab.
+        # DailyTab is optional; ReportTab must be present on the mounted window.
         window.stack.currentChanged.connect(self.schedule_refresh)
         window.content_layer.layout().insertWidget(0, self)
         self.apply_theme()

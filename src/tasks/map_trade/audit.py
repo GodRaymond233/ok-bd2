@@ -34,6 +34,10 @@ class CollectionVisualAuditStore:
         self.state: dict | None = None
 
     def load(self) -> dict:
+        """Load the current week's visual card-status audit document.
+
+        @returns Audit dictionary scoped to the active weekly cycle.
+        """
         now = self.now_provider()
         week = weekly_cycle_key(now)
         raw = self._read_json()
@@ -74,6 +78,14 @@ class CollectionVisualAuditStore:
         conflict_card_ids: list[str] | tuple[str, ...] = (),
         completed: bool,
     ) -> dict:
+        """Merge sanitized card observations from one scan and record scan metadata.
+
+        @param cards Mapping of card_id to visual status payload.
+        @param missing_card_ids Card IDs not observed during this scan.
+        @param conflict_card_ids Card IDs whose signals conflicted.
+        @param completed Whether the scan completed across expected cards.
+        @returns Updated and persisted audit dictionary.
+        """
         state = self.load()
         sanitized = {
             str(card_id): value

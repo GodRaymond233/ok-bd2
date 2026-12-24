@@ -192,7 +192,13 @@ def start_application(
     config_loader: Callable[[], dict] | None = None,
     configure: Callable[[dict], object] | None = None,
 ) -> None:
-    """Load the framework only after acquiring the cross-version executor lock."""
+    """Load the framework and start the client after acquiring the executor lock.
+
+    @param config_loader Optional callable returning the application config dict.
+    @param configure Optional hook invoked with a mutable copy of the config before startup.
+    @returns None.
+    @raises SystemExit On lock refusal, unrecoverable downgrade, or startup failure.
+    """
     from src.executor_guard import mark_current_process
 
     global active_crash_log

@@ -2,7 +2,12 @@ from difflib import SequenceMatcher
 
 
 def normalize_ocr_text(value: object, *, alnum_only: bool = False) -> str:
-    """Normalize OCR text while preserving the punctuation used by regex callers."""
+    """Normalize OCR text while preserving the punctuation used by regex callers.
+
+    @param value Raw OCR string or object convertible with ``str()``.
+    @param alnum_only When True, strip all non-alphanumeric characters.
+    @returns Lowercased text without whitespace (or punctuation when ``alnum_only``).
+    """
     lowered = str(value).lower()
     if alnum_only:
         return "".join(character for character in lowered if character.isalnum())
@@ -14,7 +19,13 @@ def fuzzy_substring_match(
     normalized_keyword: str,
     minimum_ratio: float,
 ) -> bool:
-    """Match a normalized keyword against similarly sized windows of OCR text."""
+    """Match a normalized keyword against similarly sized windows of OCR text.
+
+    @param normalized_text Normalized OCR haystack string.
+    @param normalized_keyword Normalized keyword needle string.
+    @param minimum_ratio Minimum ``SequenceMatcher`` similarity ratio (clamped to ``0.01..1.0``).
+    @returns ``True`` if an exact or sufficiently similar substring window matches.
+    """
     if not normalized_text or not normalized_keyword:
         return False
     if normalized_keyword in normalized_text:
@@ -45,6 +56,12 @@ def keyword_match_count(
 
     OCR 只识别简体中文（2026-08-29 用户决策，取消繁体识别）：关键字与 OCR 文本
     均按简体精确/模糊匹配，不再做繁转简归一。
+
+    @param text Raw OCR text.
+    @param keywords Iterable of simplified-Chinese keywords to search for.
+    @param alnum_only When True, normalize using alphanumeric characters only.
+    @param fuzzy_ratio Optional similarity ratio enabling fuzzy substring matching.
+    @returns Number of configured keywords matching ``text``.
     """
     normalized_text = normalize_ocr_text(text, alnum_only=alnum_only)
     matches = 0

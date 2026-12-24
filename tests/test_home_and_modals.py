@@ -54,7 +54,7 @@ def home_task(kind=BaseBD2Task, boxes=()):
     task._save_flow_diagnostic = Mock()
     task.operate_click = lambda x, y, **_: task.clicks.append((x, y))
     task._sleep_after_recognition = Mock()
-    task._quick_vision = lambda: SimpleNamespace(
+    task._shared_vision = lambda: SimpleNamespace(
         ocr_text=lambda *_, **kw: "", ocr_boxes=lambda *_, **kw: boxes
     )
     task.ocr = lambda **_: boxes
@@ -389,7 +389,7 @@ class ReturnHomeTest(unittest.TestCase):
                         return "更新 抢先看"
                     return "抽抽乐"
 
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=read_text)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=read_text)
                 task._bd2_ocr_boxes = lambda *_args, **_kwargs: []
                 task._sleep_after_recognition = lambda: None
                 self.assertEqual(clears, task.auto_return_main_home())
@@ -586,7 +586,7 @@ class HomeModalTest(unittest.TestCase):
             ocr_text=lambda *a, **kw: " ".join(b.name for b in sale + dialog),
             ocr_boxes=lambda *a, **kw: sale + dialog,
         )
-        task._quick_vision = lambda: vision
+        task._shared_vision = lambda: vision
         for labels, kind, expected in [
             (sale, "限时礼包", (0.01, 0.5)),
             (sale + dialog, "关闭弹窗", (0.55, 0.58)),
@@ -636,7 +636,7 @@ class HomeModalTest(unittest.TestCase):
         def home_text(_frame, name, **kwargs):
             return "我的小屋 格鲁TALK" if "左列" in name else "抽抽乐"
 
-        task._quick_vision = lambda: SimpleNamespace(ocr_text=home_text)
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=home_text)
         for _ in range(2):
             self.assertTrue(task._frame_confirms_home(_dimmed_frame(250), "测试"))
         pvp.note_background_result.assert_called_once_with(40)
@@ -652,7 +652,7 @@ class HomeModalTest(unittest.TestCase):
     def test_calendar_edge_cannot_brighten_home_or_dispatch_a_second_click(self):
         task = home_task(AutoLoginTask)
         labels = ["登录活动 第3天 第4天 第5天 购买"]
-        task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: labels[0])
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: labels[0])
         panel = _popup_frame(with_glyph=False)
         panel[:, :round(WIDTH * .03)] = 30
         panel[265:320, 430:540] = 255
@@ -715,7 +715,7 @@ class HomeModalTest(unittest.TestCase):
                     "返回主页公告": primary,
                     "主页广告右侧": alternate,
                 }.get(name, ""))
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=read_text)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=read_text)
                 result = task.dismiss_home_announcement(frame, (False, 0, 22.0, gacha), "测试")
                 self.assertEqual(recognized, result)
                 self.assertEqual(clicks, task.clicks)
@@ -748,7 +748,9 @@ class HomeModalTest(unittest.TestCase):
                 task = home_task()
                 task.capture_frame = Mock(side_effect=frames)
                 task.config["返回主页动作确认秒数"] = timeout
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: "更新抢先看")
+                task._shared_vision = lambda: SimpleNamespace(
+                    ocr_text=lambda *a, **kw: "更新抢先看",
+                )
                 def signals(frame, _):
                     if frame is home:
                         return True, 3, 250., "抽抽乐"
@@ -784,7 +786,7 @@ class HomeModalTest(unittest.TestCase):
                 task.config["返回主页动作确认秒数"] = 0
                 task.capture_frame = Mock(return_value=panel)
                 task._read_home_confirmation_signals = lambda *_: (False, 2, 72., "抽抽乐")
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: text)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: text)
                 self.assertFalse(task._confirm_home_after_return_action())
                 self.assertEqual(expected, task.clicks)
 
@@ -801,7 +803,7 @@ class HomeModalTest(unittest.TestCase):
                         self.assertGreater(kwargs["ocr_scale"], 1)
                         return enlarged
                     return "更新抢先看"
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=read)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=read)
                 observed = task._late_home_announcement(panel, (False, 1, 72., "抽抽乐"))
                 self.assertEqual(closes, observed is not None)
 
@@ -981,7 +983,7 @@ class HomeModalTest(unittest.TestCase):
                 return "7天内不再显示 棕色尘埃2 事前预约启动！"
             return ""
 
-        task._quick_vision = lambda: SimpleNamespace(ocr_text=fake_ocr)
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=fake_ocr)
         with patch("src.tasks.BaseBD2Task.monotonic", return_value=10.0):
             self.assertTrue(
                 task.dismiss_home_announcement(frame, (False, 0, 52.0, ""), "自动登录")

@@ -234,7 +234,14 @@ class Vision:
         minimum_size: tuple[int, int] = (FRAME_MINIMUM_WIDTH, FRAME_MINIMUM_HEIGHT),
         required_relative_rois: tuple[tuple[float, float, float, float], ...] = (),
     ) -> FrameGeometry:
-        """Assess aspect, effective content bounds, scale and unsafe frame geometry."""
+        """Assess aspect, effective content bounds, scale and unsafe frame geometry.
+
+        @param frame BGR or grayscale image array.
+        @param minimum_size Minimum accepted ``(width, height)`` for effective content.
+        @param required_relative_rois Normalized ROIs that must remain inside content bounds.
+        @returns FrameGeometry describing content bounds, scales, and rejection reasons.
+        @raises ValueError If ``frame`` has unsupported shape or non-positive dimensions.
+        """
 
         if not isinstance(frame, np.ndarray) or frame.ndim not in {2, 3}:
             raise ValueError(f"Unsupported frame shape: {getattr(frame, 'shape', None)}")
@@ -350,6 +357,10 @@ class Vision:
         return left, top, max(1, roi_width), max(1, roi_height)
 
     def capture(self):
+        """Capture a fresh frame from the underlying task and advance the sequence counter.
+
+        @returns Captured image frame array.
+        """
         frame = self.task.capture_frame()
         self._capture_sequence = getattr(self, "_capture_sequence", 0) + 1
         self._captured_frame_id = id(frame)
@@ -395,6 +406,14 @@ class Vision:
         self, point: tuple[int, int], frame_shape: tuple[int, ...], after_sleep: float = 0.0,
         *, down_time: float | None = None,
     ) -> None:
+        """Click a client-pixel coordinate by converting it to clamped relative ratios.
+
+        @param point Target ``(x, y)`` coordinate in pixels.
+        @param frame_shape Shape tuple of the frame where ``point`` was measured.
+        @param after_sleep Seconds to sleep after clicking.
+        @param down_time Optional mouse-down duration override.
+        @returns None.
+        """
         height, width = frame_shape[:2]
         options = {} if down_time is None else {"down_time": down_time}
         self.task.operate_click(
@@ -686,6 +705,18 @@ class Vision:
 
         With preserve_variants, max_results limits each scale/interpolation;
         the caller validates identity before merging nearby candidates.
+
+        @param frame Captured image frame.
+        @param spec Template specification to match.
+        @param minimum_score Lower bound on raw template correlation score.
+        @param peak_radius Non-maximum suppression radius in pixels.
+        @param max_results Maximum candidates kept overall (or per variant).
+        @param search_roi Optional pixel ``(x, y, width, height)`` search crop.
+        @param gray_frame Optional precomputed grayscale copy of ``frame``.
+        @param geometry Optional pre-evaluated FrameGeometry.
+        @param purpose Label used for diagnostic status reporting.
+        @param preserve_variants Keep per-scale/interpolation candidates unmerged.
+        @returns Retained MatchCandidateEvidence records ranked by composite score.
         """
 
         if geometry is None:
@@ -812,6 +843,12 @@ class Vision:
         )
 
     def match(self, frame: np.ndarray, spec: TemplateSpec) -> MatchResult:
+        """Run single-best template matching for ``spec`` against ``frame``.
+
+        @param frame Captured image frame.
+        @param spec Template specification to locate.
+        @returns Best MatchResult found (scores and client-space bounds).
+        """
         return task_vision.match_template(
             frame,
             spec,
@@ -841,6 +878,15 @@ class Vision:
         higher-level recognizer. Template scaling still uses the full frame,
         while returned positions remain full-frame coordinates. ``gray_frame``
         lets one polling pass reuse a single full-frame conversion across ROIs.
+
+        @param frame Captured image frame.
+        @param spec Template specification to match.
+        @param minimum_score Lower bound on template score.
+        @param peak_radius Non-maximum suppression radius in pixels.
+        @param max_results Maximum independent matches returned.
+        @param search_roi Optional pixel ``(x, y, width, height)`` search crop.
+        @param gray_frame Optional precomputed grayscale copy of ``frame``.
+        @returns Tuple of independent MatchResult entries sorted by score.
         """
 
         template, mask = self._load(spec)
@@ -912,6 +958,12 @@ class Vision:
         return tuple(independent)
 
     def passes(self, result: MatchResult, spec: TemplateSpec) -> bool:
+        """Evaluate whether a match result satisfies all acceptance gates of ``spec``.
+
+        @param result Candidate MatchResult returned by ``match`` or ``match_all``.
+        @param spec Template specification providing thresholds.
+        @returns True when ``result`` passes score, pixel, and ZNCC gates.
+        """
         return task_vision.passes_match(
             result,
             spec,
@@ -1094,6 +1146,13 @@ class Vision:
         timeout: float = 2.0,
         after_sleep: float = 0.8,
     ) -> bool:
+        """Wait for a template match to pass and click its detected center.
+
+        @param spec Template specification to wait for and click.
+        @param timeout Maximum wait duration in seconds.
+        @param after_sleep Seconds to sleep after clicking.
+        @returns True if matched and clicked; False on timeout.
+        """
         match = self.wait_template(spec, timeout)
         if match is None:
             return False
@@ -1181,7 +1240,19 @@ class Vision:
         *,
         raise_on_error: bool = False,
     ) -> list:
-        """Read client-coordinate OCR boxes; strict callers distinguish failure from no text."""
+        """Read client-coordinate OCR boxes; strict callers distinguish failure from no text.
+
+        @param frame Captured image frame.
+        @param name Label used for OCR logging and diagnostics.
+        @param roi Optional reference-resolution ``(x, y, width, height)`` crop.
+        @param relative_roi Optional normalized ``(left, top, right, bottom)`` crop.
+        @param target_height Target height passed to the OCR engine (0 preserves crop size).
+        @param minimum_threshold Optional lower bound overriding configured OCR threshold.
+        @param ocr_scale Positive upscale factor applied before OCR.
+        @param raise_on_error Re-raise ROI/engine errors instead of returning an empty list.
+        @returns List of OCR box objects translated back to client pixel coordinates.
+        @raises ValueError If both ROIs are given, ``ocr_scale <= 0``, or strict ROI is empty.
+        """
         offset_x = offset_y = 0
         target = frame
         if roi is not None and relative_roi is not None:
@@ -1274,7 +1345,18 @@ class Vision:
         *,
         raise_on_error: bool = False,
     ) -> str:
-        """Join OCR text, optionally preserving errors for safety-critical state observations."""
+        """Join OCR text, optionally preserving errors for safety-critical state observations.
+
+        @param frame Captured image frame.
+        @param name Label used for OCR logging and diagnostics.
+        @param roi Optional reference-resolution ``(x, y, width, height)`` crop.
+        @param relative_roi Optional normalized ``(left, top, right, bottom)`` crop.
+        @param target_height Target height passed to the OCR engine.
+        @param minimum_threshold Optional lower bound overriding configured OCR threshold.
+        @param ocr_scale Positive upscale factor applied before OCR.
+        @param raise_on_error Propagate OCR failures when True.
+        @returns Space-joined OCR text string.
+        """
         values = [
             str(getattr(box, "name", ""))
             for box in self.ocr_boxes(
@@ -1299,6 +1381,14 @@ class Vision:
         after_sleep: float = 0.8,
         name: str = "跑图跑商",
     ) -> bool:
+        """Capture a frame, match OCR boxes against regex patterns, and click the first hit.
+
+        @param patterns Iterable of case-insensitive regex pattern strings.
+        @param roi Optional reference-resolution ``(x, y, width, height)`` search crop.
+        @param after_sleep Seconds to sleep after clicking.
+        @param name Label used for OCR diagnostics.
+        @returns True if a matching OCR box with a valid center was clicked.
+        """
         frame = self.capture()
         compiled = [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
         for box in self.ocr_boxes(frame, name, roi):

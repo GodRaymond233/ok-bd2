@@ -79,7 +79,7 @@ def is_cartridge_collection(frame, labels, panel_layout):
 
 def collection_labels(task, frame):
     h, w = frame.shape[:2]
-    boxes = task._quick_vision().ocr_boxes(frame, "游戏卡珍藏集", target_height=720,
+    boxes = task._shared_vision().ocr_boxes(frame, "游戏卡珍藏集", target_height=720,
                                            raise_on_error=True)
     return [(normalize_ocr_text(b.name), (b.x + b.width / 2) / w, (b.y + b.height / 2) / h, b)
             for b in boxes if b.width > 0 and b.height > 0]
@@ -129,7 +129,7 @@ def square_cover_point(frame, labels):
 class CollectionRoute:
     def __init__(self, task):
         self.task = task
-        self.vision = task._quick_vision()
+        self.vision = task._shared_vision()
         self.interrupted = False
 
     def _read(self):

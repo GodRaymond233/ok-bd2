@@ -128,6 +128,10 @@ class DailyTask(TaskVisionMixin, BaseBD2Task):
         )
 
     def run(self):
+        """Run enabled guild and My Home daily sign-in steps.
+
+        @returns True when all enabled steps complete or task is disabled.
+        """
         self.info_set("日常周期", None)
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "公会、小屋已禁用。")
@@ -429,7 +433,7 @@ class DailyTask(TaskVisionMixin, BaseBD2Task):
         return home_ok
 
     def _wait_for_my_home_arrival(self, timeout: float) -> bool:
-        vision = self._quick_vision()
+        vision = self._shared_vision()
         end_at = monotonic() + max(0.0, timeout)
         while monotonic() <= end_at:
             try:

@@ -215,7 +215,14 @@ class TabFlowLayout(QLayout):
 
 
 def apply_filter_wrap(tasks_page: QWidget | None) -> bool:
-    """Install ``TabFlowLayout`` onto a ``TasksPage``'s pill filter strip (idempotent)."""
+    """Install ``TabFlowLayout`` onto a ``TasksPage``'s pill filter strip (idempotent).
+
+    Assumes ``tasks_page`` exposes ``filter_tabs`` and optionally a top ``QHBoxLayout``
+    containing ``title_label``; safely returns ``False`` when the host page lacks them.
+
+    @param tasks_page Host ``TasksPage`` widget, or ``None``.
+    @returns ``True`` when the wrapping layout is installed, ``False`` if degraded safely.
+    """
 
     strip = getattr(tasks_page, "filter_tabs", None)
     if strip is None:
@@ -260,6 +267,10 @@ def apply_filter_wrap(tasks_page: QWidget | None) -> bool:
 
 
 def install_task_filter_wrap(window) -> bool:
-    """Apply filter-tab wrapping to the main window's Tasks page."""
+    """Apply filter-tab wrapping to the main window's Tasks page if present.
+
+    @param window Main window optionally exposing ``tasks_page``.
+    @returns ``True`` when applied, ``False`` if ``tasks_page`` or ``filter_tabs`` is absent.
+    """
 
     return apply_filter_wrap(getattr(window, "tasks_page", None))

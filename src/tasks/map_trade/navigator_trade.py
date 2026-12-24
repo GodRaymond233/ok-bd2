@@ -68,8 +68,13 @@ from src.utils.user_action_hint import report_user_action
 
 
 class TradeNavigationMixin:
+    """Trade-only navigation helpers; merchant templates stay isolated from shared classify."""
+
     def enter_q_sp6_buy_flow(self) -> NavigationResult:
-        """Run the buy entry flow and stop after the discounted shop page is confirmed."""
+        """Run the buy entry flow and stop after the discounted shop page is confirmed.
+
+        @returns NavigationResult with state=SHOP on confirmed discounted shop entry.
+        """
 
         self._status("导航状态", "优先识别MerchantClickLocation.png")
         shop_opened = self._enter_q_sp6_shop(
@@ -243,7 +248,7 @@ class TradeNavigationMixin:
 
         started_at = monotonic()
         end_at = started_at + MERCHANT_AUTO_NAV_TIMEOUT
-        seen = False
+        has_seen_auto_nav = False
         while monotonic() <= end_at:
             frame = self.vision.capture()
             landmark = self.vision.match(frame, MERCHANT_CLICK_LOCATION_TEMPLATE)
@@ -253,16 +258,19 @@ class TradeNavigationMixin:
                     f"地标已进入视野 center={landmark.center}",
                 )
                 return True
-            active = self.vision.passes(
+            is_active = self.vision.passes(
                 self.vision.match(frame, MERCHANT_AUTO_NAV_TEMPLATE),
                 MERCHANT_AUTO_NAV_TEMPLATE,
             )
-            if active:
-                seen = True
-            elif seen:
+            if is_active:
+                has_seen_auto_nav = True
+            elif has_seen_auto_nav:
                 self._status("自动移动到商店", "自动移动已结束")
                 return True
-            if not seen and monotonic() - started_at >= MERCHANT_AUTO_NAV_START_TIMEOUT:
+            if (
+                not has_seen_auto_nav
+                and monotonic() - started_at >= MERCHANT_AUTO_NAV_START_TIMEOUT
+            ):
                 self.task.log_warning("跑商：确认导航后未观察到自动移动。")
                 return False
             self.task.sleep(MERCHANT_AUTO_NAV_POLL_INTERVAL)
@@ -534,6 +542,10 @@ class TradeNavigationMixin:
         self.task.operate_click(*DISCOUNT_SHOP_BACK_POINT, after_sleep=after_sleep)
 
     def return_home_after_trade(self) -> NavigationResult:
+        """Exit trade merchant dialog if open, then return to HOME via shared navigation.
+
+        @returns NavigationResult indicating whether HOME was confirmed.
+        """
         frame = self.vision.capture()
         if self.classify_trade(frame) == ScreenState.MERCHANT_DIALOG:
             back = self.vision.match(frame, QUICK_SWITCH_BACK_TEMPLATE)
@@ -546,6 +558,10 @@ class TradeNavigationMixin:
         return self.return_home()
 
     def leave_discount_shop(self) -> NavigationResult:
+        """Close any sale dialog and the discount shop, confirming the Q_sp6 sandbox.
+
+        @returns NavigationResult with state=SANDBOX when Q_sp6 is confirmed.
+        """
         if not self._close_sale_dialog_before_return():
             return NavigationResult(False, ScreenState.SHOP, "返回前未确认出售弹窗已关闭")
         self._click_shop_close_control()
@@ -600,8 +616,8 @@ class TradeNavigationMixin:
         stable_hits = 0
         while True:
             text = read_dialog()
-            closed = bool(text) and "拥有" not in text and "可购买" not in text
-            stable_hits = stable_hits + 1 if closed else 0
+            is_closed = bool(text) and "拥有" not in text and "可购买" not in text
+            stable_hits = stable_hits + 1 if is_closed else 0
             if stable_hits >= 2:
                 return True
             if monotonic() >= end_at:

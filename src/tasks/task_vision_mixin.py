@@ -93,6 +93,14 @@ class TaskVisionMixin:
         name: str,
         interval: float = 0.35,
     ) -> tuple[str, bool]:
+        """Wait until either the target template or the loading screen appears.
+
+        @param task_name Task label used for status keys and logs.
+        @param spec Target template specification.
+        @param name Info key used to report the match score.
+        @param interval Poll interval in seconds.
+        @returns Tuple of ``(state, matched)`` where state is target/loading/stuck/none.
+        """
         end_at = monotonic() + float(self.config.get("loading 出现等待秒数", 6.0))
         while monotonic() <= end_at:
             frame = self.capture_frame()
@@ -218,6 +226,14 @@ class TaskVisionMixin:
         name: str,
         interval: float = 0.35,
     ) -> bool:
+        """Poll frames until the specified template passes its match criteria.
+
+        @param spec Template specification to match.
+        @param timeout Maximum wait duration in seconds.
+        @param name Info key used to report the match score.
+        @param interval Poll interval in seconds.
+        @returns True if matched before timeout, False otherwise.
+        """
         end_at = monotonic() + max(0.0, timeout)
         last_score = -1.0
         while monotonic() <= end_at:
@@ -241,6 +257,16 @@ class TaskVisionMixin:
         interval: float = 0.5,
         reject_template_on_home: bool = False,
     ) -> tuple[bool, str]:
+        """Poll frames until either the template matches or an OCR keyword hits.
+
+        @param spec Template specification to match.
+        @param keywords OCR keywords accepted as an alternative match.
+        @param timeout Maximum wait duration in seconds.
+        @param name Info key and OCR label name.
+        @param interval Poll interval in seconds.
+        @param reject_template_on_home Ignore template hits on confirmed home frames.
+        @returns Tuple of ``(matched, last_ocr_text)``.
+        """
         end_at = monotonic() + max(0.0, timeout)
         last_text = ""
         while monotonic() <= end_at:
@@ -266,6 +292,15 @@ class TaskVisionMixin:
         name: str,
         interval: float = 0.5,
     ) -> tuple[bool, str]:
+        """Poll frames until enough OCR keywords are detected on one frame.
+
+        @param keywords OCR keywords to count.
+        @param timeout Maximum wait duration in seconds.
+        @param minimum_matches Minimum keyword hits required to succeed.
+        @param name Info key and OCR label name.
+        @param interval Poll interval in seconds.
+        @returns Tuple of ``(matched, last_ocr_text)``.
+        """
         end_at = monotonic() + max(0.0, timeout)
         last_text = ""
         while monotonic() <= end_at:
@@ -298,6 +333,12 @@ class TaskVisionMixin:
         return best, best_spec
 
     def _match(self, frame, spec: TemplateSpec) -> MatchResult:
+        """Match a template against ``frame`` with OOM pause and missing-asset guards.
+
+        @param frame Source image frame.
+        @param spec Template specification to evaluate.
+        @returns ``MatchResult`` (empty sentinel when paused or on error).
+        """
         empty = self._empty_match()
         if monotonic() < getattr(self, "_match_pause_until", 0.0):
             return empty
@@ -348,6 +389,12 @@ class TaskVisionMixin:
         )[1]
 
     def _passes(self, result: MatchResult, spec: TemplateSpec) -> bool:
+        """Check whether a match result meets the template's configured thresholds.
+
+        @param result Candidate ``MatchResult`` from ``_match``.
+        @param spec Template specification holding threshold keys and defaults.
+        @returns True when the match passes all active thresholds.
+        """
         return task_vision.passes_match(
             result, spec, getattr(self, "config", {})
         )

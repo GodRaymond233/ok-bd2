@@ -1525,7 +1525,7 @@ class TradeNavigationTest(unittest.TestCase):
                     _home_p95_threshold=lambda: 185,
                 )
                 task.ocr = Mock(return_value=[SimpleNamespace(name=text) for text in labels])
-                task._quick_vision = lambda: Vision(task)
+                task._shared_vision = lambda: Vision(task)
                 self.assertIs(
                     BaseBD2Task.dismiss_home_announcement(task, frame, (False, 0, 0.0, ""), "跑商"),
                     expected,

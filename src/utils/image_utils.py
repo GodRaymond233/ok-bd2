@@ -192,7 +192,21 @@ def stabilize_template_match(
     minimum_hits: int = STABLE_MATCH_MINIMUM_HITS,
     required_trailing_hits: int = STABLE_MATCH_TRAILING_HITS,
 ) -> tuple[StableMatchConsensus, tuple[int, ...]] | None:
-    """Observe stable positions in a bounded rolling sample window."""
+    """Observe stable positions in a bounded rolling sample window.
+
+    @param initial_match Initial passing match object exposing ``position``, ``size``, ``score``.
+    @param initial_frame_shape Shape tuple of the initial frame.
+    @param sample_match Callable returning ``(match, frame_shape)`` for the next sample.
+    @param passes Predicate deciding whether a sampled match is valid.
+    @param sleep Callable sleeping between samples.
+    @param on_sample Optional observer called with every sampled match.
+    @param sample_interval Delay in seconds between samples.
+    @param window_samples Rolling window size evaluated for consensus.
+    @param maximum_samples Maximum total samples before giving up.
+    @param minimum_hits Minimum hits required within the rolling window.
+    @param required_trailing_hits Required consecutive hits at the tail of the window.
+    @returns ``(StableMatchConsensus, last_frame_shape)`` or ``None`` if unstable.
+    """
 
     wanted_window = max(2, int(window_samples))
     wanted_maximum = max(wanted_window, int(maximum_samples))
@@ -322,9 +336,9 @@ def _resize_template_image(image: np.ndarray, scale: float, interpolation: int) 
 
 @lru_cache(maxsize=RESIZED_TEMPLATE_CACHE_ENTRIES)
 def _cached_template_resize(
-    data: bytes, shape: tuple[int, ...], dtype: str, scale: float, interpolation: int,
+    raw_bytes: bytes, shape: tuple[int, ...], dtype: str, scale: float, interpolation: int,
 ) -> np.ndarray:
-    image = np.frombuffer(data, dtype=dtype).reshape(shape)
+    image = np.frombuffer(raw_bytes, dtype=dtype).reshape(shape)
     return cv2.resize(image, None, fx=scale, fy=scale, interpolation=interpolation)
 
 
@@ -612,6 +626,17 @@ def best_pixel_valid_match(
     are examined in descending template-score order, making the first
     pixel-valid result equivalent to filtering all independent candidates by
     pixel similarity and sorting the survivors by template score.
+
+    @param response Template match response map.
+    @param search Search image array used for pixel/ZNCC validation.
+    @param template Template image array.
+    @param mask Optional binary mask matching ``template``.
+    @param template_threshold Minimum normalized template correlation score.
+    @param pixel_threshold Minimum pixel similarity score.
+    @param zncc_threshold Optional minimum masked ZNCC score.
+    @param center_bounds Optional ``(left, top, right, bottom)`` allowed center bounds.
+    @param max_independent_candidates Upper bound on peaks inspected.
+    @returns Best ``PixelValidMatch`` or ``None`` if no peak passes all gates.
     """
 
     matches = independent_pixel_valid_matches(
@@ -643,7 +668,21 @@ def independent_pixel_valid_matches(
     max_matches: int = 60,
     max_independent_candidates: int = 4096,
 ) -> tuple[PixelValidMatch, ...]:
-    """Enumerate independent dual-valid candidates in template-score order."""
+    """Enumerate independent dual-valid candidates in template-score order.
+
+    @param response Template match response map.
+    @param search Search image array used for pixel/ZNCC validation.
+    @param template Template image array.
+    @param mask Optional binary mask matching ``template``.
+    @param template_threshold Minimum normalized template correlation score.
+    @param pixel_threshold Minimum pixel similarity score.
+    @param zncc_threshold Optional minimum masked ZNCC score.
+    @param center_bounds Optional ``(left, top, right, bottom)`` allowed center bounds.
+    @param suppression_radius Non-maximum suppression radius (int or ``(rx, ry)``).
+    @param max_matches Maximum number of valid matches to return.
+    @param max_independent_candidates Upper bound on response peaks inspected.
+    @returns Tuple of ``PixelValidMatch`` entries sorted by descending template score.
+    """
 
     matches: list[PixelValidMatch] = []
     for score, (x, y), region in _iter_response_peak_regions(

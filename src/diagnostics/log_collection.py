@@ -359,6 +359,16 @@ def _assemble_log_outputs(records, groups, digest, redactor, budget):
 def collect(
     paths, cutoff, redactor, *, budget=4 * 1024 * 1024, scan_bytes=MAX_SCAN_BYTES, anchors=()
 ):
+    """Scan log files and assemble bounded ``incidents.log``, ``recent.log``, and digest JSON.
+
+    @param paths Ordered iterable of candidate log file paths.
+    @param cutoff Upper-bound Unix timestamp for included log records.
+    @param redactor Redactor applied to exported text and digest entries.
+    @param budget Maximum total UTF-8 output byte budget across generated files.
+    @param scan_bytes Maximum total raw bytes read across candidate source files.
+    @param anchors Optional runtime failure anchors prioritized over severity-only groups.
+    @returns Dict containing ``files``, ``sources``, and ``omissions`` lists.
+    """
     records, coverage, omissions = scan(paths, cutoff, scan_bytes=scan_bytes)
     groups, omitted_groups = _select_candidate_groups(records, anchors, omissions)
     digest = _build_digest_skeleton(

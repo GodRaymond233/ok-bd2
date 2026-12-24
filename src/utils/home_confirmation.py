@@ -37,7 +37,9 @@ HOME_MODAL_BACKDROP_POINT = (.01, .50)
 
 # 左上图标列整列大 ROI（我的小屋/格鲁TALK/街机游戏）。检测模型需要上下文，
 # 禁止单独拆出单标签小 ROI（实测丢字/返回空）。来源：BUG-20260829-01 实测标定。
+# 右缘约 125px 可能擦到亮色活动立绘，亮度交叉核验仅取左起 305/430 裸露 HUD 区。
 HOME_LEFT_COLUMN_OCR_REFERENCE_ROI = (110, 165, 430, 155)
+HOME_LEFT_COLUMN_EXPOSED_WIDTH_RATIO = 305 / 430
 HOME_LEFT_COLUMN_OCR_RELATIVE_ROI = (
     110 / FHD_1080.width,
     165 / FHD_1080.height,
@@ -527,7 +529,8 @@ def scene_home_button_point(frame) -> tuple[float, float] | None:
     That offset was measured on two resolutions and matched the verified live
     click point to within one pixel.
 
-    Returns relative ``(x, y)`` on the frame, or ``None``.
+    @param frame BGR game screenshot array.
+    @returns Relative ``(x, y)`` click point on the frame, or ``None`` if absent.
     """
     if frame is None:
         return None
@@ -600,9 +603,9 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
                 max(0, x - left):max(0, x + w - left)] = False
         gray = gray[visible]
     brightness = float(np.percentile(gray, 95)) if gray.size else 0.0
-    # The right edge of the OCR strip can include bright signup artwork.
-    # Keep a wide crop for reading text, but corroborate its light level on exposed HUD.
-    exposed = crop[:, :round(crop.shape[1] * 305 / 430)]
+    # The right edge of the 430px OCR strip can overlap bright event artwork;
+    # corroborate brightness using only the leftmost 305px of exposed HUD plus Gacha.
+    exposed = crop[:, :round(crop.shape[1] * HOME_LEFT_COLUMN_EXPOSED_WIDTH_RATIO)]
     _, _, gacha = relative_roi_frame(frame, HOME_GACHA_OCR_RELATIVE_ROI)
     if exposed.size and gacha.size:
         hud = max(np.percentile(to_gray(exposed), 95), np.percentile(to_gray(gacha), 95))
@@ -761,7 +764,17 @@ def read_home_announcement(frame, vision, gacha, notice=None):
 
 def read_home_signals(frame, vision, brightness_threshold: float, ocr_name: str, report,
                       *, check_center=False, center_sample=None):
-    """Read all home anchors from one supplied frame. Input is owned by the caller."""
+    """Read all home anchors from one supplied frame (input is owned by the caller).
+
+    @param frame BGR game screenshot array.
+    @param vision Vision adapter exposing ``ocr_text`` and optional ``ocr_boxes``.
+    @param brightness_threshold Minimum left-column p95 brightness for an undimmed home screen.
+    @param ocr_name Label prefix used in diagnostic report callbacks.
+    @param report Callback receiving ``(label, detail)`` status pairs.
+    @param check_center When True, inspect the center region for announcements/popups.
+    @param center_sample Optional list to receive ``(notice_text, boxes)`` when sampled.
+    @returns Tuple ``(confirmed, left_hits, p95_brightness, gacha_text)``.
+    """
     left_text = vision.ocr_text(
         frame,
         f"{ocr_name} 左列",
@@ -949,6 +962,9 @@ def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
     configured area range; anything else (HUD numbers, side banners, artwork
     strips) is rejected so callers never click a guessed position.
     Detection runs on a downscaled copy because the mask work is O(pixels).
+
+    @param frame BGR game screenshot array.
+    @returns ``(left, top, width, height)`` in frame pixels, or ``None`` if not detected.
     """
     if frame is None:
         return None
@@ -1119,6 +1135,12 @@ def modal_close_point(
     With ``frame`` the position comes from the ✕ glyph itself and returns
     ``None`` when it cannot be located (never guess).  Without ``frame`` the
     legacy fixed inset is used, which stays for offline calibration only.
+
+    @param bbox Modal panel bounding box ``(left, top, width, height)`` in pixels.
+    @param width Frame width in pixels.
+    @param height Frame height in pixels.
+    @param frame Optional BGR screenshot enabling close-glyph detection.
+    @returns Normalized ``(x, y)`` click point, or ``None`` if unsafe or missing.
     """
     if bbox is None or width <= 0 or height <= 0:
         return None
@@ -1234,6 +1256,11 @@ def modal_cancel_point(
     frame entirely: clicking 确认 on an unknown dialog would commit whatever it
     asks about. Among several candidates the lowest one wins, because dialog
     button rows sit at the bottom of the panel.
+
+    @param boxes Iterable of OCR boxes from the dimmed dialog frame.
+    @param frame_w Frame width in pixels.
+    @param frame_h Frame height in pixels.
+    @returns Normalized ``(x, y)`` center of the cancel button, or ``None``.
     """
     if not boxes or frame_w <= 0 or frame_h <= 0:
         return None

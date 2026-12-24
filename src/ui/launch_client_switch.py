@@ -354,6 +354,8 @@ class ClientSwitch(QObject):
         self._signature = None
         self._starting = False
 
+        # Assumes ok-script's run_bar exposes popover.interaction_group and connection_pill
+        # so the 001/002 selector stays aligned with upstream controls.
         popover = self.bar.popover
         self.group = OptionGroup(popover)
         self.group.selected.connect(lambda index: self.select(self.choices[index]))
@@ -504,5 +506,10 @@ class ClientSwitch(QObject):
 
 
 def install_client_switch(window):
+    """Attach the 001/002 client switch widget to the main window run bar (idempotent).
+
+    @param window Main window exposing ``run_bar`` with ``popover`` and ``connection_pill``.
+    @returns None.
+    """
     if not hasattr(window, "launch_client_switch"):
         window.launch_client_switch = ClientSwitch(window)

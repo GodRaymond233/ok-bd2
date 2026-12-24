@@ -618,8 +618,8 @@ class SeasonPassViewTest(unittest.TestCase):
                 (RewardView(), full, frame), (RewardView("list"), [], frame),
             ])
             task._frame_confirms_home = Mock(return_value=True)
-            task._quick_vision = Mock()
-            scan = task._quick_vision.return_value.ocr_boxes
+            task._shared_vision = Mock()
+            scan = task._shared_vision.return_value.ocr_boxes
             scan.return_value = local
             task.operate_click = Mock(side_effect=InputTargetChanged())
             self.assertIs(ok, task._open_pass_page())

@@ -97,6 +97,10 @@ class BuyFlowMixin:
         })
 
     def run_buy(self) -> bool:
+        """Enter the Q_sp6 discounted shop, optionally rebuild favorites, and buy stock.
+
+        @returns True when purchase completed or daily stock was already sold out.
+        """
         stock_date = purchase_stock_date(self._current_market_time())
         self._status("购买库存日期", stock_date.isoformat())
         self.task.log_info(
@@ -200,6 +204,10 @@ class BuyFlowMixin:
         return False
 
     def buy_all_favorites(self) -> bool:
+        """Purchase all favorite shop items with durable pending-stage protection.
+
+        @returns True when purchase finished or stock was already sold out.
+        """
         stock_date = purchase_stock_date(self._current_market_time())
         record = self._purchase_record_for_stock(stock_date)
         located = self._wait_for_buy_all_favorites_state()

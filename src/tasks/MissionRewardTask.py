@@ -669,7 +669,7 @@ class MissionRewardTask(MailboxTaskBase):
                 return None
 
             def rescan(region):
-                return self._quick_vision().ocr_boxes(
+                return self._shared_vision().ocr_boxes(
                     frame, "通行证入口", relative_roi=region, target_height=0,
                     ocr_scale=3, minimum_threshold=.55, raise_on_error=True,
                 )
@@ -700,6 +700,11 @@ class MissionRewardTask(MailboxTaskBase):
         return self._claim_season_passes_by_badge()
 
     def run(self, *, after_pvp=False):
+        """Claim daily/weekly missions, season pass, and optional mail rewards.
+
+        @param after_pvp When True, skip mail and only recheck post-PVP mission rewards.
+        @returns True when all requested reward sections succeed or are disabled.
+        """
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "每日及每周奖励已禁用。")
             return True

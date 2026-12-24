@@ -152,7 +152,6 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         })
         self._last_diagnostic = ""
 
-    # ------------------------------------------------------------------ utils
     def _threshold(self) -> float:
         return max(0.05, min(0.95, float(self.config.get("格鲁TALK OCR 阈值", 0.35))))
 
@@ -425,7 +424,6 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         self._safe_return_home()
         return False
 
-    # ------------------------------------------------------------------ probe
     def _probe(self) -> bool:
         self.info_set("状态", "仅探测模式：只采集界面证据，不点击。")
         frame, boxes, text = self._read()
@@ -476,7 +474,6 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         )
         return True
 
-    # ------------------------------------------------------------------ flow
     def _wait_for_page(self, page: str, timeout: float, deadline: float = float("inf")) -> bool:
         end_at = min(deadline, monotonic() + max(1.0, timeout))
         while monotonic() < end_at:
@@ -1164,6 +1161,10 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         return True
 
     def run(self):
+        """Scan and advance available Glutalk conversations, then return home.
+
+        @returns True when disabled, probe completes, or scan finishes cleanly.
+        """
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "格鲁TALK 已禁用。")
             return True

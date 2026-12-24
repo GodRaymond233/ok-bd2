@@ -83,7 +83,12 @@ def legacy_electron_owned_paths(base: Path, working: Path) -> tuple[Path, ...]:
 
 
 def regular_tree(root: Path) -> list[Path]:
-    """Never follow links out of the owned data directory, including Windows junctions."""
+    """List regular files under ``root`` without following symlinks or Windows junctions.
+
+    @param root Directory path to walk.
+    @returns Sorted list of regular file paths under ``root`` (empty if missing).
+    @raises ValueError If ``root`` or any descendant is a link, junction, or non-regular entry.
+    """
     if is_link_or_junction(root):
         raise ValueError("配置或备份目录不能是符号链接或目录联接")
     result = []
@@ -160,6 +165,15 @@ class BackupStore:
         journal.unlink()
 
     def create(self, version: str, reason: str, *, prune=True) -> dict:
+        """Create a verified immutable snapshot of the current config directory.
+
+        @param version Application version recorded in the snapshot manifest.
+        @param reason Snapshot reason label (e.g., ``"manual"`` or ``"version-change"``).
+        @param prune When True, enforce retention limits after committing the snapshot.
+        @returns Summary metadata dict describing the newly created backup.
+        @raises RuntimeError If the config directory changes while copying.
+        @raises ValueError If paths contain links or verification fails.
+        """
         self._root()
         files = regular_tree(self.configs)
         now = datetime.now(timezone.utc)
@@ -243,6 +257,12 @@ class BackupStore:
         return metadata
 
     def read(self, backup_id: str):
+        """Read and verify the manifest and files of a single backup snapshot.
+
+        @param backup_id Timestamped backup identifier matching ``BACKUP_ID``.
+        @returns Verified backup manifest dict.
+        @raises ValueError If the ID is invalid, files are tampered with, or manifest is corrupt.
+        """
         if not isinstance(backup_id, str) or not BACKUP_ID.fullmatch(backup_id):
             raise ValueError("无效的备份编号")
         self._check_paths()
@@ -255,6 +275,10 @@ class BackupStore:
         return metadata
 
     def list(self):
+        """List backups newest-first, marking unreadable snapshots as ``invalid``.
+
+        @returns List of backup summary dicts (or ``{"id": ..., "invalid": True}`` entries).
+        """
         if not self.root.exists():
             return []
         self._root()
@@ -268,6 +292,10 @@ class BackupStore:
         return result
 
     def prune(self):
+        """Remove oldest valid backups exceeding retention limits per reason group.
+
+        @returns None.
+        """
         valid = [item for item in self.list() if not item.get("invalid")]
         groups = (("manual", MAX_BACKUPS), ("pre-qt-migration", 1), (None, MAX_BACKUPS))
         for reason, limit in groups:
@@ -279,6 +307,13 @@ class BackupStore:
                 shutil.rmtree(self.root / item["id"])
 
     def prepare_startup(self, version: str):
+        """Recover interrupted restores, reject downgrades, and back up on version changes.
+
+        @param version Current application version string.
+        @returns Summary dict of the created backup, or ``None`` if version is unchanged.
+        @raises ConfigVersionError If existing configs come from a newer version.
+        @raises ValueError If recovery or directory integrity checks fail.
+        """
         self.recover_restore()
         version = normalized_version(version)
         regular_tree(self.configs)
@@ -310,6 +345,13 @@ class BackupStore:
         return result
 
     def restore(self, backup_id: str, version: str):
+        """Atomically replace the active configs with a verified version-matching backup.
+
+        @param backup_id Identifier of the backup snapshot to restore.
+        @param version Current application version that must match the backup manifest.
+        @returns Summary dict of the automatic ``before-restore`` safety backup.
+        @raises ValueError If the backup is invalid or belongs to a different version.
+        """
         self.recover_restore()
         metadata = self.read(backup_id)
         if metadata["version"] != normalized_version(version):
@@ -347,7 +389,12 @@ class BackupStore:
 
 
 def prepare_installed_configs(config):
-    """Automation entries call this under the executor lock, before ok.OK."""
+    """Prepare installed config snapshots under the executor lock before ``ok.OK``.
+
+    @param config Application config dict containing ``version`` and optional ``config_folder``.
+    @returns None.
+    @raises ConfigVersionError If installed configs belong to a newer version.
+    """
     working = Path.cwd()
     if installed_base(working) is not None:
         BackupStore(working, config.get("config_folder", "configs")).prepare_startup(

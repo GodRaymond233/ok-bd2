@@ -50,6 +50,12 @@ def _normalize_info_value(value):
 
 
 def safe_info(task, redactor):
+    """Snapshot and redact ``task.info`` within a 32 KiB JSON budget.
+
+    @param task Task instance exposing ``info_snapshot()`` or an ``info`` mapping.
+    @param redactor Redactor used to sanitize keys and values.
+    @returns Redacted JSON-safe dictionary describing task info (or omission marker).
+    """
     try:
         snapshot = getattr(task, "info_snapshot", None)
         info = snapshot() if callable(snapshot) else dict(getattr(task, "info", {}) or {})

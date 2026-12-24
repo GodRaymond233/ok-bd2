@@ -68,7 +68,13 @@ class Collector(SkillExecutionMixin):
         battle_actions=BATTLE_ACTIONS,
         only_once: bool = False,
     ) -> CollectionResult:
-        """按顺序采集 ``cards``（默认剧情与角色卡）；单章模式在新完成一张卡带后停止。"""
+        """按顺序采集 ``cards``（默认剧情与角色卡）；单章模式在新完成一张卡带后停止。
+
+        @param cards Optional iterable of card specs; defaults to COLLECTABLE_CARDS.
+        @param battle_actions Enabled battle-area collection actions.
+        @param only_once Stop after newly completing a single cartridge.
+        @returns CollectionResult summarizing completion, depletion, or failure.
+        """
         self._completed_this_run = 0
         self._count_actions_seen.clear()
         self._last_summon_press = None
@@ -100,7 +106,10 @@ class Collector(SkillExecutionMixin):
                 )
 
     def scope_complete(self) -> bool:
-        """本次范围内的卡带（未找到的活动卡除外）是否都已按启用动作核验完成。"""
+        """本次范围内的卡带（未找到的活动卡除外）是否都已按启用动作核验完成。
+
+        @returns True when every present in-scope cartridge is verified complete.
+        """
         missing = {card.card_id for card in self.missing_cards}
         return all(
             self._card_complete(card)
@@ -295,6 +304,11 @@ class Collector(SkillExecutionMixin):
 
         调用前须加载 progress；每个消费动作先写入意图，再点击和结算。
         返回 None 表示整卡核验完成，CollectionResult 表达停止、额度或失败原因。
+
+        @param card Cartridge specification to collect.
+        @param card_retries Maximum retries when entering the cartridge menu.
+        @param battle_actions Enabled battle-area collection actions.
+        @returns None if verified complete, otherwise a CollectionResult describing outcome.
         """
         self._collection_target = None
         required_actions = collection_action_policy(battle_actions)
@@ -511,20 +525,20 @@ class Collector(SkillExecutionMixin):
             current = card.targets[0]
         self._status("采集进度", f"{card.card_id} 顺序=" + "→".join(t.title for t in order))
         observed_depleted = False
-        restarted = False
+        has_restarted = False
         index = 0
         while index < len(order):
             target = order[index]
             with self._navigation_escape_suppression(card, completed, required_actions):
                 arrived = self._go_to_collection_target(card, current, target)
             if arrived is not None and not arrived.success:
-                if restarted:
+                if has_restarted:
                     return CollectionResult(
                         False,
                         completed_submaps=self._completed_this_run,
                         message=f"{card.card_id}前往{target.title}失败：{arrived.message}",
                     ), observed_depleted
-                restarted = True
+                has_restarted = True
                 with self._navigation_escape_suppression(card, completed, required_actions):
                     reset = self.navigator.prepare_collection_main_area(
                         card.card_id, via_hunting_ground=True,

@@ -140,7 +140,13 @@ class TaskScheduleStore:
         return bool(record.get("ok"))
 
     def is_due(self, task_name: str, now: float | None = None, *, scope: str | None = None) -> bool:
-        """No record or an expired next_run means the task is due."""
+        """Check whether a task is eligible to run right now under its schedule.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @param scope Optional configuration scope; mismatched scope marks the task due.
+        @returns True when no record exists or ``next_run`` has elapsed (outside PVP closure).
+        """
         if task_name == "镜中之战" and pvp_settlement_end_ts(now) is not None:
             return False
         record = self._records.get(str(task_name), {})
@@ -152,7 +158,12 @@ class TaskScheduleStore:
         return next_run <= (time.time() if now is None else now)
 
     def backoff_remaining_minutes(self, task_name: str, now: float | None = None) -> float:
-        """Minutes until the task becomes due; 0 when it is due right now."""
+        """Return minutes until the task becomes due; 0 when it is due right now.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @returns Non-negative remaining wait time in minutes.
+        """
         next_run = self.next_run(task_name)
         if next_run is None:
             return 0.0
@@ -161,7 +172,14 @@ class TaskScheduleStore:
 
     def delay_after_record(self, task_name: str, ok: bool, history,
                            now: float | None = None) -> float | None:
-        """Schedule standalone and batch runs from the same completion evidence."""
+        """Schedule standalone and batch runs from the same completion evidence.
+
+        @param task_name Task display name.
+        @param ok Whether the recorded run succeeded.
+        @param history RunHistoryStore instance providing cycle completion and stages.
+        @param now Optional epoch timestamp override.
+        @returns Written next_run timestamp, or None when unscheduled.
+        """
         policy = None
         record = history.last_run(task_name) or {}
         if task_name == ACTIVITY_DAILY_NAME and not ok:
@@ -210,10 +228,14 @@ class TaskScheduleStore:
         *,
         scope: str | None = None,
     ) -> float | None:
-        """按成功周期或失败退避时间推迟任务，并保存下次运行时间。
+        """Postpone a task by its success cycle or failure backoff and persist next_run.
 
-        Returns the written next_run timestamp, or ``None`` when the task has
-        no schedule policy (unregistered tasks stay unscheduled).
+        @param task_name Task display name.
+        @param ok Whether the run succeeded.
+        @param now Optional epoch timestamp override.
+        @param policy Optional explicit SchedulePolicy overriding TASK_POLICIES.
+        @param scope Optional configuration scope saved on successful runs.
+        @returns Written next_run timestamp, or None when no schedule policy applies.
         """
         resolved = policy if policy is not None else policy_for(task_name)
         if resolved is None:
@@ -248,7 +270,12 @@ class TaskScheduleStore:
         return next_run
 
     def mark_due_now(self, task_name: str, now: float | None = None) -> float:
-        """将任务设为当前到期，在下一次调度检查时执行。"""
+        """Mark a task as immediately due for the next scheduler check.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @returns The written next_run epoch timestamp.
+        """
         moment = time.time() if now is None else now
         with self._lock:
             record = self._records.setdefault(str(task_name), {})

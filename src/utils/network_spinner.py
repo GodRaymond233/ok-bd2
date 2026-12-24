@@ -28,7 +28,11 @@ _COS, _SIN = np.cos(_ANGLES), np.sin(_ANGLES)
 
 
 def spinner_evidence(frame) -> tuple[float, float]:
-    """Return (ring coverage 0-1, centre-star contrast) at the fixed relative position."""
+    """Measure the request-in-flight spinner at the fixed screen-center position.
+
+    @param frame BGR game screenshot array.
+    @returns Tuple ``(ring_coverage, center_star_contrast)`` in ``(0..1, float)``.
+    """
     height, width = frame.shape[:2]
     scale = height / FHD_1080.height
     size = round(2 * _HALF * scale)
@@ -65,12 +69,23 @@ def spinner_evidence(frame) -> tuple[float, float]:
 
 
 def network_spinner_visible(frame) -> bool:
+    """Return whether the network request spinner passes ring and star thresholds.
+
+    @param frame BGR game screenshot array.
+    @returns ``True`` if the spinner is confidently visible.
+    """
     coverage, star = spinner_evidence(frame)
     return coverage >= RING_MIN_COVERAGE and star >= STAR_MIN_CONTRAST
 
 
 def wait_network_idle(capture, sleep, timeout=NETWORK_IDLE_TIMEOUT) -> bool | None:
-    """None: no spinner on the first frame. True: seen, then gone. False: still there."""
+    """Wait until an active network spinner clears across consecutive frames.
+
+    @param capture Callable returning the latest BGR screenshot.
+    @param sleep Callable sleeping between spinner checks.
+    @param timeout Maximum wait duration in seconds.
+    @returns ``None`` if no spinner initially, ``True`` once cleared, ``False`` on timeout.
+    """
     end_at = monotonic() + timeout
     if not network_spinner_visible(capture()):
         return None

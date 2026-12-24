@@ -271,7 +271,7 @@ class ActivityDailyTask(BaseBD2Task):
             cropped = self._region(view, STAGE_LIST, "活动关卡列表").stage_rows()
             rows.update({number: point for number, point in cropped.items() if number not in rows})
         if not rows and view.height < FHD_1080.height and view.stage_page:
-            boxes = self._quick_vision().ocr_boxes(
+            boxes = self._shared_vision().ocr_boxes(
                 view.frame, "活动关号放大", relative_roi=STAGE_LIST,
                 ocr_scale=2, target_height=0, minimum_threshold=.55,
             )
@@ -608,7 +608,7 @@ class ActivityDailyTask(BaseBD2Task):
         result = view.repeat_submission()
         if not result or view.height > 720:
             return result
-        boxes = self._quick_vision().ocr_boxes(
+        boxes = self._shared_vision().ocr_boxes(
             view.frame, "自动战斗费用", relative_roi=(.553, .742, .60, .785),
             ocr_scale=3, target_height=0, minimum_threshold=.55,
         )
@@ -758,7 +758,7 @@ class ActivityDailyTask(BaseBD2Task):
         deadline = monotonic() + max(60, 240 * amount + 60 - elapsed)
         previous = stable_since = unknown_since = None
         defeat_calm = 0
-        defeated = bool(evidence.get("defeated"))
+        is_defeated = bool(evidence.get("defeated"))
         while monotonic() < deadline and str(_activity_cycle()) == cycle:
             view = self._read_activity()
             words = " ".join(text for text, _ in view.labels)
@@ -769,44 +769,45 @@ class ActivityDailyTask(BaseBD2Task):
                                        require_fresh_target=True)
                 return self._stop("自动战斗资源提示，扣款仍待核对")
             progress = view.advance_progress
-            running = view.advancing
+            is_running = view.advancing
             if progress:
                 self.info_set("活动推关进度", f"{progress[0]} / {progress[1]}")
-            result = view.advance_result
+            advance_outcome = view.advance_result
             defeat_back = getattr(view, "advance_defeat", None)
-            defeat_fallback = (
-                not running and not defeat_back and (
+            is_defeat_fallback = (
+                not is_running and not defeat_back and (
                     view.find(DEFEAT_FALLBACK_PATTERN, DEFEAT_FALLBACK_TITLE)[1]
-                    or (not result and view.find("重新挑战", DEFEAT_FALLBACK_RETRY)[1])
+                    or (not advance_outcome and view.find("重新挑战", DEFEAT_FALLBACK_RETRY)[1])
                 )
             )
-            defeat_calm = defeat_calm + 1 if defeat_fallback else 0
+            defeat_calm = defeat_calm + 1 if is_defeat_fallback else 0
             if defeat_calm >= 2:
                 return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
-            if result or defeat_back:
+            if advance_outcome or defeat_back:
                 returned = self._return_from_advance_result(
                     view, evidence, cycle, step, mode, before, capacity, amount,
-                    result, defeat_back,
+                    advance_outcome, defeat_back,
                 )
                 if returned is None:
                     return False
                 view = returned
-                defeated = defeated or bool(defeat_back)
-                running = False
+                is_defeated = is_defeated or bool(defeat_back)
+                is_running = False
                 unknown_since = None
-            ap = self._read_stable_advance_ap(view, running, mode, capacity)
+            ap = self._read_stable_advance_ap(view, is_running, mode, capacity)
             now = monotonic()
             if ap and ap[1] == capacity and before - amount <= ap[0] <= before:
                 stable_since = stable_since if ap == previous else now
                 unknown_since = None
                 if now - stable_since >= 3:
                     return self._finalize_advance_ap(
-                        view, evidence, cycle, step, mode, before, capacity, amount, ap, defeated,
+                        view, evidence, cycle, step, mode, before, capacity, amount,
+                        ap, is_defeated,
                     )
             else:
                 stable_since = None
                 # Unknown recovery pages do not restart a full multi-battle timeout.
-                unknown_since = None if (running or view.loading) else (
+                unknown_since = None if (is_running or view.loading) else (
                     now if unknown_since is None else unknown_since
                 )
                 if unknown_since is not None and now - unknown_since >= 20:
@@ -951,6 +952,10 @@ class ActivityDailyTask(BaseBD2Task):
         return self._defer("挑战/普通 15、10、5 关均不可速战，未开启自动推关")
 
     def run(self):
+        """Run daily event quick battles (or auto-advance) and restore home.
+
+        @returns True when completed and home is confirmed, False otherwise.
+        """
         if not bool(self.config.get("启用", True)):
             return False
         completed = self._run_activity()

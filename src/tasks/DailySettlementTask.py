@@ -180,9 +180,11 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             **{key: value for key, value in self.default_config.items() if key not in ordered_keys},
         }
 
-    # ------------------------------------------------------------------ run
-
     def run(self):
+        """Run the unified 每日结算 workflow and return home on success.
+
+        @returns True when settlement completes or is already done, False otherwise.
+        """
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "每日结算已禁用。")
             return False
@@ -272,8 +274,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         if not self._one_click(balances, rice, torch, baseline):
             return False
         return self._return_home()
-
-    # -------------------------------------------------------------- reading
 
     def _ocr_threshold(self) -> float:
         return float(self.config.get("每日结算 OCR 阈值", 0.5))
@@ -413,8 +413,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         )
         self.info_set("每日结算页面", "是" if view else "否")
         return view
-
-    # ----------------------------------------------------------------- rice
 
     def _top(self, view):
         if view.settlement_page and not (view.row(ROW_HUNT) and view.row(ROW_HUNT)[1] < 0.19):
@@ -935,8 +933,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         self._close_settings(self._read(), False)
         return self._plan_error(f"未能确认 {row} 已解锁的目标与难度")
 
-    # ------------------------------------------------------------- one click
-
     def _counts(self, view):
         return {
             row: (0 if view.row_state(row) in ("done", "locked") else view.row_count(row))
@@ -1232,8 +1228,6 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 self._record("not_executed", data)
                 return "retry"
         return self._stop("尚未确认提交结果，稍后会自动复核")
-
-    # ----------------------------------------------------------------- exit
 
     def _return_home(self) -> bool:
         def leave():

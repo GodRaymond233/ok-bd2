@@ -177,7 +177,7 @@ class OcrUtilsTest(unittest.TestCase):
                     _passes=Mock(),
                     _crop_relative=crop_relative,
                 )
-                task._quick_vision = lambda: Vision(task)
+                task._shared_vision = lambda: Vision(task)
                 task._ocr_labels = TaskVisionMixin._ocr_labels.__get__(task)
                 task._home_p95_threshold = lambda: 185.0
                 with self.assertRaises(TaskDisabledException):

@@ -153,9 +153,9 @@ class SkillFeedbackObservation:
     keyword: str = ""
 
 
-# The counter is positioned relative to the icon on the live client. Keeping
-# a fixed 1920x1080 ROI here can miss it after UI scaling or when the skill
-# row shifts, so all limited-action counters use the current match geometry.
+# Primary counter reads use calibrated relative HUD ROIs on the right-hand skill
+# ring, falling back to a secondary 720p-safe strip or the matched icon geometry
+# when resolution scaling shifts the slash glyph.
 SEARCH_ACTION = SkillAction(
     "探查",
     SEARCH_ICON,

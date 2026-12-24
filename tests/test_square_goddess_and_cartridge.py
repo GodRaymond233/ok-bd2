@@ -56,8 +56,8 @@ class CartridgeFixtureTest(unittest.TestCase):
             ([True, InputTargetChanged()], True, 1),
         ):
             task = square_task()
-            task._quick_vision = Mock()
-            task._quick_vision.return_value.ocr_boxes.return_value = []
+            task._shared_vision = Mock()
+            task._shared_vision.return_value.ocr_boxes.return_value = []
             task.capture_frame = Mock(side_effect=[home, fresh, fresh, fresh])
             task._frame_confirms_home = Mock(side_effect=[True, still_home])
             task._save_flow_diagnostic = Mock()

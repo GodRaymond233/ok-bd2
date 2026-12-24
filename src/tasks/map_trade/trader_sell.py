@@ -137,6 +137,10 @@ class SellFlowMixin:
         self._publish_sale_results()
 
     def run_sell(self) -> SaleResult:
+        """Execute the daily sale flow according to the active price calendar.
+
+        @returns SaleResult indicating overall success and whether nothing was sold.
+        """
         self._reset_sale_results()
         try:
             success = self._run_sell()
@@ -226,6 +230,10 @@ class SellFlowMixin:
         return False
 
     def sell_max_price_items(self) -> bool:
+        """Sell all eligible 120% peak-price items resolved from the active calendar.
+
+        @returns True when all eligible entries succeeded or none were sellable.
+        """
         entries = self._sale_entries_override
         if entries is None:
             self._reset_sale_results()

@@ -182,6 +182,8 @@ class DailyBatchTask(BaseTask):
 
         The UI distinguishes unverified background battles from depleted cocktails,
         seasonal settlement and ordinary scheduling skips until the next run.
+
+        @returns Copy of the mapping from child config key to skip reason details.
         """
         # dict() copies in one step, so the executor thread adding a reason mid-copy
         # cannot break the API thread's iteration.
@@ -195,6 +197,9 @@ class DailyBatchTask(BaseTask):
         （do_start 异步失败、设备无法就绪）时 run() 不会执行、请求无法被
         消费，过期后自动作废，避免残留的「仅执行今日未完成」被之后的
         手动点击静默继承。
+
+        @param run_mode One of ``RUN_MODE_ALL`` or ``RUN_MODE_INCOMPLETE``.
+        @raises ValueError When ``run_mode`` is unsupported.
         """
         self._requested_run_mode = self._validate_run_mode(run_mode)
         self._requested_run_mode_deadline = (
@@ -247,6 +252,11 @@ class DailyBatchTask(BaseTask):
 
     @observe_run
     def run(self, run_mode: str | None = None):
+        """Execute enabled daily batch children in fixed safe order.
+
+        @param run_mode Optional override (``"all"`` or ``"incomplete"``).
+        @returns True when the batch finishes without fatal child failure.
+        """
         run_mode = self._take_run_mode(run_mode)
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "一键完成日常已禁用。")

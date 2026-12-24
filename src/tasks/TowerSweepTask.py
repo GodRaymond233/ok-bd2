@@ -170,6 +170,9 @@ class TowerSweepTask(CartridgeChallengeTask):
         return None
 
     def _set_sweep_count(self, limit, keys):
+        # 速刷弹窗没有直接输入场次的文本框，且 MAX 锚定当前持有钥匙数；
+        # 因此先点 MAX 接近目标，再按「预留救赎钥匙」和「单次速刷上限」逐步点减号并
+        # 逐帧回读确认，防止多刷消耗预留钥匙。
         count = self._read_sweep_count()
         if count is None or count > keys:
             return None
@@ -195,6 +198,10 @@ class TowerSweepTask(CartridgeChallengeTask):
         return None
 
     def run(self):
+        """Enter Tower of Salvation and sweep the highest cleared level.
+
+        @returns True when sweep finishes or is skipped cleanly, False on failure.
+        """
         day = str(run_history.day_start_ts())
         step = f"快速战斗:{day}"
         prior = run_history.read_stage(self, step)

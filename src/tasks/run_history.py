@@ -241,7 +241,13 @@ class RunHistoryStore:
                 os.unlink(temporary)
 
     def stage(self, owner: str, step: str) -> dict:
-        """Read durable work evidence; unknown storage must never authorize spending."""
+        """Read durable work evidence; unknown storage must never authorize spending.
+
+        @param owner Task owner identifier (typically the task class name).
+        @param step Stage step key within the owner namespace.
+        @returns Deep copy of the stage record dict, or empty dict when absent.
+        @raises RuntimeError If the stage store or target record is corrupt/invalid.
+        """
         with self._lock:
             if self._stage_error:
                 raise RuntimeError("任务阶段记录损坏，停止消费，请先核对运行记录")
@@ -258,6 +264,17 @@ class RunHistoryStore:
             return copy.deepcopy(value)
 
     def save_stage(self, owner: str, step: str, state: str, scope: str, evidence=None) -> None:
+        """Atomically persist a durable stage state record.
+
+        @param owner Task owner identifier.
+        @param step Stage step key.
+        @param state One of ``done``, ``pending``, or ``deferred``.
+        @param scope Cycle/config scope string governing completion validity.
+        @param evidence Optional JSON-serializable evidence payload.
+        @returns None.
+        @raises ValueError If ``state`` is not an allowed stage state.
+        @raises RuntimeError If reading the current store or saving fails.
+        """
         if state not in {"done", "pending", "deferred"}:
             raise ValueError(state)
         with self._lock:
@@ -278,7 +295,14 @@ class RunHistoryStore:
                     if key.startswith(prefix) and self.stage(owner, key).get("state") == "pending"}
 
     def retire_stages(self, owner: str, expected: dict[str, dict], reason: str) -> None:
-        """Atomically retain unresolved evidence and remove only unchanged pending records."""
+        """Atomically retain unresolved evidence and remove only unchanged pending records.
+
+        @param owner Task owner identifier.
+        @param expected Snapshot mapping of step keys to pending records to retire.
+        @param reason Human-readable archival reason recorded alongside retired items.
+        @returns None.
+        @raises RuntimeError If any target record changed or saving fails.
+        """
         if not expected:
             return
         with self._lock:
@@ -314,6 +338,13 @@ class RunHistoryStore:
 
     def is_completed_today(self, task_name: str, now: float | None = None,
                            *, scope: str | None = None) -> bool:
+        """Check whether a task finished within its current daily refresh cycle.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @param scope Optional configuration scope required to match completion.
+        @returns True if the task counts as completed for today's cycle.
+        """
         record = self.last_run(task_name)
         if not record or (scope is not None and record.get("completion_scope", scope) != scope):
             return False
@@ -358,6 +389,13 @@ class RunHistoryStore:
         *,
         scope: str | None = None,
     ) -> bool:
+        """Check whether a task finished within its current weekly refresh cycle.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @param scope Optional configuration scope required to match completion.
+        @returns True if the task counts as completed for this week's cycle.
+        """
         record = self.last_run(task_name)
         if not record or (scope is not None and record.get("completion_scope", scope) != scope):
             return False
@@ -372,7 +410,13 @@ class RunHistoryStore:
 
     def is_completed(self, task_name: str, now: float | None = None,
                      *, scope: str | None = None) -> bool:
-        """Whether the task is complete for its current daily or weekly cycle."""
+        """Check whether a task is complete for its current daily or weekly cycle.
+
+        @param task_name Task display name.
+        @param now Optional epoch timestamp override.
+        @param scope Optional configuration scope required to match completion.
+        @returns True when the task satisfies its active completion window.
+        """
         return self.is_completed_today(task_name, now=now, scope=scope) or (
             task_name == "每周跑图"
             and self.is_completed_this_week(task_name, now=now, scope=scope)
@@ -393,6 +437,14 @@ class RunHistoryStore:
         ``skipped`` keeps a run that did nothing in the history so the UI can say
         「已跳过」, without advancing ``completed``: 免费鲜血鸡尾酒耗尽、赛季结算
         都不算今日完成。
+
+        @param task Task instance with ``name`` and optional info/start_time.
+        @param finished Optional completion epoch timestamp; defaults to now.
+        @param started Optional start epoch timestamp for duration calculation.
+        @param ok Explicit success override; inferred from task info when None.
+        @param status Explicit status message override.
+        @param skipped When True, record the run without advancing ``completed``.
+        @returns None.
         """
         if task is None or not getattr(task, "name", None):
             return

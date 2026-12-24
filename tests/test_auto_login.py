@@ -115,8 +115,8 @@ class AutoLoginTest(unittest.TestCase):
                 self.assertEqual(2, task.capture_frame.call_count)
                 self.assertEqual(2, task.operate_click.call_count)
                 self.assertEqual("downloading" if download else "waiting_loading", task._state)
-                self.assertIsNone(task._esc_home_wait_since)
-                self.assertEqual(0, task._esc_home_attempts)
+                self.assertIsNone(task._return_home_wait_since)
+                self.assertEqual(0, task._return_home_attempts)
 
     def test_complete_window_changes_reset_each_login_state_but_dropouts_do_not(self):
         for state in ("clearing", "waiting_loading", "modal_stuck", "waiting", "done"):
@@ -129,7 +129,7 @@ class AutoLoginTest(unittest.TestCase):
                 task.executor.device_manager = SimpleNamespace(hwnd_window=window)
                 task._sync_session_window()
                 self.assertEqual((1, 2), task._session_window)
-                task._esc_home_wait_since = 10
+                task._return_home_wait_since = 10
                 task._auto_return_home_cooldown_until = 999
                 task._known_popup_attempts = {"old": 4}
                 task._login_retry_not_before = 99999999999
@@ -141,18 +141,18 @@ class AutoLoginTest(unittest.TestCase):
                 self.assertTrue(task.should_trigger())
                 self.assertEqual("waiting", task._state)
                 self.assertEqual((3, 4), task._session_window)
-                self.assertIsNone(task._esc_home_wait_since)
+                self.assertIsNone(task._return_home_wait_since)
                 self.assertEqual(0, task._auto_return_home_cooldown_until)
                 self.assertEqual({}, task._known_popup_attempts)
                 self.assertEqual(0, task._login_retry_not_before)
         task = self._task()
-        task._state, task._enabled, task._esc_home_attempts = "clearing", False, 3
+        task._state, task._enabled, task._return_home_attempts = "clearing", False, 3
         task.ensure_capture = Mock()
         task.executor.interaction = SimpleNamespace(on_run=Mock())
         task.executor.enqueue_onetime_task = Mock()
         task.enable()
         self.assertEqual("waiting", task._state)
-        self.assertEqual(0, task._esc_home_attempts)
+        self.assertEqual(0, task._return_home_attempts)
 
     def test_title_requires_both_signals_in_their_regions_across_resolutions(self):
         directory = Path(__file__).parent / "fixtures" / "auto_login"
@@ -198,11 +198,11 @@ class AutoLoginTest(unittest.TestCase):
                 task.dismiss_home_announcement.assert_not_called()
                 task.auto_return_main_home.assert_not_called()
         task = self._task()
-        task._esc_home_wait_since = 1
+        task._return_home_wait_since = 1
         task.auto_return_main_home = Mock()
         with patch("src.tasks.trigger.AutoLoginTask.title_boot_screen", return_value=True):
             task.run()
-        self.assertIsNone(task._esc_home_wait_since)
+        self.assertIsNone(task._return_home_wait_since)
         task.auto_return_main_home.assert_not_called()
 
     def test_update_download_requires_context_and_a_paired_button(self):
@@ -385,7 +385,7 @@ class AutoLoginTest(unittest.TestCase):
             with self.subTest(size=(width, height)):
                 task = self._task()
                 del task._read_home_confirmation_signals
-                task._quick_vision = lambda: SimpleNamespace(ocr_text=ocr_text)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=ocr_text)
                 task.operate_click = Mock()
                 task.mark_logged_in = Mock()
                 popup = np.full((height, width, 3), 55, np.uint8)

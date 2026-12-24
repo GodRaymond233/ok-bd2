@@ -228,6 +228,11 @@ class ProgressStore:
             self._lock_file = None
 
     def load(self) -> ProgressState:
+        """Load the progress ledger, applying weekly/daily rollover and schema migrations.
+
+        @returns Loaded and normalized progress state for the active cycle.
+        @raises RuntimeError If the ledger schema is newer/unsupported or epoch records are corrupt.
+        """
         now = self.now_provider()
         week = weekly_cycle_key(now)
         day = daily_cycle_key(now)
@@ -588,7 +593,7 @@ class ProgressStore:
         action = str(record.get("action", ""))
         canonical = "|".join((record_daily, card_id, role, action))
         state = str(record.get("state", record.get("status", "")))
-        valid = (
+        is_valid = (
             bool(record_daily)
             and card_id in VALID_CARD_IDS
             and role in VALID_MAP_ROLE_NAMES
@@ -601,7 +606,7 @@ class ProgressStore:
             )
             and (daily_key is None or record_daily == daily_key)
         )
-        if not valid:
+        if not is_valid:
             quarantined = dict(record)
             quarantined["state"] = CollectionActionState.ARCHIVED.value
             quarantined["status"] = CollectionActionState.ARCHIVED.value
@@ -719,6 +724,11 @@ class ProgressStore:
         )
 
     def save(self) -> None:
+        """Atomically persist the current in-memory ledger state to disk.
+
+        @returns None. Does nothing when no state has been loaded yet.
+        @raises OSError If atomic persistence fails.
+        """
         if self.state is None:
             return
         if self.state.depleted_requirements is not None:
@@ -1111,6 +1121,12 @@ class ProgressStore:
         )
 
     def can_reserve_action(self, action: str, amount: int = 1) -> bool:
+        """Check whether the daily budget can safely reserve ``amount`` more casts.
+
+        @param action Collection action name or alias.
+        @param amount Number of casts to reserve.
+        @returns True when the action limit is unknown or has enough remaining headroom.
+        """
         action_name = self._action_name(action)
         if action_name not in VALID_ACTION_NAMES:
             return False
@@ -1536,17 +1552,11 @@ class ProgressStore:
         Records the snapshot already offered a delta chance stay on the
         delta path, keeping one consumed unit per settlement.
 
-        Args:
-            action: The collection action whose pending records are reconciled.
-            observed: A trusted absolute (used, limit) count, or None if unknown.
-            confirmed_limit: Stable ordinary and bordered OCR agree on capacity.
-
-        Returns:
-            The number of records settled. Zero also covers rejected evidence.
-            Accepted evidence and resulting settlements are persisted before return.
-
-        Raises:
-            OSError: Saving the updated count or settlement records fails.
+        @param action The collection action whose pending records are reconciled.
+        @param observed A trusted absolute (used, limit) count, or None if unknown.
+        @param confirmed_limit Stable ordinary and bordered OCR agree on capacity.
+        @returns Number of records settled (0 also covers rejected evidence).
+        @raises OSError Saving the updated count or settlement records fails.
         """
 
         state = self._require_state()
@@ -1574,6 +1584,9 @@ class ProgressStore:
         trusted_base = min(baselines, default=lower_bound) if previous is None else previous[0]
         positive_delta = max(0, used - trusted_base)
         state.observed_counts[action_name] = (used, observed_limit)
+        # 先按区间可行性（EDF 覆盖）回收已被旧可信快照吞掉的延迟本地完成记录，
+        # 再按本次真实 HUD 差值 (positive_delta) 逐条结算剩余 pending；两阶段
+        # 都遵守「一次真实计数增长最多对应一条记录」，防止多条未决记录重复认领。
         settled = self._settle_covered_pending(action_name, pending_records, previous)
         settled += self._settle_pending_by_delta(
             pending_records,
@@ -1706,6 +1719,9 @@ class ProgressStore:
             baseline_used = self._record_baseline_used(record)
             if baseline_used is None or baseline_used >= previous[0]:
                 continue
+            # 将当前记录与当日同周期已结算记录的 [baseline+1, observed] 区间一起
+            # 做 EDF 可行性匹配，只有能为每条记录分配互不重叠的真实消耗计数单元时才放行，
+            # 避免单次 HUD 增长被两条未决记录重复认领。
             claims = self._covered_pending_claims(action_name, record, previous, baseline_used)
             if not self._claims_can_fit(claims):
                 continue
@@ -1888,6 +1904,11 @@ class ProgressStore:
         return changed
 
     def mark_depleted_today(self, requirements: dict[str, int] | None = None) -> None:
+        """Record that daily collection budget could not satisfy required casts.
+
+        @param requirements Action -> required cast count; None marks an unexplained stop.
+        @returns None.
+        """
         state = self._require_state()
         if not requirements:
             state.depleted_requirements = None
@@ -1949,6 +1970,11 @@ class ProgressStore:
         return str(recipe) in self._require_state().completed_cooking_recipes
 
     def should_rebuild_favorites(self, every_run: bool = False) -> bool:
+        """Check whether shop favorite cartridges need to be rebuilt.
+
+        @param every_run Force rebuilding regardless of weekly completion state.
+        @returns True when forced, week rolled over, or favorite set is incomplete.
+        """
         state = self._require_state()
         return (
             every_run
@@ -1961,6 +1987,12 @@ class ProgressStore:
         every_run: bool = False,
         recipes: list[str] | tuple[str, ...] | None = None,
     ) -> bool:
+        """Check whether any selected cooking recipe still needs to run this week.
+
+        @param every_run Force cooking even when recipes are already recorded complete.
+        @param recipes Recipe names to inspect; None uses DEFAULT_RECIPES.
+        @returns True if at least one selected recipe should be cooked.
+        """
         state = self._require_state()
         selected = tuple(DEFAULT_RECIPES if recipes is None else recipes)
         if not selected:

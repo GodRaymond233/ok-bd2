@@ -274,12 +274,30 @@ class BaseBD2Task(BaseTask):
         return fallback
 
     def cfg_bool(self, key: str, default: bool = False) -> bool:
+        """Read a boolean setting from task config with default_config fallback.
+
+        @param key Configuration key name.
+        @param default Fallback value when the key is absent.
+        @returns Boolean configuration value.
+        """
         return bool(self._cfg_value(key, default))
 
     def cfg_int(self, key: str, default: int = 0) -> int:
+        """Read an integer setting from task config with default_config fallback.
+
+        @param key Configuration key name.
+        @param default Fallback value when the key is absent.
+        @returns Integer configuration value.
+        """
         return int(self._cfg_value(key, default))
 
     def cfg_float(self, key: str, default: float = 0.0) -> float:
+        """Read a floating-point setting from task config with default_config fallback.
+
+        @param key Configuration key name.
+        @param default Fallback value when the key is absent.
+        @returns Float configuration value.
+        """
         return float(self._cfg_value(key, default))
 
     def _resolve_ocr_threshold(
@@ -364,6 +382,13 @@ class BaseBD2Task(BaseTask):
         return str(capture_method) if capture_method is not None else "<none>"
 
     def capture_frame(self, screenshot_name: str | None = None):
+        """Capture one frame under a stable game window and input context.
+
+        @param screenshot_name Optional file stem under ``probe_outputs`` to save the frame.
+        @returns Captured BGR/BGRA frame array.
+        @raises FrameContextUnstable When the window/input context keeps changing during capture.
+        @raises GameFrameUnavailable When capture returns ``None`` (e.g., undersized client window).
+        """
         for _attempt in range(3):
             self._ensure_input_desktop()
             context = self._input_target_context()
@@ -552,7 +577,10 @@ class BaseBD2Task(BaseTask):
             _BACKGROUND_HOME_TASK.reset(token)
 
     def finish_gameplay_at_home(self) -> bool:
-        """Try to restore home without rewriting the completed task's result."""
+        """Try to restore home without rewriting the completed task's result.
+
+        @returns True when already home, disabled, or home recovery succeeds.
+        """
         if not self.return_home_after_run or not bool(self.config.get("启用", True)):
             return True
         return self.recover_daily_home()
@@ -708,6 +736,9 @@ class BaseBD2Task(BaseTask):
         - 其他非主页页面优先用房子按钮图像识别，OCR ``H`` 仅作辅助；也可命中左上角
           “返回”模板。证据不足时安全停止，绝不盲点。
         - 重试过程只记普通日志；失败后进入冷却，避免连续弹系统提示。
+
+        @param notify_failure Whether to emit a user notification on failure.
+        @returns True when the main home screen is confirmed, False otherwise.
         """
         remaining = self.auto_return_home_cooldown_remaining()
         if remaining > 0:
@@ -911,7 +942,7 @@ class BaseBD2Task(BaseTask):
         threshold = self._home_p95_threshold()
         if (0 < hits < HOME_LEFT_COLUMN_REQUIRED_HITS and frame.shape[0] <= HD_720.height
                 and brightness < threshold and home_gacha_ocr_matches(gacha)):
-            left = self._quick_vision().ocr_text(
+            left = self._shared_vision().ocr_text(
                 frame, "返回主页收尾 左列复读", relative_roi=HOME_LEFT_COLUMN_OCR_RELATIVE_ROI,
                 ocr_scale=2.0,
             )
@@ -925,7 +956,9 @@ class BaseBD2Task(BaseTask):
         bbox = modal_panel_bbox(frame)
         if bbox is None or home_left_column_p95_brightness(frame, bbox) >= threshold:
             return None
-        _, update_notice, advertisement = read_home_announcement(frame, self._quick_vision(), gacha)
+        _, update_notice, advertisement = read_home_announcement(
+            frame, self._shared_vision(), gacha
+        )
         if not (update_notice or advertisement):
             return None
         close = self._home_modal_close_target(
@@ -1236,7 +1269,7 @@ class BaseBD2Task(BaseTask):
 
         frame_h, frame_w = frame.shape[:2]
         try:
-            boxes = self._quick_vision().ocr_boxes(
+            boxes = self._shared_vision().ocr_boxes(
                 frame,
                 f"{context} 弹窗按钮",
                 target_height=720,
@@ -1249,7 +1282,7 @@ class BaseBD2Task(BaseTask):
 
         kind = home_popup_kind(normalize_ocr_text(" ".join(box.name for box in boxes)))
         if kind:
-            _, center_boxes = read_home_center(frame, self._quick_vision())
+            _, center_boxes = read_home_center(frame, self._shared_vision())
             return self._dismiss_known_home_popup(frame, center_boxes, context, kind)
         point = modal_cancel_point(boxes, frame_w, frame_h)
         if point is None:
@@ -1314,6 +1347,12 @@ class BaseBD2Task(BaseTask):
         固定清理点又落在左侧分类栏（只切换分类），所以旧逻辑会一直循环到超时。
         这里只在 OCR 明确读到 新闻／公告 标题或左侧分类时才点击，绝不盲点；
         返回点击达到重试上限后报告失败，由调用方处理。
+
+        @param frame Current game frame.
+        @param boxes Optional precomputed OCR boxes for the frame.
+        @param ocr_text Optional precomputed full-frame OCR text.
+        @param context Caller label used in logs and status updates.
+        @returns True when a news/announcement page was detected and handled or throttled.
         """
         width = height = 0
         if frame is not None:
@@ -1413,15 +1452,15 @@ class BaseBD2Task(BaseTask):
     def quick_switch_panel(self):
         from src.tasks.quick_switch_panel import QuickSwitchPanel
 
-        return QuickSwitchPanel(self, self._quick_vision())
+        return QuickSwitchPanel(self, self._shared_vision())
 
-    def _quick_vision(self):
+    def _shared_vision(self):
         from src.tasks.map_trade.vision import Vision
 
-        vision = getattr(self, "_quick_hunt_vision", None)
+        vision = getattr(self, "_vision_helper", None)
         if vision is None:
             vision = Vision(self)
-            self._quick_hunt_vision = vision
+            self._vision_helper = vision
         return vision
 
     def _read_home_confirmation_signals(self, frame, ocr_name: str):
@@ -1429,7 +1468,7 @@ class BaseBD2Task(BaseTask):
         pending = getattr(self, "_pending_home_pvp_result", None)
         verifying = bool(getattr(self, "_known_popup_attempts", None)) or pending is not None
         signals = read_home_signals(
-            frame, self._quick_vision(), self._home_p95_threshold(), ocr_name, self.info_set,
+            frame, self._shared_vision(), self._home_p95_threshold(), ocr_name, self.info_set,
             check_center=getattr(self, "_check_home_center", False) or verifying,
             center_sample=center,
         )
@@ -1593,6 +1632,25 @@ class BaseBD2Task(BaseTask):
         retry_target=None,
         retry_guard=None,
     ) -> Any:
+        """Send a guarded mouse click using the active interaction mode.
+
+        @param x Client pixel X, relative X (0-1), or OCR ``Box``/list.
+        @param y Client pixel Y or relative Y (0-1) when ``x`` is numeric.
+        @param restore_cursor Whether to restore the host cursor after foreground clicks.
+        @param name Human-readable label for logs.
+        @param interval Optional per-action cooldown in seconds.
+        @param down_time Mouse button hold duration in seconds.
+        @param after_sleep Post-click sleep duration in seconds.
+        @param key Mouse button name (defaults to ``"left"``).
+        @param hcenter Whether to center horizontally when clicking a box.
+        @param vcenter Whether to center vertically when clicking a box.
+        @param action_name Key used to track ``interval`` throttling.
+        @param require_fresh_target Require unchanged window/input context before sending.
+        @param retry_target Optional callable returning a refreshed ``(x, y)`` target.
+        @param retry_guard Optional predicate checked before retrying an unsent click.
+        @returns Underlying click result, or ``False`` when throttled by ``interval``.
+        @raises InputTargetChanged When the target context changes before the click is dispatched.
+        """
         action_name = action_name or "operate_click"
         if not self._check_action_interval(action_name, interval):
             return False
@@ -1814,7 +1872,13 @@ class BaseBD2Task(BaseTask):
         duration: float = 0.7,
         after_sleep: float = 0.0,
     ) -> None:
-        """Drag in the selected mouse mode."""
+        """Drag between two client-pixel coordinates in the selected mouse mode.
+
+        @param start Starting ``(x, y)`` client-pixel coordinate.
+        @param end Ending ``(x, y)`` client-pixel coordinate.
+        @param duration Drag duration in seconds.
+        @param after_sleep Post-drag sleep duration in seconds.
+        """
 
         interaction = getattr(self.executor, "interaction", None)
         if isinstance(interaction, ChildSessionInteraction):
@@ -1844,7 +1908,15 @@ class BaseBD2Task(BaseTask):
         interval: float = 0.1,
         after_sleep: float = 0.0,
     ) -> None:
-        """Send mouse-wheel events at a relative client point in the selected mode."""
+        """Send mouse-wheel events at a relative client point in the selected mode.
+
+        @param relative_point Normalized ``(x, y)`` coordinate in ``[0, 1]``.
+        @param scroll_amount Wheel delta per event (positive up, negative down).
+        @param count Number of wheel events to send.
+        @param interval Delay in seconds between consecutive wheel events.
+        @param after_sleep Post-scroll sleep duration in seconds.
+        @raises RuntimeError When the active interaction backend lacks ``scroll``.
+        """
 
         frame = self.capture_frame()
         height, width = frame.shape[:2]
@@ -1897,7 +1969,7 @@ class BaseBD2Task(BaseTask):
         if confirmed or frame is None:
             self._update_notice_clicks = 0
             return False
-        vision = self._quick_vision()
+        vision = self._shared_vision()
         sample = getattr(self, "_home_center_sample", None)
         if sample and sample[0]() is frame:
             notice, boxes = sample[1]
@@ -2052,7 +2124,17 @@ class BaseBD2Task(BaseTask):
         *, recover: bool = True, exit_scene=None, max_clicks: int = 1,
         retry_interval: float = 0.0,
     ) -> bool:
-        """Acquire home. A scene exit must identify its own control on the supplied frame."""
+        """Acquire home. A scene exit must identify its own control on the supplied frame.
+
+        @param name Context label used for OCR naming and status updates.
+        @param interval Poll interval in seconds.
+        @param timeout Optional override for ``主页确认等待秒数``.
+        @param recover Whether to invoke ``recover_daily_home`` if confirmation times out.
+        @param exit_scene Optional callback receiving a frame to exit the current scene.
+        @param max_clicks Maximum number of ``exit_scene`` invocations.
+        @param retry_interval Minimum seconds between ``exit_scene`` invocations.
+        @returns True when the home screen is confirmed, False otherwise.
+        """
         if timeout is None:
             timeout = float(self.config.get("主页确认等待秒数", 10.0))
         deadline = self._active_time(monotonic) + max(0.0, timeout)
@@ -2315,7 +2397,7 @@ class BaseBD2Task(BaseTask):
             raise RuntimeError("最近卡带入口未确认干净主页，停止切换。")
         result = self._match_recent_pvp_cartridge(frame)
         boxes = []
-        vision = self._quick_vision()
+        vision = self._shared_vision()
         for roi in ((.70, .82, .99, .99), BACKGROUND_INDICATOR_ROI):
             boxes.extend(vision.ocr_boxes(frame, "主页后台战斗", relative_roi=roi, ocr_scale=2))
         h, w = frame.shape[:2]

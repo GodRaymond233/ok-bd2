@@ -34,7 +34,11 @@ def _china_time(now: datetime) -> datetime:
 
 
 def sale_price_calendar_date(now: datetime) -> date:
-    """Return the sale-table date; the next day's prices start at 23:00 UTC+8."""
+    """Return the active sale-table date; next day's prices begin at 23:00 UTC+8.
+
+    @param now Current timestamp (naive values are treated as Beijing time).
+    @returns Calendar date whose sale-price entries apply.
+    """
 
     localized = _china_time(now)
     if localized.hour >= SALE_PRICE_REFRESH_HOUR:
@@ -43,7 +47,11 @@ def sale_price_calendar_date(now: datetime) -> date:
 
 
 def purchase_stock_date(now: datetime) -> date:
-    """Return the active purchase-stock date; new stock starts at 08:00 UTC+8."""
+    """Return the active purchase-stock date; new stock begins at 08:00 UTC+8.
+
+    @param now Current timestamp (naive values are treated as Beijing time).
+    @returns Purchase stock cycle date.
+    """
 
     localized = _china_time(now)
     if localized.hour < PURCHASE_STOCK_REFRESH_HOUR:
@@ -83,6 +91,13 @@ class LoadedCalendar:
 
 
 def parse_calendar_payload(payload: str | bytes | dict, source: str = "payload") -> LoadedCalendar:
+    """Validate and parse a JSON price-calendar payload covering days 1-31.
+
+    @param payload Raw JSON bytes, JSON string, or decoded mapping.
+    @param source Human-readable origin label recorded on the loaded calendar.
+    @returns Validated LoadedCalendar instance.
+    @raises ValueError If schema version, timezone, dates, or entries are invalid.
+    """
     if isinstance(payload, bytes):
         payload = payload.decode("utf-8")
     if isinstance(payload, str):
@@ -211,6 +226,15 @@ class PriceCalendarClient:
         use_bundled: bool = True,
         market_date: date | None = None,
     ) -> LoadedCalendar:
+        """Load the trade price calendar from bundled, manual, online, or cached sources.
+
+        @param use_online Attempt configured online calendar sources when bundled is disabled.
+        @param manual_text Manual calendar definition used when both bundled and online are off.
+        @param use_bundled Prefer the packaged calendar matching ``market_date``.
+        @param market_date Optional sale-price date override for bundled history selection.
+        @returns Loaded and validated price calendar.
+        @raises RuntimeError If neither online sources nor a fresh local cache are available.
+        """
         if use_bundled:
             active_date = market_date or sale_price_calendar_date(self._now())
             path = self.bundled_path
@@ -255,10 +279,10 @@ class PriceCalendarClient:
                 continue
 
         cached = self._calendar_from_envelope(cached_envelope)
-        cache_expired = _cache_is_expired(cached_envelope, now)
-        if cached is not None and not cache_expired:
+        is_cache_expired = _cache_is_expired(cached_envelope, now)
+        if cached is not None and not is_cache_expired:
             return cached
-        if cached_envelope is not None and cache_expired:
+        if cached_envelope is not None and is_cache_expired:
             raise RuntimeError("在线价表不可用，本地缓存已过期")
         raise RuntimeError("在线价表和本地缓存均不可用")
 

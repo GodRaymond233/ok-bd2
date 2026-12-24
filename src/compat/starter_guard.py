@@ -86,9 +86,11 @@ def starter_preflight_warning(env: dict[str, str] | None = None) -> str | None:
 
 
 def enable_starter_launch_guard() -> None:
-    """Keep game startup pending while the official launcher is updating.
+    """Patch ``StartController`` to keep startup pending while the launcher updates.
 
-    The desktop service reports the waiting state through ``starter_wait_status``.
+    The native client observes waiting status updates through ``starter_wait_status``.
+
+    @returns None.
     """
     start_controller = import_module("ok.core.start_controller")
     if os.name == "nt":
@@ -96,7 +98,7 @@ def enable_starter_launch_guard() -> None:
         try:
             import_module("ok.rotypes.roapi")
         except Exception as exc:
-            logger.warning(f"starter WinRT unavailable, will try PrintWindow: {exc}")
+            logger.warning(f"starter WinRT unavailable, will fall back to BitBlt: {exc}")
     _patch_stable_wait(start_controller)
     _patch_execute_preflight(start_controller)
     _patch_start_cancellation(start_controller)

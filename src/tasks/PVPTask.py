@@ -77,7 +77,7 @@ ENTRY_REFERENCE_WIDTH = QHD_1440.width
 ENTRY_REFERENCE_HEIGHT = QHD_1440.height
 # 参考系约定：*_SCREEN_* 常量与 *_CLICK_REFERENCE 由 _click_screen_reference /
 # _screen_reference_* 按 2560×1440（QHD_1440）归一；带 OCR_REFERENCE_ROI 且经
-# _mf_roi 消费的常量是 1280×720（HD_720）参考；其余 *_REFERENCE_* 为 1920×1080。
+# _hd720_to_fhd_roi 消费的常量是 1280×720（HD_720）参考；其余 *_REFERENCE_* 为 1920×1080。
 PVP_RESULT_SCREEN_ROI = (932, 368, 699, 704)  # 2560×1440 参考
 PVP_RESULT_CLOSE_SCREEN_POINT = (1585, 410)  # 2560×1440 参考
 PVP_FAILURE_LEAVE_REFERENCE_ROI = (696, 952, 535, 87)  # 1920×1080 参考
@@ -245,6 +245,10 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         )
 
     def run(self):
+        """Run Mirror Wars (PVP) using background or foreground battle flow.
+
+        @returns True when finished, disabled, or safely deferred, False on failure.
+        """
         if not bool(self.config.get("启用", True)):
             self.info_set("状态", "镜中之战已禁用。")
             self.log_info("镜中之战已禁用。")
@@ -476,7 +480,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         return "done" if self.background_pvp_verified() else "pending"
 
     def _read_background_indicator(self, frame):
-        vision = self._quick_vision()
+        vision = self._shared_vision()
         try:
             boxes = vision.ocr_boxes(
                 frame, "PVP 后台进度", relative_roi=BACKGROUND_INDICATOR_ROI,
@@ -590,7 +594,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             deadline = monotonic() + 6.0
             while monotonic() < deadline:
                 frame = self.capture_frame()
-                boxes = self._quick_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
+                boxes = self._shared_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
                 text = normalize_ocr_text(" ".join(box.name for box in boxes))
                 # A different background mode may rotate into the shared icon.
                 h, w = frame.shape[:2]
@@ -615,7 +619,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
                 fresh = self.capture_frame()
                 if fresh is None:
                     return False
-                fresh_boxes = self._quick_vision().ocr_boxes(
+                fresh_boxes = self._shared_vision().ocr_boxes(
                     fresh, "PVP 后台战报", target_height=1080,
                 )
                 fh, fw = fresh.shape[:2]
@@ -683,7 +687,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
                 home_frames = 0
             self.sleep(.4)
             frame = self.capture_frame()
-            boxes = self._quick_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
+            boxes = self._shared_vision().ocr_boxes(frame, "PVP 后台战报", target_height=1080)
             text = normalize_ocr_text(" ".join(box.name for box in boxes))
         if not closed:
             return "close_failed"
@@ -1164,7 +1168,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         return self._submit_auto_battle(multiplier)
 
     def _open_battle_menu(self):
-        menu_roi = self._mf_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI)
+        menu_roi = self._hd720_to_fhd_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI)
         # 2026-09 客户端改版把按钮热区收到图标/背板上（RPT-20260905-201103），
         # OCR 标签中心点击不再打开弹窗；先点校准图标位，未验证到弹窗再兜底
         # 标签中心。BUG-20260906-01：网络波动会整枪吞掉点击，两级各一枪仍
@@ -1327,7 +1331,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             battle_text = self._ocr_text(
                 frame,
                 name="PVP 战斗中",
-                roi=self._mf_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
+                roi=self._hd720_to_fhd_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
             )
             if self._matches_any(battle_text, [PVP_BATTLE_ONGOING_PATTERN]):
                 self.info_set("PVP 战斗中 OCR", battle_text)
@@ -1350,7 +1354,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             if now - started >= 3 and not self._allow_paid_cocktail():
                 menu = self._ocr_text(
                     frame, name="PVP 开战菜单复核",
-                    roi=self._mf_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI),
+                    roi=self._hd720_to_fhd_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI),
                 )
                 if "鲜血鸡尾酒" in normalize_ocr_text(menu):
                     button = self._ocr_text(
@@ -1416,7 +1420,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         return "free_ap_unavailable"
 
     def _leave_unstarted_battle(self) -> bool:
-        menu_roi = self._mf_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI)
+        menu_roi = self._hd720_to_fhd_roi(*PVP_AUTO_BATTLE_MENU_OCR_REFERENCE_ROI)
         cancel_roi = self._screen_reference_roi_to_reference_roi(PVP_AUTO_BATTLE_CANCEL_SCREEN_ROI)
         frame = self.capture_frame()
         for _ in range(2):
@@ -1529,7 +1533,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
                 [r"设置.*鲜血鸡尾酒.*消耗量|鲜血鸡尾酒.*消耗量"],
                 timeout=8.0,
                 name="PVP 倍率设置",
-                roi=self._mf_roi(*PVP_MULTIPLIER_SETTING_OCR_REFERENCE_ROI),
+                roi=self._hd720_to_fhd_roi(*PVP_MULTIPLIER_SETTING_OCR_REFERENCE_ROI),
             )
             if found:
                 return True
@@ -1588,7 +1592,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             [r"^(?:[1-9]|[1-3][0-9]|40)$"],
             timeout=0.8,
             name="PVP 倍率设置值",
-            roi=self._mf_roi(*PVP_MULTIPLIER_SETTING_VALUE_OCR_REFERENCE_ROI),
+            roi=self._hd720_to_fhd_roi(*PVP_MULTIPLIER_SETTING_VALUE_OCR_REFERENCE_ROI),
             normalize_multiplier=True,
         )
         return int(text) if found else None
@@ -1609,7 +1613,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
                 [r"设置.*鲜血鸡尾酒.*消耗量|鲜血鸡尾酒.*消耗量"],
                 timeout=1.0,
                 name="PVP 倍率设置",
-                roi=self._mf_roi(*PVP_MULTIPLIER_SETTING_OCR_REFERENCE_ROI),
+                roi=self._hd720_to_fhd_roi(*PVP_MULTIPLIER_SETTING_OCR_REFERENCE_ROI),
             )
             if not dialog_open:
                 break
@@ -1638,7 +1642,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             [rf"^{multiplier}$", rf"^{multiplier}倍$"],
             timeout=timeout,
             name="PVP 倍率",
-            roi=self._mf_roi(*PVP_MULTIPLIER_OCR_REFERENCE_ROI),
+            roi=self._hd720_to_fhd_roi(*PVP_MULTIPLIER_OCR_REFERENCE_ROI),
             normalize_multiplier=True,
         )
         self.info_set("PVP 倍率 OCR", text or "-")
@@ -1649,7 +1653,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             [rf"^{multiplier}$", rf"^{multiplier}倍$"],
             timeout=0.8,
             name="PVP 倍率设置值",
-            roi=self._mf_roi(*PVP_MULTIPLIER_SETTING_VALUE_OCR_REFERENCE_ROI),
+            roi=self._hd720_to_fhd_roi(*PVP_MULTIPLIER_SETTING_VALUE_OCR_REFERENCE_ROI),
             normalize_multiplier=True,
         )
         self.info_set("PVP 倍率 OCR", text or "-")
@@ -1667,7 +1671,7 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             extra_wait_patterns=[
                 (
                     PVP_BATTLE_ONGOING_PATTERN,
-                    self._mf_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
+                    self._hd720_to_fhd_roi(*PVP_BATTLE_ONGOING_OCR_REFERENCE_ROI),
                     "PVP 战斗中 OCR",
                 )
             ],
@@ -2275,16 +2279,16 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         return None
 
     @staticmethod
-    def _mf_point(x: int, y: int) -> tuple[int, int]:
+    def _hd720_to_fhd_point(x: int, y: int) -> tuple[int, int]:
         return (
             round(x * REFERENCE_WIDTH / HD720_REFERENCE_WIDTH),
             round(y * REFERENCE_HEIGHT / HD720_REFERENCE_HEIGHT),
         )
 
     @staticmethod
-    def _mf_roi(x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
-        left, top = PVPTask._mf_point(x, y)
-        right, bottom = PVPTask._mf_point(x + width, y + height)
+    def _hd720_to_fhd_roi(x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
+        left, top = PVPTask._hd720_to_fhd_point(x, y)
+        right, bottom = PVPTask._hd720_to_fhd_point(x + width, y + height)
         return left, top, max(1, right - left), max(1, bottom - top)
 
     def _click_screen_reference(self, x: int, y: int, after_sleep: float = 0.0) -> bool:

@@ -94,6 +94,12 @@ def progress_bars(frame: np.ndarray) -> tuple[float, float] | None:
 
 
 def classify_starter_frame(frame: np.ndarray | None, text: str = "") -> StarterObservation:
+    """Classify a launcher screenshot and OCR text into a high-level starter state.
+
+    @param frame Optional BGR screenshot array of the launcher window.
+    @param text Optional OCR text extracted from the launcher frame.
+    @returns ``StarterObservation`` with state (``error``/``updating``/``wizard``/``unknown``).
+    """
     text = "".join(text.casefold().split())
     if any(word in text for word in STARTER_FAILURE_KEYWORDS):
         return StarterObservation("error", "启动器报告下载、解压或连接失败，请检查更新窗口")

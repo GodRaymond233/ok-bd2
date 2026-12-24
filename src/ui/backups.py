@@ -77,6 +77,10 @@ class CleanupWorker(QThread):
 
 
 class BackupDialog(QDialog):
+    """Modal maintenance dialog for creating/restoring backups and cleaning legacy Electron files.
+
+    @param parent Optional parent window.
+    """
     OWNER = "ok-bd2 config backups"
     WIDTH = 596
 

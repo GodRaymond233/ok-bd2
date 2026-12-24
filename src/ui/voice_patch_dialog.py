@@ -212,6 +212,10 @@ class _ElidedPathLabel(Label):
 
 
 class VoicePatchDialog(QDialog):
+    """Modal dialog for inspecting, installing, configuring, and removing the 002 voice patch.
+
+    @param parent Optional parent window.
+    """
     OWNER = "002 语音补丁管理"
     DIALOG_WIDTH = 596
 
@@ -613,7 +617,6 @@ class VoicePatchDialog(QDialog):
                 self.keepalive_dot.set_tone("neutral" if not state.installed else "warning")
                 self.keepalive_value.setText("安装时自动开启" if not state.installed else "未开启")
 
-            # Header pill & contextual alert banner
             alerts = []
             banner_tone = "warning"
             if state.blocked:
@@ -689,7 +692,6 @@ class VoicePatchDialog(QDialog):
         clean = bool(state is not None and state.framework == "未安装")
         consent = self.consent.isChecked()
 
-        # Staged offline import pills
         has_local = bool(self.local_files)
         has_plugin = PLUGIN in self.local_files
         has_base = BASE_HASHES.keys() <= self.local_files.keys()
@@ -712,7 +714,6 @@ class VoicePatchDialog(QDialog):
             else "操作前请先关闭 002 客户端（001 可保持运行）"
         )
 
-        # Save settings button only when installed
         settings_dirty = installed and (
             self._selected_mode != state.mode
             or self._selected_va_names != bool(state.restore_va_names)
@@ -731,11 +732,9 @@ class VoicePatchDialog(QDialog):
             else "当前非「原版语音」模式，插件会自动忽略此项（避免声优归属错位）"
         )
 
-        # Maintenance row only when manifest tracks files
         self.restore_card.setVisible(self._has_manifest)
         self.restore_cfg.setEnabled(not busy)
 
-        # Footer action hierarchy
         self.uninstall.setVisible(self._has_manifest)
         self.uninstall.setEnabled(not busy and ready and self._has_manifest)
         self.import_button.setEnabled(not busy)

@@ -108,7 +108,7 @@ class EquipmentDailyTask(BaseBD2Task):
                 if not row or screen.row_amount(label) is not None:
                     continue
                 # 单独的 1 容易漏检。只复读本帧标签下方，避开右侧滑块和下方的报价。
-                values = self._quick_vision().ocr_boxes(
+                values = self._shared_vision().ocr_boxes(
                     frame, label, relative_roi=(0.305, row[1] + 0.012, 0.38, row[1] + 0.041),
                     target_height=0, ocr_scale=4, minimum_threshold=0.55, raise_on_error=True,
                 )
@@ -1246,6 +1246,10 @@ class EquipmentDailyTask(BaseBD2Task):
         return False
 
     def run(self):
+        """Run daily equipment enhancement/dismantle and refine steps.
+
+        @returns True when finished or already reconciled, False on failure.
+        """
         if not bool(self.config.get("启用", True)):
             return self._fail("任务未启用")
         cycle = equipment_daily_cycle()

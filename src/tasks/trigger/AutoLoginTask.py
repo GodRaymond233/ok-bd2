@@ -146,11 +146,11 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         self._login_retry_not_before = 0.0
         self._last_confirm_click_at = 0.0
         self._last_download_click_at = 0.0
-        self._esc_home_attempts = 0
-        self._last_esc_home_at = 0.0
-        self._esc_home_wait_since: float | None = None
-        self._esc_hold_until = 0.0
-        self._esc_home_user_notified_at = 0.0
+        self._return_home_attempts = 0
+        self._last_return_home_at = 0.0
+        self._return_home_wait_since: float | None = None
+        self._return_home_hold_until = 0.0
+        self._return_home_user_notified_at = 0.0
         self._session_window = None
         self._touch_candidate = None
         self._login_retry_used = False
@@ -202,6 +202,11 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
             self._session_window = window
 
     def check_login_screen(self, frame, *, prompt_visible=False):
+        """Reset login state when the title start prompt is detected again.
+
+        @param frame Current game frame.
+        @param prompt_visible Set True when caller already confirmed the start prompt.
+        """
         if prompt_visible or self._passes(
             self._match(frame, TOUCH_TO_START_TEMPLATE), TOUCH_TO_START_TEMPLATE,
         ):
@@ -215,6 +220,10 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         )
 
     def run(self):
+        """Advance the auto-login state machine for one trigger tick.
+
+        @returns True when login finishes for this tick, False while waiting or blocked.
+        """
         try:
             return self._run_login()
         except InputTargetChanged as error:
@@ -420,7 +429,7 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
             self._set_action("Confirm 已处理，等待更新下载提示或 TOUCH TO START。")
         else:
             if title_boot_screen(frame, boxes):
-                self._esc_home_wait_since = None
+                self._return_home_wait_since = None
                 self._set_stage("游戏启动中")
                 return False
             if self._escape_news_page(frame, boxes=boxes, text=login_text):
@@ -440,7 +449,7 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         return False
 
     def _title_on_screen(self, frame):
-        vision = self._quick_vision()
+        vision = self._shared_vision()
         boxes = vision.ocr_boxes(
             frame, "登录标题版本", relative_roi=TITLE_VERSION_ROI, target_height=0,
             raise_on_error=True,
@@ -644,8 +653,8 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         self._home_bright_since = None
         self._login_clicked_at = monotonic()
         self._login_retry_not_before = 0.0
-        self._esc_home_wait_since = None
-        self._esc_home_attempts = 0
+        self._return_home_wait_since = None
+        self._return_home_attempts = 0
 
     def _login_wait_timed_out(self, now: float) -> bool:
         if self._login_clicked_at is None:
@@ -722,7 +731,7 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
                 self._set_action("新闻/公告页返回次数已用尽，请手动返回主页。")
             return False
         if int(getattr(self, "_news_page_back_attempts", 0)) <= 2:
-            self._esc_home_attempts = 0
+            self._return_home_attempts = 0
         self._set_stage("退出新闻/公告页")
         self._set_action("检测到新闻/公告整页，点击左上角返回回到主页。")
         return True
@@ -735,23 +744,23 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         OCR 失败/无证据则安全停止。不使用抢前台/后台 ESC（评审意见1）。
         """
         now = monotonic()
-        attempts = int(getattr(self, "_esc_home_attempts", 0))
+        attempts = int(getattr(self, "_return_home_attempts", 0))
         interval = float(self.config.get("游戏内返回主页尝试间隔秒数", 4.0))
         max_attempts = int(self.config.get("游戏内返回主页最大尝试次数", 3))
         load_wait = float(self.config.get("返回主页后加载等待秒数", 6.0))
         grace_seconds = float(self.config.get("主页 UI 等待宽限秒数", 15.0))
 
-        if getattr(self, "_esc_home_wait_since", None) is None:
-            self._esc_home_wait_since = now
-        wait_since = self._esc_home_wait_since
+        if getattr(self, "_return_home_wait_since", None) is None:
+            self._return_home_wait_since = now
+        wait_since = self._return_home_wait_since
 
         # 宽限期内保持“等待登录页”，避免把加载/转场误判成非主页而误操作。
         if attempts == 0 and now - wait_since < grace_seconds:
             return False
 
         if attempts >= max_attempts:
-            if now - getattr(self, "_esc_home_user_notified_at", 0.0) >= 60.0:
-                self._esc_home_user_notified_at = now
+            if now - getattr(self, "_return_home_user_notified_at", 0.0) >= 60.0:
+                self._return_home_user_notified_at = now
                 self._set_stage("等待手动返回主页")
                 self._set_action("多次自动返回主页失败，请在游戏内手动返回主界面。")
                 self._save_flow_diagnostic("auto_login_return_home_failed")
@@ -764,8 +773,8 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
 
         cooldown_remaining = self.auto_return_home_cooldown_remaining()
         if cooldown_remaining > 0:
-            self._esc_hold_until = max(
-                getattr(self, "_esc_hold_until", 0.0),
+            self._return_home_hold_until = max(
+                getattr(self, "_return_home_hold_until", 0.0),
                 now + cooldown_remaining,
             )
             self._set_stage("返回主页")
@@ -775,28 +784,28 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
             return True
 
         # 刚操作过：游戏可能正在转场加载，先等加载完成，别重复操作。
-        if now < getattr(self, "_esc_hold_until", 0.0):
+        if now < getattr(self, "_return_home_hold_until", 0.0):
             self._set_stage("返回主页")
             self._set_action("已操作返回主页，等待游戏加载完成后确认主页。")
             return True
 
         loading = self._match(frame, LOADING_TEMPLATE)
         if self._passes(loading, LOADING_TEMPLATE):
-            self._esc_hold_until = max(
-                getattr(self, "_esc_hold_until", 0.0),
+            self._return_home_hold_until = max(
+                getattr(self, "_return_home_hold_until", 0.0),
                 now + 1.0,
             )
             self._set_stage("返回主页")
             self._set_action("检测到加载画面，等待加载完成。")
             return True
 
-        if now - getattr(self, "_last_esc_home_at", 0.0) < interval:
+        if now - getattr(self, "_last_return_home_at", 0.0) < interval:
             return True
 
         attempt_no = attempts + 1
-        self._esc_home_attempts = attempt_no
-        self._last_esc_home_at = now
-        self._esc_hold_until = now + load_wait
+        self._return_home_attempts = attempt_no
+        self._last_return_home_at = now
+        self._return_home_hold_until = now + load_wait
         self._set_stage("返回主页")
         self._set_action(f"自动返回主页（第 {attempt_no}/{max_attempts} 次）。")
         self.log_info(
@@ -819,11 +828,11 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         self._login_retry_not_before = 0.0
         self._last_confirm_click_at = 0.0
         self._last_download_click_at = 0.0
-        self._esc_home_attempts = 0
-        self._last_esc_home_at = 0.0
-        self._esc_home_wait_since = None
-        self._esc_hold_until = 0.0
-        self._esc_home_user_notified_at = 0.0
+        self._return_home_attempts = 0
+        self._last_return_home_at = 0.0
+        self._return_home_wait_since = None
+        self._return_home_hold_until = 0.0
+        self._return_home_user_notified_at = 0.0
         self._news_page_back_attempts = 0
         self._news_page_back_exhausted = False
         self._session_window = None

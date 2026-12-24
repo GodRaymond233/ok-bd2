@@ -207,6 +207,10 @@ class CookingFlowMixin:
     """Mouse-only Q_sp6 cooking flow proven one state transition at a time."""
 
     def run_cooking(self) -> bool:
+        """Open the Q_sp6 cooking list and batch-cook all selected available recipes.
+
+        @returns True when selected recipes completed/skipped cleanly and exit succeeded.
+        """
         selected = self._selected_cooking_recipes()
         if not selected:
             self.task.log_info("料理：未选择食谱，本次跳过。")
