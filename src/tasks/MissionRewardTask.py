@@ -362,53 +362,65 @@ class MissionRewardTask(MailboxTaskBase):
         """
         deadline = monotonic() + max(2.0, float(self.config.get("领奖等待秒数", 25)))
         limit = max(1, min(20, int(self.config.get("最多领取次数", 5))))
-        clear_frames = no_button_frames = unknown_frames = 0
-        clicks = closes = 0
-        next_click = 0.0
+        state = {
+            "clear": 0, "no_button": 0, "unknown": 0,
+            "clicks": 0, "closes": 0, "next_click": 0.0,
+        }
         while monotonic() < deadline:
             view, _, _ = self._read_pass_claim_view()
             self.info_set("通行证页面判断", f"{label} / {view.state}")
-            if view.state == "empty":
-                clear_frames += 1
-                no_button_frames = unknown_frames = 0
-                if clear_frames >= 2:
-                    return "claimed" if clicks > 0 else "grey"
-            elif view.state == "claim":
-                clear_frames = no_button_frames = unknown_frames = 0
-                if monotonic() >= next_click:
-                    if clicks >= limit:
-                        return "failed"
-                    if not self._click_pass_claim_point("claim", view.point, f"{label}-全部获得"):
-                        return "failed"
-                    clicks += 1
-                    self.info_set(f"{label}领取点击次数", clicks)
-                    next_click = monotonic() + 1.5
-            elif view.state == "popup":
-                clear_frames = no_button_frames = unknown_frames = 0
-                if clicks > 0 and monotonic() >= next_click:
-                    if closes >= limit * 2:
-                        return "failed"
-                    if not self._click_pass_claim_point(
-                        "popup", view.point, f"{label}-关闭奖励弹窗",
-                    ):
-                        return "failed"
-                    closes += 1
-                    next_click = monotonic() + 1.0
-            elif view.state == "list":
-                clear_frames = unknown_frames = 0
-                no_button_frames += 1
-                if clicks == 0 and no_button_frames >= 3:
-                    return "no_button"
-                if clicks > 0 and closes > 0 and no_button_frames >= 3:
-                    return "claimed"
-            else:
-                clear_frames = no_button_frames = 0
-                unknown_frames += 1
-                if any(word in view.diagnostics for word in ("确认", "购买", "选择")):
-                    if unknown_frames >= 2:
-                        return "failed"
+            outcome = self._step_pass_claim_tab(label, view, limit, state)
+            if outcome is not None:
+                return outcome
             self.sleep(.5)
         return "failed"
+
+    def _step_pass_claim_tab(self, label, view, limit: int, state: dict) -> str | None:
+        if view.state == "empty":
+            state["clear"] += 1
+            state["no_button"] = state["unknown"] = 0
+            return ("claimed" if state["clicks"] > 0 else "grey") if state["clear"] >= 2 else None
+        if view.state == "claim":
+            state["clear"] = state["no_button"] = state["unknown"] = 0
+            return self._try_click_pass_claim(label, view, limit, state)
+        if view.state == "popup":
+            state["clear"] = state["no_button"] = state["unknown"] = 0
+            return self._try_close_pass_popup(label, view, limit, state)
+        if view.state == "list":
+            state["clear"] = state["unknown"] = 0
+            state["no_button"] += 1
+            if state["no_button"] < 3:
+                return None
+            if state["clicks"] == 0:
+                return "no_button"
+            return "claimed" if state["closes"] > 0 else None
+        state["clear"] = state["no_button"] = 0
+        state["unknown"] += 1
+        has_prompt = any(word in view.diagnostics for word in ("确认", "购买", "选择"))
+        return "failed" if has_prompt and state["unknown"] >= 2 else None
+
+    def _try_click_pass_claim(self, label, view, limit: int, state: dict) -> str | None:
+        if monotonic() < state["next_click"]:
+            return None
+        if state["clicks"] >= limit:
+            return "failed"
+        if not self._click_pass_claim_point("claim", view.point, f"{label}-全部获得"):
+            return "failed"
+        state["clicks"] += 1
+        self.info_set(f"{label}领取点击次数", state["clicks"])
+        state["next_click"] = monotonic() + 1.5
+        return None
+
+    def _try_close_pass_popup(self, label, view, limit: int, state: dict) -> str | None:
+        if state["clicks"] <= 0 or monotonic() < state["next_click"]:
+            return None
+        if state["closes"] >= limit * 2:
+            return "failed"
+        if not self._click_pass_claim_point("popup", view.point, f"{label}-关闭奖励弹窗"):
+            return "failed"
+        state["closes"] += 1
+        state["next_click"] = monotonic() + 1.0
+        return None
 
     def _visit_pass_tab(self, label, tab_name, tab_point, visited_tabs, claimed_any, last_miss):
         visited_tabs.add(tab_name)

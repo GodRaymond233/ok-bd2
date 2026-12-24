@@ -568,461 +568,642 @@ class MainStoryWalkConfigMixin:
         )
 
 
+@dataclass
+class _WalkRuntimeState:
+    """自动推主线主循环的运行期状态与计数。"""
+
+    advance_mode: str
+    interact: bool
+    stuck_seconds: float
+    advance_interval: float
+    still_threshold: float
+    confirm_seconds: float
+    battle_wait: float
+    max_retries: int
+    threshold: float
+    probe: bool
+    deadline: float | None
+    started_at: float
+    last_progress_at: float
+    last_state: MainStoryWalkState | None = None
+    last_objective: str = ""
+    objective_readable: bool = False
+    last_evidence: str = ""
+    last_frame_signature: object = None
+    still_since: float | None = None
+    battle_since: float | None = None
+    waiting_since: float | None = None
+    battle_turn_clicks: int = 0
+    last_delta_reported: int = -1
+    last_still_reported: int = -1
+    previous_story: object = None
+    submitted_story: object = None
+    submitted_cutscene_signature: object = None
+    dialogue_before_skip: object = None
+    story_attempts: int = 0
+    cutscene_skips: int = 0
+    story_retry_at: float = 0.0
+    skip_confirm_rounds: int = 0
+    battles: int = 0
+    advances: int = 0
+    failures: int = 0
+    interactions: int = 0
+    last_interact_at: float = 0.0
+    tracker_confirmed: object = None
+    prompt_point: object = None
+    prompt_since: float | None = None
+    interact_failures: int = 0
+    cycles: int = 0
+    probe_lines: list[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.probe_lines is None:
+            self.probe_lines = []
+
+
 class MainStoryWalkFeatureMixin(MainStoryVisionMixin):
     """自动推主线的状态机主体。"""
 
     def run_main_story_walk(self) -> bool:
-        advance_mode = str(self.config.get("推主线推进方式", "点击追踪条") or "")
-        interact = bool(self.config.get("推主线自动交互", True))
-        stuck_seconds = float(self.config.get("推主线停滞秒数", 240.0))
-        advance_interval = float(self.config.get("推主线推进间隔秒数", 10.0))
-        still_threshold = float(self.config.get("推主线静止阈值", 6.0))
-        confirm_seconds = float(self.config.get("推主线等待秒数", 20.0))
-        battle_wait = float(self.config.get("推主线战斗等待秒数", 300.0))
-        max_retries = int(self.config.get("推主线战斗失败重试次数", 1) or 0)
         minute_limit = float(self.config.get("推主线时间上限分钟", 0.0) or 0.0)
-        threshold = float(self.config.get("推主线 OCR 阈值", 0.2))
-        probe = bool(self.config.get("推主线调试记录", False))
-
-        deadline = monotonic() + minute_limit * 60 if minute_limit > 0 else None
         started_at = monotonic()
-
-        last_progress_at = started_at
-        last_state: MainStoryWalkState | None = None
-        last_objective = ""
-        objective_readable = False
-        last_evidence = ""
-        last_frame_signature = None
-        still_since: float | None = None
-        battle_since: float | None = None
-        waiting_since: float | None = None
-        battle_turn_clicks = 0
-        last_delta_reported = -1
-        last_still_reported = -1
-        previous_story = None
-        submitted_story = None
-        submitted_cutscene_signature = None
-        dialogue_before_skip = None
-        story_attempts = 0
-        cutscene_skips = 0
-        story_retry_at = 0.0
-        skip_confirm_rounds = 0
-        battles = 0
-        advances = 0
-        failures = 0
-        interactions = 0
-        last_interact_at = 0.0
-        tracker_confirmed = None
-        prompt_point = None
-        prompt_since = None
-        interact_failures = 0
-        cycles = 0
-        probe_lines: list[str] = []
-
-        self._walk_set_stats(battles, advances, failures, interactions)
+        ctx = _WalkRuntimeState(
+            advance_mode=str(self.config.get("推主线推进方式", "点击追踪条") or ""),
+            interact=bool(self.config.get("推主线自动交互", True)),
+            stuck_seconds=float(self.config.get("推主线停滞秒数", 240.0)),
+            advance_interval=float(self.config.get("推主线推进间隔秒数", 10.0)),
+            still_threshold=float(self.config.get("推主线静止阈值", 6.0)),
+            confirm_seconds=float(self.config.get("推主线等待秒数", 20.0)),
+            battle_wait=float(self.config.get("推主线战斗等待秒数", 300.0)),
+            max_retries=int(self.config.get("推主线战斗失败重试次数", 1) or 0),
+            threshold=float(self.config.get("推主线 OCR 阈值", 0.2)),
+            probe=bool(self.config.get("推主线调试记录", False)),
+            deadline=started_at + minute_limit * 60 if minute_limit > 0 else None,
+            started_at=started_at,
+            last_progress_at=started_at,
+        )
+        self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
 
         while True:
-            if deadline is not None and monotonic() >= deadline:
+            if ctx.deadline is not None and monotonic() >= ctx.deadline:
                 self.log_info("自动推主线：到达时间上限，结束。")
                 return True
 
             frame = self.capture_frame()
-            state, evidence, objective_text, tracker_seen, story_action = self._walk_state(
-                frame, threshold,
+            state, evidence, objective_text, tracker_seen, story_action = self._walk_observe_frame(
+                ctx, frame,
             )
-            if state is MainStoryWalkState.UNKNOWN and interact:
-                # 有些野外场景右上角根本不显示追踪条（只有小地图、队伍栏和货币栏），
-                # 这时画面上的「F」键帽就是最硬的「人站在野外」证据。
-                target = self._walk_interact_target(frame)
-                if target is not None:
-                    state = MainStoryWalkState.FIELD
-                    evidence = f"野外F键帽({target[1]})"
-            if evidence != last_evidence:
-                last_evidence = evidence
-                self.info_set("推主线当前界面", f"{state.value}｜{evidence}")
-            if normalize_ocr_text(objective_text):
-                self.info_set("推主线当前目标", objective_text)
-
             now = monotonic()
-            frame_signature = screen_signature(frame)
-            delta = scene_motion_delta(last_frame_signature, frame_signature)
-            last_frame_signature = frame_signature
-            # 画面差值每轮都变，写状态面板会刷屏；整数量级变化才写一次。
-            if int(delta) != last_delta_reported:
-                last_delta_reported = int(delta)
-                self.info_set("推主线画面差值", f"{delta:.1f}")
-            moving = delta >= still_threshold
-            story_confirmed = story_action is not None and story_action.confirms(previous_story)
-            if (story_confirmed and submitted_story is not None
-                    and submitted_story.state is MainStoryWalkState.CUTSCENE
-                    and state is MainStoryWalkState.STORY_DIALOG):
-                story_confirmed = story_action.follows_skip(dialogue_before_skip)
-            previous_story = story_action
-            if story_action is None and state is not MainStoryWalkState.UNKNOWN:
-                submitted_story = None
-                submitted_cutscene_signature = None
-                cutscene_skips = 0
+            frame_signature, delta, story_confirmed = self._walk_update_motion_and_story(
+                ctx, frame, state, story_action,
+            )
+            self._walk_update_state_transition(ctx, state, story_action, now)
+            signature = self._walk_update_objective_and_motion(
+                ctx, objective_text, delta, now,
+            )
 
-            previous_state = last_state
-            if state is not last_state:
-                last_state = state
-                waiting_since = None
-                still_since = None
-                if state in BATTLE_STATES:
-                    # 只有"从别的界面走进战斗"才算一场新战斗；BATTLE↔BATTLE_TURN
-                    # 之间来回切不重置计时与回合点击次数。
-                    if previous_state not in BATTLE_STATES:
-                        battle_since = now
-                        battle_turn_clicks = 0
-                        battles += 1
-                        last_progress_at = now
-                        self._walk_set_stats(battles, advances, failures, interactions)
-                        self.log_info(f"自动推主线：进入战斗（第 {battles} 场），让它自己打。")
-                elif (state not in (MainStoryWalkState.FIELD, MainStoryWalkState.UNKNOWN)
-                      and story_action is None):
-                    # 野外之外的任何界面切换都是一次推进（走进战斗、开始结算…）。
-                    last_progress_at = now
-                if state is not MainStoryWalkState.FIELD:
-                    tracker_confirmed = None
-                if state is not MainStoryWalkState.SKIP_CONFIRM:
-                    skip_confirm_rounds = 0
-                if state not in (MainStoryWalkState.CUTSCENE, MainStoryWalkState.UNKNOWN):
-                    submitted_cutscene_signature = None
-                    cutscene_skips = 0
+            outcome = self._dispatch_walk_state(
+                ctx, frame, state, evidence, objective_text,
+                tracker_seen, story_action, story_confirmed, frame_signature, now,
+            )
+            if isinstance(outcome, bool):
+                return outcome
+            if outcome == "continue":
+                continue
 
-            signature = objective_signature(objective_text)
-            if signature:
-                objective_readable = True
-                if not last_objective:
-                    last_objective = signature
-                    last_progress_at = now
-            if objective_changed(last_objective, signature):
-                last_objective = signature
-                last_progress_at = now
-                interact_failures = 0
-                tracker_confirmed = None
-                self.log_info(f"自动推主线：目标更新为「{objective_text}」。")
+            post_outcome = self._walk_post_step_checks(
+                ctx, frame, state, evidence, objective_text, signature, delta,
+            )
+            if isinstance(post_outcome, bool):
+                return post_outcome
 
-            # 画面在动只说明"游戏自己在走"，不算目标推进：否则一段循环动画
-            # （NPC 抖动、粒子特效）会把真正的卡死一直遮住。推进只认目标文字
-            # 和界面状态的改变，所以停滞秒数要给得足够走完一段寻路。
-            # 例外：目标行一次都没读出来时没有别的推进信号，只能退回画面活动，
-            # 否则正常的寻路也会被误判成卡住。
-            if moving:
-                still_since = None
-                if not objective_readable:
-                    last_progress_at = now
-            elif still_since is None:
-                still_since = now
+            self.sleep(WALK_POLL_SECONDS)
 
-            if state is MainStoryWalkState.FIELD:
-                battle_since = None
-                target = self._walk_interact_target(frame) if interact else None
-                if target is not None:
-                    point = target[0]
-                    if not points_within(point, prompt_point, INTERACT_STABLE_DISTANCE):
-                        prompt_since = now
-                        interact_failures = 0
-                        prompt_point = point
-                        # 换了一个新的提示：重新用追踪条确认它是不是眼前这个目标。
-                        if tracker_confirmed is not None and not points_within(
-                            tracker_confirmed, point, INTERACT_STABLE_DISTANCE,
-                        ):
-                            tracker_confirmed = None
-                else:
-                    prompt_point = None
-                    prompt_since = None
-                    tracker_confirmed = None
-                needed = advance_interval if advances else FIRST_ADVANCE_SECONDS
-                still_seconds = now - still_since if still_since is not None else 0.0
-                if int(still_seconds) != last_still_reported:
-                    last_still_reported = int(still_seconds)
-                    self.info_set("推主线静止秒数", f"{still_seconds:.0f}")
-                # 走到 NPC/机关旁边时游戏会停下来等一个「F」，这时点追踪条没用：
-                # 先看画面上有没有 F 键帽，有就点提示条并确认提示真的消失了。
-                #
-                # 但 F 不一定是主线要的（issue #87）：刚交完任务的 NPC 头上会留着
-                # 「F 对话」，点进去是普通聊天页，目标并不会推进。所以点 F 之前先点
-                # 一次追踪条：目标就在眼前，角色不会动，F 还在；目标在别处，角色
-                # 自己走开，F 跟着消失——那就让它走，不点。
-                if (
-                    interact
-                    and target is not None
-                    and prompt_since is not None
-                    and now - prompt_since >= INTERACT_SETTLE_SECONDS
-                    and now - last_interact_at >= INTERACT_COOLDOWN_SECONDS
-                ):
-                    if tracker_seen and not tracker_confirmed:
-                        # 追踪条只用来分辨一次；点完后 F 还在原地才算「目标就在眼前」，
-                        # 否则同一个提示会被反复拿去问追踪条，真正的交互永远点不到。
-                        tracker_confirmed = prompt_point
-                        advances += 1
-                        self._walk_set_stats(
-                            battles, advances, failures, interactions,
-                        )
-                        self.log_info(
-                            "自动推主线：发现F交互提示，先点追踪条确认目标"
-                            "是不是眼前这个交互。",
-                        )
-                        self._walk_advance("点击追踪条")
-                        still_since = now
-                        last_still_reported = 0
-                        self.sleep(INTERACT_TRACKER_SETTLE_SECONDS)
-                        continue
-                    last_interact_at = now
-                    if self._walk_try_interact(frame, threshold):
-                        interactions += 1
-                        self._walk_set_stats(
-                            battles, advances, failures, interactions,
-                        )
-                        now = monotonic()
-                        last_progress_at = now
-                        still_since = now
-                        last_still_reported = 0
-                        prompt_point = None
-                        prompt_since = None
-                        tracker_confirmed = None
-                        interact_failures = 0
-                    else:
-                        interact_failures += 1
-                        if interact_failures >= INTERACT_MAX_FAILURES:
-                            return self._main_story_walk_stuck(
-                                frame, "发现F交互提示，但连续3次点击后没有推进，请检查交互条件",
-                                evidence, objective_text,
-                            )
-                if (
-                    tracker_seen
-                    and target is None
-                    and still_since is not None
-                    and now - still_since >= needed
-                ):
-                    advances += 1
-                    self._walk_set_stats(battles, advances, failures, interactions)
-                    self.log_info(
-                        f"自动推主线：画面静止 {still_seconds:.0f} 秒，"
-                        f"推进一次（第 {advances} 次，方式={advance_mode}）。",
-                    )
-                    self._walk_advance(advance_mode)
-                    still_since = now
-                    last_still_reported = 0
+    def _walk_observe_frame(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+    ):
+        state, evidence, objective_text, tracker_seen, story_action = self._walk_state(
+            frame, ctx.threshold,
+        )
+        if state is MainStoryWalkState.UNKNOWN and ctx.interact:
+            # 有些野外场景右上角根本不显示追踪条（只有小地图、队伍栏和货币栏），
+            # 这时画面上的「F」键帽就是最硬的「人站在野外」证据。
+            target = self._walk_interact_target(frame)
+            if target is not None:
+                state = MainStoryWalkState.FIELD
+                evidence = f"野外F键帽({target[1]})"
+        if evidence != ctx.last_evidence:
+            ctx.last_evidence = evidence
+            self.info_set("推主线当前界面", f"{state.value}｜{evidence}")
+        if normalize_ocr_text(objective_text):
+            self.info_set("推主线当前目标", objective_text)
+        return state, evidence, objective_text, tracker_seen, story_action
 
-            elif state is MainStoryWalkState.BATTLE_TURN:
-                if battle_turn_clicks < BATTLE_TURN_CLICKS:
-                    battle_turn_clicks += 1
-                    last_progress_at = now
-                    self.log_info(
-                        f"自动推主线：战斗停在开回合前，点「BATTLE」"
-                        f"（本场第 {battle_turn_clicks}/{BATTLE_TURN_CLICKS} 次）。",
-                    )
-                    point = self._main_story_battle_turn_point(frame, threshold)
-                    self._click_reference(*point)
-                    self.sleep(BATTLE_TURN_INTERVAL)
-                if battle_since is not None and now - battle_since > battle_wait:
-                    return self._main_story_walk_stuck(
-                        frame,
-                        f"战斗超过 {battle_wait:.0f} 秒仍未结算",
-                        evidence,
-                        objective_text,
-                    )
+    def _walk_update_motion_and_story(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        story_action,
+    ):
+        frame_signature = screen_signature(frame)
+        delta = scene_motion_delta(ctx.last_frame_signature, frame_signature)
+        ctx.last_frame_signature = frame_signature
+        # 画面差值每轮都变，写状态面板会刷屏；整数量级变化才写一次。
+        if int(delta) != ctx.last_delta_reported:
+            ctx.last_delta_reported = int(delta)
+            self.info_set("推主线画面差值", f"{delta:.1f}")
+        story_confirmed = story_action is not None and story_action.confirms(ctx.previous_story)
+        if (story_confirmed and ctx.submitted_story is not None
+                and ctx.submitted_story.state is MainStoryWalkState.CUTSCENE
+                and state is MainStoryWalkState.STORY_DIALOG):
+            story_confirmed = story_action.follows_skip(ctx.dialogue_before_skip)
+        ctx.previous_story = story_action
+        if story_action is None and state is not MainStoryWalkState.UNKNOWN:
+            ctx.submitted_story = None
+            ctx.submitted_cutscene_signature = None
+            ctx.cutscene_skips = 0
+        return frame_signature, delta, story_confirmed
 
-            elif state is MainStoryWalkState.BATTLE:
-                if battle_since is not None and now - battle_since > battle_wait:
-                    return self._main_story_walk_stuck(
-                        frame,
-                        f"战斗超过 {battle_wait:.0f} 秒仍未结算",
-                        evidence,
-                        objective_text,
-                    )
+    def _walk_update_state_transition(
+        self,
+        ctx: _WalkRuntimeState,
+        state: MainStoryWalkState,
+        story_action,
+        now: float,
+    ) -> None:
+        previous_state = ctx.last_state
+        if state is ctx.last_state:
+            return
+        ctx.last_state = state
+        ctx.waiting_since = None
+        ctx.still_since = None
+        if state in BATTLE_STATES:
+            # 只有"从别的界面走进战斗"才算一场新战斗；BATTLE↔BATTLE_TURN
+            # 之间来回切不重置计时与回合点击次数。
+            if previous_state not in BATTLE_STATES:
+                ctx.battle_since = now
+                ctx.battle_turn_clicks = 0
+                ctx.battles += 1
+                ctx.last_progress_at = now
+                self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+                self.log_info(f"自动推主线：进入战斗（第 {ctx.battles} 场），让它自己打。")
+        elif (state not in (MainStoryWalkState.FIELD, MainStoryWalkState.UNKNOWN)
+              and story_action is None):
+            # 野外之外的任何界面切换都是一次推进（走进战斗、开始结算…）。
+            ctx.last_progress_at = now
+        if state is not MainStoryWalkState.FIELD:
+            ctx.tracker_confirmed = None
+        if state is not MainStoryWalkState.SKIP_CONFIRM:
+            ctx.skip_confirm_rounds = 0
+        if state not in (MainStoryWalkState.CUTSCENE, MainStoryWalkState.UNKNOWN):
+            ctx.submitted_cutscene_signature = None
+            ctx.cutscene_skips = 0
 
-            elif state is MainStoryWalkState.VICTORY:
-                battle_since = None
-                title = self._main_story_ocr(
-                    frame, VICTORY_TITLE_ROI, "推主线结算标题", threshold,
+    def _walk_update_objective_and_motion(
+        self,
+        ctx: _WalkRuntimeState,
+        objective_text: str,
+        delta: float,
+        now: float,
+    ) -> str:
+        signature = objective_signature(objective_text)
+        if signature:
+            ctx.objective_readable = True
+            if not ctx.last_objective:
+                ctx.last_objective = signature
+                ctx.last_progress_at = now
+        if objective_changed(ctx.last_objective, signature):
+            ctx.last_objective = signature
+            ctx.last_progress_at = now
+            ctx.interact_failures = 0
+            ctx.tracker_confirmed = None
+            self.log_info(f"自动推主线：目标更新为「{objective_text}」。")
+
+        # 画面在动只说明"游戏自己在走"，不算目标推进：否则一段循环动画
+        # （NPC 抖动、粒子特效）会把真正的卡死一直遮住。推进只认目标文字
+        # 和界面状态的改变，所以停滞秒数要给得足够走完一段寻路。
+        # 例外：目标行一次都没读出来时没有别的推进信号，只能退回画面活动，
+        # 否则正常的寻路也会被误判成卡住。
+        if delta >= ctx.still_threshold:
+            ctx.still_since = None
+            if not ctx.objective_readable:
+                ctx.last_progress_at = now
+        elif ctx.still_since is None:
+            ctx.still_since = now
+        return signature
+
+    def _dispatch_walk_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        tracker_seen: bool,
+        story_action,
+        story_confirmed: bool,
+        frame_signature,
+        now: float,
+    ) -> bool | str | None:
+        if state is MainStoryWalkState.FIELD:
+            return self._handle_walk_field_state(
+                ctx, frame, evidence, objective_text, tracker_seen, now,
+            )
+        if state in BATTLE_STATES:
+            return self._handle_walk_battle_state(
+                ctx, frame, state, evidence, objective_text, now,
+            )
+        if state is MainStoryWalkState.VICTORY:
+            return self._handle_walk_victory_state(
+                ctx, frame, state, evidence, objective_text, now,
+            )
+        if state is MainStoryWalkState.REWARD:
+            return self._handle_walk_reward_state(
+                ctx, frame, state, evidence, objective_text,
+            )
+        if state is MainStoryWalkState.SKIP_CONFIRM:
+            self._handle_walk_skip_confirm_state(ctx, frame, now)
+            return None
+        if story_confirmed:
+            return self._handle_walk_dialog_or_cutscene(
+                ctx, frame, state, evidence, objective_text,
+                story_action, frame_signature, now,
+            )
+        return self._handle_walk_terminal_or_wait_state(
+            ctx, frame, state, evidence, objective_text, now,
+        )
+
+    def _handle_walk_field_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        evidence: str,
+        objective_text: str,
+        tracker_seen: bool,
+        now: float,
+    ) -> bool | str | None:
+        ctx.battle_since = None
+        target = self._walk_interact_target(frame) if ctx.interact else None
+        self._walk_update_interact_prompt(ctx, target, now)
+        needed = ctx.advance_interval if ctx.advances else FIRST_ADVANCE_SECONDS
+        still_seconds = now - ctx.still_since if ctx.still_since is not None else 0.0
+        if int(still_seconds) != ctx.last_still_reported:
+            ctx.last_still_reported = int(still_seconds)
+            self.info_set("推主线静止秒数", f"{still_seconds:.0f}")
+        # 走到 NPC/机关旁边时游戏会停下来等一个「F」，这时点追踪条没用：
+        # 先看画面上有没有 F 键帽，有就点提示条并确认提示真的消失了。
+        #
+        # 但 F 不一定是主线要的（issue #87）：刚交完任务的 NPC 头上会留着
+        # 「F 对话」，点进去是普通聊天页，目标并不会推进。所以点 F 之前先点
+        # 一次追踪条：目标就在眼前，角色不会动，F 还在；目标在别处，角色
+        # 自己走开，F 跟着消失——那就让它走，不点。
+        interact_ready = (
+            ctx.interact
+            and target is not None
+            and ctx.prompt_since is not None
+            and now - ctx.prompt_since >= INTERACT_SETTLE_SECONDS
+            and now - ctx.last_interact_at >= INTERACT_COOLDOWN_SECONDS
+        )
+        if interact_ready:
+            if tracker_seen and not ctx.tracker_confirmed:
+                # 追踪条只用来分辨一次；点完后 F 还在原地才算「目标就在眼前」，
+                # 否则同一个提示会被反复拿去问追踪条，真正的交互永远点不到。
+                ctx.tracker_confirmed = ctx.prompt_point
+                ctx.advances += 1
+                self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+                self.log_info(
+                    "自动推主线：发现F交互提示，先点追踪条确认目标"
+                    "是不是眼前这个交互。",
                 )
-                if keyword_match_count(title, FAILED_KEYWORDS):
-                    failures += 1
-                    self._walk_set_stats(battles, advances, failures, interactions)
-                    self.log_info(f"自动推主线：本场战斗失败（连续 {failures} 次）。")
-                    if failures <= max_retries:
-                        point = self._walk_retry_point(frame, threshold)
-                        if point is None:
-                            return self._main_story_walk_stuck(
-                                frame,
-                                "战斗失败，但失败结算页没读到「重试」按钮",
-                                evidence,
-                                objective_text,
-                            )
-                        self.log_info("自动推主线：点「重试」再打一次。")
-                        if not self._walk_click_and_confirm(
-                            state, point, threshold, "重试",
-                        ):
-                            return self._main_story_walk_stuck(
-                                frame,
-                                "点击「重试」后失败结算页没有变化",
-                                evidence,
-                                objective_text,
-                            )
-                        last_progress_at = now
-                    else:
-                        return self._main_story_walk_stuck(
-                            frame,
-                            f"连续 {failures} 场战斗失败，疑似打不过该节点",
-                            evidence,
-                            objective_text,
-                        )
-                else:
-                    failures = 0
-                    self._walk_set_stats(battles, advances, failures, interactions)
-                    self.log_info("自动推主线：结算完成，点「离开」。")
-                    if not self._walk_click_and_confirm(
-                        state, VICTORY_LEAVE_POINT, threshold, "离开",
-                    ):
-                        return self._main_story_walk_stuck(
-                            frame, "点击「离开」后界面无变化", evidence, objective_text,
-                        )
-
-            elif state is MainStoryWalkState.REWARD:
-                self.log_info("自动推主线：奖励弹窗，点击关闭。")
-                point = self._main_story_reward_click_point(frame, threshold)
-                if not self._walk_click_and_confirm(
-                    state, point, threshold, "奖励弹窗",
-                ):
+                self._walk_advance("点击追踪条")
+                ctx.still_since = now
+                ctx.last_still_reported = 0
+                self.sleep(INTERACT_TRACKER_SETTLE_SECONDS)
+                return "continue"
+            ctx.last_interact_at = now
+            if self._walk_try_interact(frame, ctx.threshold):
+                ctx.interactions += 1
+                self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+                now = monotonic()
+                ctx.last_progress_at = now
+                ctx.still_since = now
+                ctx.last_still_reported = 0
+                ctx.prompt_point = None
+                ctx.prompt_since = None
+                ctx.tracker_confirmed = None
+                ctx.interact_failures = 0
+            else:
+                ctx.interact_failures += 1
+                if ctx.interact_failures >= INTERACT_MAX_FAILURES:
                     return self._main_story_walk_stuck(
-                        frame, "点击「奖励弹窗」后界面无变化", evidence, objective_text,
+                        frame, "发现F交互提示，但连续3次点击后没有推进，请检查交互条件",
+                        evidence, objective_text,
                     )
+        if (
+            tracker_seen
+            and target is None
+            and ctx.still_since is not None
+            and now - ctx.still_since >= needed
+        ):
+            ctx.advances += 1
+            self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+            self.log_info(
+                f"自动推主线：画面静止 {still_seconds:.0f} 秒，"
+                f"推进一次（第 {ctx.advances} 次，方式={ctx.advance_mode}）。",
+            )
+            self._walk_advance(ctx.advance_mode)
+            ctx.still_since = now
+            ctx.last_still_reported = 0
+        return None
 
-            elif state is MainStoryWalkState.SKIP_CONFIRM:
-                if skip_confirm_rounds < SKIP_CONFIRM_ROUNDS:
-                    skip_confirm_rounds += 1
-                    last_progress_at = now
-                    self.log_info("自动推主线：「跳过对话」确认框，点「确认」。")
-                    point = self._main_story_skip_confirm_point(frame, threshold)
-                    self._click_reference(*point)
-                    self.sleep(1.0)
+    def _walk_update_interact_prompt(self, ctx: _WalkRuntimeState, target, now: float) -> None:
+        if target is None:
+            ctx.prompt_point = None
+            ctx.prompt_since = None
+            ctx.tracker_confirmed = None
+            return
+        point = target[0]
+        if points_within(point, ctx.prompt_point, INTERACT_STABLE_DISTANCE):
+            return
+        ctx.prompt_since = now
+        ctx.interact_failures = 0
+        ctx.prompt_point = point
+        # 换了一个新的提示：重新用追踪条确认它是不是眼前这个目标。
+        if ctx.tracker_confirmed is not None and not points_within(
+            ctx.tracker_confirmed, point, INTERACT_STABLE_DISTANCE,
+        ):
+            ctx.tracker_confirmed = None
 
-            elif story_confirmed:
-                cutscene_switched = (
-                    state is MainStoryWalkState.CUTSCENE
-                    and submitted_story is not None
-                    and (
-                        submitted_story.state is not MainStoryWalkState.CUTSCENE
-                        or (
-                            cutscene_skips < CUTSCENE_MAX_SKIPS
-                            and (
-                                not story_action.same_step(submitted_story)
-                                or scene_motion_delta(
-                                    submitted_cutscene_signature, frame_signature,
-                                )
-                                >= still_threshold
-                            )
-                        )
-                    )
-                )
-                step_changed = submitted_story is None or (
-                    cutscene_switched
-                    if state is MainStoryWalkState.CUTSCENE
-                    else not story_action.same_step(submitted_story)
-                )
-                if step_changed:
-                    if submitted_story is not None:
-                        last_progress_at = now
-                    story_attempts = 0
-                if story_attempts == 0 or now >= story_retry_at:
-                    if story_attempts >= STORY_CLICK_ATTEMPTS:
-                        return self._main_story_walk_stuck(
-                            frame, f"{story_action.label}后剧情未推进", evidence, objective_text,
-                        )
-                    point = story_action.point or self._main_story_subtitle_point(frame, threshold)
-                    if state is MainStoryWalkState.CUTSCENE:
-                        if story_attempts == 0:
-                            dialogue_before_skip = self._walk_dialogue_before_skip(frame, threshold)
-                        submitted_cutscene_signature = frame_signature
-                        cutscene_skips += 1
-                    story_attempts += 1
-                    submitted_story = story_action
-                    story_retry_at = now + STORY_CLICK_CONFIRM_SECONDS
-                    self.log_info(f"自动推主线：{story_action.label}（第 {story_attempts} 次）。")
-                    self._click_reference(*point)
-                    self.sleep(0.8)
+    def _handle_walk_battle_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        now: float,
+    ) -> bool | None:
+        if state is MainStoryWalkState.BATTLE_TURN and ctx.battle_turn_clicks < BATTLE_TURN_CLICKS:
+            ctx.battle_turn_clicks += 1
+            ctx.last_progress_at = now
+            self.log_info(
+                f"自动推主线：战斗停在开回合前，点「BATTLE」"
+                f"（本场第 {ctx.battle_turn_clicks}/{BATTLE_TURN_CLICKS} 次）。",
+            )
+            point = self._main_story_battle_turn_point(frame, ctx.threshold)
+            self._click_reference(*point)
+            self.sleep(BATTLE_TURN_INTERVAL)
+        if ctx.battle_since is not None and now - ctx.battle_since > ctx.battle_wait:
+            return self._main_story_walk_stuck(
+                frame,
+                f"战斗超过 {ctx.battle_wait:.0f} 秒仍未结算",
+                evidence,
+                objective_text,
+            )
+        return None
 
-            elif state is MainStoryWalkState.ALL_CLEAR:
-                self.save_frame("main_story_walk_all_clear", frame)
-                self.info_set("推主线停止原因", "主线已完成")
-                self.log_info("自动推主线：主线已全部完成，任务正常结束。")
-                return True
-
-            elif state is MainStoryWalkState.LOBBY:
-                if waiting_since is None:
-                    waiting_since = now
-                if now - waiting_since >= confirm_seconds:
-                    return self._main_story_walk_stuck(
-                        frame,
-                        "未识别到主线野外场景（追踪条显示「开始难度」＝还站在大厅，"
-                        "请先进入主线野外场景再启动）",
-                        evidence,
-                        objective_text,
-                    )
-
-            elif state is MainStoryWalkState.NPC_TALK:
-                # 身旁普通 NPC 的聊天页：追踪条目标就是它时，脚本再怎么点也推进
-                # 不了主线，直接停任务让玩家处理（issue #87）。
-                if waiting_since is None:
-                    waiting_since = now
-                if now - waiting_since >= NPC_TALK_CONFIRM_SECONDS:
-                    return self._main_story_walk_stuck(
-                        frame,
-                        "停在了NPC对话界面，自动推主线无法从这里继续；"
-                        "请手动结束对话（点左上角返回）后再启动本任务",
-                        evidence,
-                        objective_text,
-                    )
-
-            elif state is MainStoryWalkState.UNKNOWN:
-                if waiting_since is None:
-                    waiting_since = now
-                if now - waiting_since >= confirm_seconds:
-                    reason = "界面持续无法识别"
-                    if submitted_story is not None:
-                        reason = f"{submitted_story.label}后无法确认剧情是否推进"
-                    return self._main_story_walk_stuck(
-                        frame, reason, evidence, objective_text,
-                    )
-
-            if submitted_story is not None and now >= story_retry_at + confirm_seconds:
-                reason = f"{submitted_story.label}后无法确认剧情是否推进"
-                return self._main_story_walk_stuck(
-                    frame, reason, evidence, objective_text,
-                )
-
-            if state is not MainStoryWalkState.FIELD:
-                prompt_point = None
-                prompt_since = None
-                interact_failures = 0
-
-            if state not in BATTLE_STATES and stuck_due(
-                last_progress_at, now, stuck_seconds,
+    def _handle_walk_victory_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        now: float,
+    ) -> bool | None:
+        ctx.battle_since = None
+        title = self._main_story_ocr(
+            frame, VICTORY_TITLE_ROI, "推主线结算标题", ctx.threshold,
+        )
+        if not keyword_match_count(title, FAILED_KEYWORDS):
+            ctx.failures = 0
+            self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+            self.log_info("自动推主线：结算完成，点「离开」。")
+            if not self._walk_click_and_confirm(
+                state, VICTORY_LEAVE_POINT, ctx.threshold, "离开",
             ):
                 return self._main_story_walk_stuck(
+                    frame, "点击「离开」后界面无变化", evidence, objective_text,
+                )
+            return None
+        ctx.failures += 1
+        self._walk_set_stats(ctx.battles, ctx.advances, ctx.failures, ctx.interactions)
+        self.log_info(f"自动推主线：本场战斗失败（连续 {ctx.failures} 次）。")
+        if ctx.failures > ctx.max_retries:
+            return self._main_story_walk_stuck(
+                frame,
+                f"连续 {ctx.failures} 场战斗失败，疑似打不过该节点",
+                evidence,
+                objective_text,
+            )
+        point = self._walk_retry_point(frame, ctx.threshold)
+        if point is None:
+            return self._main_story_walk_stuck(
+                frame,
+                "战斗失败，但失败结算页没读到「重试」按钮",
+                evidence,
+                objective_text,
+            )
+        self.log_info("自动推主线：点「重试」再打一次。")
+        if not self._walk_click_and_confirm(
+            state, point, ctx.threshold, "重试",
+        ):
+            return self._main_story_walk_stuck(
+                frame,
+                "点击「重试」后失败结算页没有变化",
+                evidence,
+                objective_text,
+            )
+        ctx.last_progress_at = now
+        return None
+
+    def _handle_walk_reward_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+    ) -> bool | None:
+        self.log_info("自动推主线：奖励弹窗，点击关闭。")
+        point = self._main_story_reward_click_point(frame, ctx.threshold)
+        if not self._walk_click_and_confirm(
+            state, point, ctx.threshold, "奖励弹窗",
+        ):
+            return self._main_story_walk_stuck(
+                frame, "点击「奖励弹窗」后界面无变化", evidence, objective_text,
+            )
+        return None
+
+    def _handle_walk_skip_confirm_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        now: float,
+    ) -> None:
+        if ctx.skip_confirm_rounds >= SKIP_CONFIRM_ROUNDS:
+            return
+        ctx.skip_confirm_rounds += 1
+        ctx.last_progress_at = now
+        self.log_info("自动推主线：「跳过对话」确认框，点「确认」。")
+        point = self._main_story_skip_confirm_point(frame, ctx.threshold)
+        self._click_reference(*point)
+        self.sleep(1.0)
+
+    def _handle_walk_dialog_or_cutscene(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        story_action,
+        frame_signature,
+        now: float,
+    ) -> bool | None:
+        cutscene_switched = (
+            state is MainStoryWalkState.CUTSCENE
+            and ctx.submitted_story is not None
+            and (
+                ctx.submitted_story.state is not MainStoryWalkState.CUTSCENE
+                or (
+                    ctx.cutscene_skips < CUTSCENE_MAX_SKIPS
+                    and (
+                        not story_action.same_step(ctx.submitted_story)
+                        or scene_motion_delta(
+                            ctx.submitted_cutscene_signature, frame_signature,
+                        )
+                        >= ctx.still_threshold
+                    )
+                )
+            )
+        )
+        step_changed = ctx.submitted_story is None or (
+            cutscene_switched
+            if state is MainStoryWalkState.CUTSCENE
+            else not story_action.same_step(ctx.submitted_story)
+        )
+        if step_changed:
+            if ctx.submitted_story is not None:
+                ctx.last_progress_at = now
+            ctx.story_attempts = 0
+        if ctx.story_attempts != 0 and now < ctx.story_retry_at:
+            return None
+        if ctx.story_attempts >= STORY_CLICK_ATTEMPTS:
+            return self._main_story_walk_stuck(
+                frame, f"{story_action.label}后剧情未推进", evidence, objective_text,
+            )
+        point = story_action.point or self._main_story_subtitle_point(frame, ctx.threshold)
+        if state is MainStoryWalkState.CUTSCENE:
+            if ctx.story_attempts == 0:
+                ctx.dialogue_before_skip = self._walk_dialogue_before_skip(frame, ctx.threshold)
+            ctx.submitted_cutscene_signature = frame_signature
+            ctx.cutscene_skips += 1
+        ctx.story_attempts += 1
+        ctx.submitted_story = story_action
+        ctx.story_retry_at = now + STORY_CLICK_CONFIRM_SECONDS
+        self.log_info(f"自动推主线：{story_action.label}（第 {ctx.story_attempts} 次）。")
+        self._click_reference(*point)
+        self.sleep(0.8)
+        return None
+
+    def _handle_walk_terminal_or_wait_state(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        now: float,
+    ) -> bool | None:
+        if state is MainStoryWalkState.ALL_CLEAR:
+            self.save_frame("main_story_walk_all_clear", frame)
+            self.info_set("推主线停止原因", "主线已完成")
+            self.log_info("自动推主线：主线已全部完成，任务正常结束。")
+            return True
+        if state is MainStoryWalkState.LOBBY:
+            if ctx.waiting_since is None:
+                ctx.waiting_since = now
+            if now - ctx.waiting_since >= ctx.confirm_seconds:
+                return self._main_story_walk_stuck(
                     frame,
-                    f"主线目标 {stuck_seconds:.0f} 秒没有推进",
+                    "未识别到主线野外场景（追踪条显示「开始难度」＝还站在大厅，"
+                    "请先进入主线野外场景再启动）",
                     evidence,
                     objective_text,
                 )
-
-            cycles += 1
-            if probe:
-                probe_lines.append(
-                    f"{monotonic() - started_at:8.1f}s {state.value} "
-                    f"delta={delta:5.1f} 目标={signature or '-'}",
+            return None
+        if state is MainStoryWalkState.NPC_TALK:
+            # 身旁普通 NPC 的聊天页：追踪条目标就是它时，脚本再怎么点也推进
+            # 不了主线，直接停任务让玩家处理（issue #87）。
+            if ctx.waiting_since is None:
+                ctx.waiting_since = now
+            if now - ctx.waiting_since >= NPC_TALK_CONFIRM_SECONDS:
+                return self._main_story_walk_stuck(
+                    frame,
+                    "停在了NPC对话界面，自动推主线无法从这里继续；"
+                    "请手动结束对话（点左上角返回）后再启动本任务",
+                    evidence,
+                    objective_text,
                 )
-                if cycles % PROBE_FLUSH_EVERY == 0:
-                    self.write_probe_text(
-                        "main_story_walk_probe.txt",
-                        probe_lines[-200:],
-                        info_label="推主线调试文件",
-                    )
+            return None
+        if state is MainStoryWalkState.UNKNOWN:
+            if ctx.waiting_since is None:
+                ctx.waiting_since = now
+            if now - ctx.waiting_since >= ctx.confirm_seconds:
+                reason = "界面持续无法识别"
+                if ctx.submitted_story is not None:
+                    reason = f"{ctx.submitted_story.label}后无法确认剧情是否推进"
+                return self._main_story_walk_stuck(
+                    frame, reason, evidence, objective_text,
+                )
+        return None
 
-            self.sleep(WALK_POLL_SECONDS)
+    def _walk_post_step_checks(
+        self,
+        ctx: _WalkRuntimeState,
+        frame,
+        state: MainStoryWalkState,
+        evidence: str,
+        objective_text: str,
+        signature: str,
+        delta: float,
+    ) -> bool | None:
+        now = monotonic()
+        if ctx.submitted_story is not None and now >= ctx.story_retry_at + ctx.confirm_seconds:
+            reason = f"{ctx.submitted_story.label}后无法确认剧情是否推进"
+            return self._main_story_walk_stuck(
+                frame, reason, evidence, objective_text,
+            )
+        if state is not MainStoryWalkState.FIELD:
+            ctx.prompt_point = None
+            ctx.prompt_since = None
+            ctx.interact_failures = 0
+        if state not in BATTLE_STATES and stuck_due(
+            ctx.last_progress_at, now, ctx.stuck_seconds,
+        ):
+            return self._main_story_walk_stuck(
+                frame,
+                f"主线目标 {ctx.stuck_seconds:.0f} 秒没有推进",
+                evidence,
+                objective_text,
+            )
+        ctx.cycles += 1
+        if ctx.probe and ctx.probe_lines is not None:
+            ctx.probe_lines.append(
+                f"{now - ctx.started_at:8.1f}s {state.value} "
+                f"delta={delta:5.1f} 目标={signature or '-'}",
+            )
+            if ctx.cycles % PROBE_FLUSH_EVERY == 0:
+                self.write_probe_text(
+                    "main_story_walk_probe.txt",
+                    ctx.probe_lines[-200:],
+                    info_label="推主线调试文件",
+                )
+        return None
 
     def _walk_state(
         self,

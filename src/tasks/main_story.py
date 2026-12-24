@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from time import monotonic
 
@@ -846,320 +847,399 @@ class MainStoryConfigMixin:
         )
 
 
+@dataclass
+class _MainStoryFarmState:
+    """主线快速探索刷取主循环的运行期状态。"""
+
+    battle_limit: int
+    battle_wait: float
+    threshold: float
+    stop_on_unknown: bool
+    auto_start: bool
+    deadline: float | None
+    battles: int = 0
+    autos: int = 0
+    cycles: int = 0
+    battle_failures: int = 0
+    battle_turn_clicks: int = 0
+    cutscene_clicks: int = 0
+    story_clicks: int = 0
+    skip_confirm_rounds: int = 0
+    prepare_misses: int = 0
+    busy_since: float | None = None
+    busy_announced: bool = False
+    unknown_since: float | None = None
+    last_evidence: str = ""
+
+
+def _reset_farm_counters_for_state(
+    ctx: _MainStoryFarmState,
+    state: MainStoryState,
+) -> MainStoryState:
+    if state is not MainStoryState.CUTSCENE:
+        ctx.cutscene_clicks = 0
+    if state is not MainStoryState.STORY_DIALOG:
+        ctx.story_clicks = 0
+    if state is not MainStoryState.SKIP_CONFIRM:
+        ctx.skip_confirm_rounds = 0
+    if state not in PREPARE_STATES:
+        ctx.prepare_misses = 0
+    if not ctx.auto_start and state in PREPARE_STATES:
+        # 关掉自动开跑：这几个界面按未识别处理，交给下面的等待/超时逻辑。
+        return MainStoryState.BUSY
+    return state
+
+
+def _dispatch_farm_state(
+    task,
+    ctx: _MainStoryFarmState,
+    frame,
+    state: MainStoryState,
+) -> bool | str | None:
+    if state in (
+        MainStoryState.CUTSCENE,
+        MainStoryState.SKIP_CONFIRM,
+        MainStoryState.STORY_DIALOG,
+    ):
+        return _handle_farm_story_state(task, ctx, frame, state)
+    if state in PREPARE_ACTIONS:
+        return _handle_farm_prepare_state(task, ctx, frame, state)
+    if state in (
+        MainStoryState.IN_STAGE,
+        MainStoryState.LIST_AUTO,
+        MainStoryState.LIST_BATTLE,
+        MainStoryState.LIST_OTHER_BUTTON,
+    ):
+        return _handle_farm_list_state(task, ctx, frame, state)
+    if state in (
+        MainStoryState.IN_BATTLE_TURN,
+        MainStoryState.VICTORY,
+        MainStoryState.REWARD_POPUP,
+        MainStoryState.ALL_CLEAR,
+    ):
+        return _handle_farm_battle_or_result_state(task, ctx, frame, state)
+    return None
+
+
+def _handle_farm_story_state(
+    task,
+    ctx: _MainStoryFarmState,
+    frame,
+    state: MainStoryState,
+) -> str | None:
+    if state is MainStoryState.CUTSCENE and ctx.cutscene_clicks < CUTSCENE_SKIP_ATTEMPTS:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        ctx.cutscene_clicks += 1
+        task.log_info(
+            f"主线刷取：剧情过场，点右上角跳过（第 {ctx.cutscene_clicks} 次）。",
+        )
+        task._click_reference(*CUTSCENE_SKIP_POINT)
+        task.sleep(1.0)
+        return "continue"
+
+    if state is MainStoryState.SKIP_CONFIRM:
+        # 跳过图标点掉后游戏再问一次「跳过对话」——点「确认」。
+        # 这里也走带重试的点击：弹窗刚出来时输入还可能被吃掉。
+        if ctx.skip_confirm_rounds < SKIP_CONFIRM_ROUNDS:
+            ctx.skip_confirm_rounds += 1
+            ctx.busy_since, ctx.busy_announced = None, False
+            ctx.unknown_since = None
+            task.log_info(
+                f"主线刷取：跳过对话确认框，点「确认」"
+                f"（第 {ctx.skip_confirm_rounds}/{SKIP_CONFIRM_ROUNDS} 轮）。",
+            )
+            point = task._main_story_skip_confirm_point(frame, ctx.threshold)
+            if task._main_story_click_and_confirm(
+                state, point, CLICK_CONFIRM_SECONDS, ctx.threshold, "确认跳过对话",
+            ):
+                ctx.skip_confirm_rounds = 0
+                return "continue"
+            # 一轮点不动也不判失败：稍等再整轮重来，交给下面的等待逻辑兜底。
+            task.log_info("主线刷取：跳过对话确认框点「确认」无响应，稍后重试。")
+            task.sleep(1.0)
+            return "continue"
+        if ctx.skip_confirm_rounds == SKIP_CONFIRM_ROUNDS:
+            ctx.skip_confirm_rounds += 1  # 只提示一次，之后交给等待逻辑
+            task.log_info(
+                f"主线刷取：跳过对话确认框已试 {SKIP_CONFIRM_ROUNDS} 轮仍点不动，"
+                "改为等待确认。",
+            )
+        return None
+
+    if state is MainStoryState.STORY_DIALOG:
+        # 没有跳过图标的剧情演出：底部一句对白 + 一个小三角，点画面继续下一句。
+        if ctx.story_clicks < STORY_ADVANCE_CLICKS:
+            ctx.busy_since, ctx.busy_announced = None, False
+            ctx.unknown_since = None
+            ctx.story_clicks += 1
+            point = task._main_story_subtitle_point(frame, ctx.threshold)
+            task.log_info(
+                f"主线刷取：剧情演出，点画面继续（第 {ctx.story_clicks} 次）。",
+            )
+            task._click_reference(*point)
+            task.sleep(1.0)
+            return "continue"
+        if ctx.story_clicks == STORY_ADVANCE_CLICKS:
+            ctx.story_clicks += 1  # 只提示一次，之后交给等待逻辑
+            task.log_info(
+                f"主线刷取：剧情演出已连点 {STORY_ADVANCE_CLICKS} 次还停在对话，"
+                "改为等待确认。",
+            )
+    return None
+
+
+def _handle_farm_prepare_state(
+    task,
+    ctx: _MainStoryFarmState,
+    frame,
+    state: MainStoryState,
+) -> bool | str:
+    # 大厅开跑的三步：追踪条「开始难度」→「领取探索」→「立刻前往」。
+    # 点不动不立刻判失败：一轮点不动就歇几秒整轮重来，连续几轮才停机。
+    ctx.busy_since, ctx.busy_announced = None, False
+    ctx.unknown_since = None
+    bounds, name, keywords, fallback, label = PREPARE_ACTIONS[state]
+    task.log_info(f"主线刷取：{state.value}，点「{label}」。")
+    point = task._main_story_button_point(
+        frame, bounds, name, keywords, ctx.threshold, fallback,
+    )
+    if task._main_story_click_and_confirm(
+        state, point, CLICK_CONFIRM_SECONDS, ctx.threshold, label,
+    ):
+        ctx.prepare_misses = 0
+        return "continue"
+    ctx.prepare_misses += 1
+    if ctx.prepare_misses < PREPARE_RETRY_ROUNDS:
+        task.log_info(
+            f"主线刷取：「{label}」这一轮点不动，"
+            f"第 {ctx.prepare_misses}/{PREPARE_RETRY_ROUNDS} 轮，"
+            f"等 {PREPARE_RETRY_SLEEP:.0f} 秒后重来。",
+        )
+        task.sleep(PREPARE_RETRY_SLEEP)
+        return "continue"
+    return task._main_story_stuck(
+        frame, f"点击「{label}」连续 {PREPARE_RETRY_ROUNDS} 轮无反应",
+    )
+
+
+def _handle_farm_list_state(
+    task,
+    ctx: _MainStoryFarmState,
+    frame,
+    state: MainStoryState,
+) -> bool | str:
+    if state is MainStoryState.IN_STAGE:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        # 关卡内看不到列表标题（那块区域是地图），此处不做关卡校验，
+        # 校验统一放到列表页做。
+        task.log_info("主线刷取：打开快速探索列表。")
+        if task._main_story_click_and_confirm(
+            state, IN_STAGE_BUTTON_POINT, CLICK_CONFIRM_SECONDS, ctx.threshold,
+            "进行快速探索",
+        ):
+            return "continue"
+        return task._main_story_stuck(frame, "点击「进行快速探索」后界面无变化")
+
+    if state is MainStoryState.LIST_AUTO:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        if not task._main_story_verify_title(frame, ctx.threshold):
+            return task._main_story_abort(frame, "关卡标题校验未通过")
+        task.log_info("主线刷取：自动进行。")
+        ctx.autos += 1
+        task._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
+        # 自动进行要跑完一串节点才回到列表或进战斗，确认窗口比普通点击宽。
+        clicked = task._main_story_click_and_confirm(
+            state, LIST_BUTTON_POINT, AUTO_CONFIRM_SECONDS, ctx.threshold,
+            "自动进行",
+        )
+        if clicked and task._main_story_wait_change(state, ctx.battle_wait, ctx.threshold):
+            # 已离开列表，仍要继续等真正回到可操作界面。
+            return "continue"
+        if clicked:
+            return task._main_story_stuck(frame, "点击「自动进行」后界面长时间无变化")
+        return task._main_story_stuck(frame, "点击「自动进行」后界面无变化")
+
+    if state is MainStoryState.LIST_BATTLE:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        if ctx.battle_limit and ctx.battles >= ctx.battle_limit:
+            task.log_info(f"主线刷取：已达战斗次数上限 {ctx.battle_limit}，结束。")
+            task._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
+            return True
+        if not task._main_story_verify_title(frame, ctx.threshold):
+            return task._main_story_abort(frame, "关卡标题校验未通过")
+        task.log_info(f"主线刷取：第 {ctx.battles + 1} 场战斗。")
+        if not task._main_story_click_and_confirm(
+            state, LIST_BUTTON_POINT, CLICK_CONFIRM_SECONDS, ctx.threshold,
+            "战斗",
+        ):
+            return task._main_story_stuck(
+                frame, "点击「战斗」多次后界面仍无变化（输入可能被游戏吞掉）",
+            )
+        ctx.battles += 1
+        # 新的一场战斗：这一场的「BATTLE」点击次数重新计。
+        ctx.battle_turn_clicks = 0
+        task._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
+        # 已经离开列表页，接下来安心等战斗结算。
+        if task._main_story_wait_change(state, ctx.battle_wait, ctx.threshold):
+            return "continue"
+        return task._main_story_stuck(frame, "点击「战斗」后未等到结算")
+
+    # LIST_OTHER_BUTTON
+    if task.config.get("主线未知界面时停止", True):
+        if ctx.unknown_since is None:
+            ctx.unknown_since = monotonic()
+            ctx.busy_since, ctx.busy_announced = None, False
+            task.sleep(0.5)
+            return "continue"
+        if monotonic() - ctx.unknown_since >= LIST_OTHER_CONFIRM_SECONDS:
+            return task._main_story_abort(
+                frame, "列表按钮文字未知（可能已无可刷节点）",
+            )
+        task.sleep(0.5)
+        return "continue"
+    ctx.unknown_since = None
+    ctx.busy_since, ctx.busy_announced = None, False
+    task.sleep(1.0)
+    return "continue"
+
+
+def _handle_farm_battle_or_result_state(
+    task,
+    ctx: _MainStoryFarmState,
+    frame,
+    state: MainStoryState,
+) -> bool | str | None:
+    if state is MainStoryState.IN_BATTLE_TURN:
+        # 战斗没在自动跑：右下角停在「TURN. N | BATTLE」，回合不走、Boss 血量一动不动。
+        ctx.unknown_since = None
+        if ctx.battle_turn_clicks < BATTLE_TURN_CLICKS:
+            ctx.busy_since, ctx.busy_announced = None, False
+            ctx.battle_turn_clicks += 1
+            task.log_info(
+                f"主线刷取：战斗停在开回合前，点「BATTLE」"
+                f"（本场第 {ctx.battle_turn_clicks}/{BATTLE_TURN_CLICKS} 次）。",
+            )
+            point = task._main_story_battle_turn_point(frame, ctx.threshold)
+            task._click_reference(*point)
+            task.sleep(BATTLE_TURN_INTERVAL)
+            return "continue"
+        if ctx.battle_turn_clicks == BATTLE_TURN_CLICKS:
+            ctx.battle_turn_clicks += 1  # 只提示一次，之后交给等待逻辑
+            task.log_info(
+                f"主线刷取：本场战斗已点 {BATTLE_TURN_CLICKS} 次「BATTLE」还没打完，"
+                "改为等待确认。",
+            )
+        return None
+
+    if state is MainStoryState.VICTORY:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        title = task._main_story_ocr(frame, VICTORY_TITLE_ROI, "主线结算标题", ctx.threshold)
+        if keyword_match_count(title, FAILED_KEYWORDS):
+            ctx.battle_failures += 1
+            task.info_set("主线连续失败次数", ctx.battle_failures)
+            task.log_info(f"主线刷取：本场战斗失败（连续 {ctx.battle_failures} 次）。")
+            if ctx.battle_failures >= MAX_CONSECUTIVE_BATTLE_FAILURES:
+                return task._main_story_abort(
+                    frame,
+                    f"连续 {ctx.battle_failures} 场战斗失败，疑似打不过该节点，已停止",
+                )
+        else:
+            ctx.battle_failures = 0
+            task.info_set("主线连续失败次数", 0)
+        task.log_info("主线刷取：结算完成，离开战斗。")
+        if task._main_story_click_and_confirm(
+            state, VICTORY_LEAVE_POINT, CLICK_CONFIRM_SECONDS, ctx.threshold,
+            "离开",
+        ):
+            ctx.cycles += 1
+            task._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
+            return "continue"
+        return task._main_story_stuck(frame, "点击「离开」后界面无变化")
+
+    if state is MainStoryState.REWARD_POPUP:
+        ctx.busy_since, ctx.busy_announced = None, False
+        ctx.unknown_since = None
+        task.log_info("主线刷取：奖励弹窗，点击关闭。")
+        point = task._main_story_reward_click_point(frame, ctx.threshold)
+        if task._main_story_click_and_confirm(
+            state, point, CLICK_CONFIRM_SECONDS, ctx.threshold, "奖励弹窗",
+        ):
+            return "continue"
+        return task._main_story_stuck(frame, "点击「奖励弹窗」后界面无变化")
+
+    # ALL_CLEAR
+    ctx.busy_since, ctx.busy_announced = None, False
+    ctx.unknown_since = None
+    task._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
+    task.log_info("主线刷取：该难度主线已全部探索完成，任务正常结束。")
+    task.save_frame("main_story_all_clear", frame)
+    task.info_set("主线停止原因", "该难度主线已全部探索完成")
+    return True
+
+
+def _handle_farm_busy_wait(task, ctx: _MainStoryFarmState, frame) -> bool | None:
+    # BUSY / IN_BATTLE：战斗中、剧情中、掉落弹窗等。
+    ctx.unknown_since = None
+    now = monotonic()
+    if ctx.busy_since is None:
+        ctx.busy_since = now
+        if not ctx.busy_announced:
+            ctx.busy_announced = True
+            task.log_info("主线刷取：等待界面推进。")
+        return None
+    if now - ctx.busy_since <= ctx.battle_wait:
+        return None
+    if ctx.stop_on_unknown:
+        return task._main_story_stuck(
+            frame, f"界面无推进超过 {ctx.battle_wait:.0f} 秒",
+        )
+    ctx.busy_since, ctx.busy_announced = now, False
+    return None
+
+
 class MainStoryFeatureMixin(MainStoryVisionMixin):
     """主线刷取的状态机主体。"""
 
     def run_main_story_farm(self) -> bool:
-        battle_limit = int(self.config.get("主线战斗次数上限", 0) or 0)
         minute_limit = float(self.config.get("主线时间上限分钟", 0.0) or 0.0)
-        battle_wait = float(self.config.get("主线战斗等待秒数", 120.0))
-        threshold = float(self.config.get("主线 OCR 阈值", 0.2))
-        stop_on_unknown = bool(self.config.get("主线未知界面时停止", True))
-        auto_start = bool(self.config.get("主线自动开始难度", True))
-
-        deadline = monotonic() + minute_limit * 60 if minute_limit > 0 else None
-
-        battles = 0
-        autos = 0
-        cycles = 0
-        battle_failures = 0
-        battle_turn_clicks = 0
-        cutscene_clicks = 0
-        story_clicks = 0
-        skip_confirm_rounds = 0
-        prepare_misses = 0
-        busy_since: float | None = None
-        busy_announced = False
-        unknown_since: float | None = None
-        last_evidence = ""
-
-        self._main_story_set_stats(battles, autos, cycles)
+        ctx = _MainStoryFarmState(
+            battle_limit=int(self.config.get("主线战斗次数上限", 0) or 0),
+            battle_wait=float(self.config.get("主线战斗等待秒数", 120.0)),
+            threshold=float(self.config.get("主线 OCR 阈值", 0.2)),
+            stop_on_unknown=bool(self.config.get("主线未知界面时停止", True)),
+            auto_start=bool(self.config.get("主线自动开始难度", True)),
+            deadline=monotonic() + minute_limit * 60 if minute_limit > 0 else None,
+        )
+        self._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
 
         while True:
-            if deadline is not None and monotonic() >= deadline:
+            if ctx.deadline is not None and monotonic() >= ctx.deadline:
                 self.log_info("主线刷取：到达时间上限，结束。")
-                self._main_story_set_stats(battles, autos, cycles)
+                self._main_story_set_stats(ctx.battles, ctx.autos, ctx.cycles)
                 return True
 
             frame = self.capture_frame()
-            state, evidence = self._main_story_state(frame, threshold)
+            state, evidence = self._main_story_state(frame, ctx.threshold)
             # 界面判定没变就不重复写状态，避免状态面板被同一行刷屏。
-            if evidence != last_evidence:
-                last_evidence = evidence
+            if evidence != ctx.last_evidence:
+                ctx.last_evidence = evidence
                 self.info_set("主线当前界面", f"{state.value}｜{evidence}")
 
-            if state is not MainStoryState.CUTSCENE:
-                cutscene_clicks = 0
-            if state is not MainStoryState.STORY_DIALOG:
-                story_clicks = 0
-            if state is not MainStoryState.SKIP_CONFIRM:
-                skip_confirm_rounds = 0
-            if state not in PREPARE_STATES:
-                prepare_misses = 0
-            if not auto_start and state in PREPARE_STATES:
-                # 关掉自动开跑：这几个界面按未识别处理，交给下面的等待/超时逻辑。
-                state = MainStoryState.BUSY
-
-            if state is MainStoryState.CUTSCENE and cutscene_clicks < CUTSCENE_SKIP_ATTEMPTS:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                cutscene_clicks += 1
-                self.log_info(
-                    f"主线刷取：剧情过场，点右上角跳过（第 {cutscene_clicks} 次）。",
-                )
-                self._click_reference(*CUTSCENE_SKIP_POINT)
-                self.sleep(1.0)
+            state = _reset_farm_counters_for_state(ctx, state)
+            outcome = _dispatch_farm_state(self, ctx, frame, state)
+            if isinstance(outcome, bool):
+                return outcome
+            if outcome == "continue":
                 continue
 
-            if state is MainStoryState.SKIP_CONFIRM:
-                # 跳过图标点掉后游戏再问一次「跳过对话」——点「确认」。
-                # 这里也走带重试的点击：弹窗刚出来时输入还可能被吃掉。
-                if skip_confirm_rounds < SKIP_CONFIRM_ROUNDS:
-                    skip_confirm_rounds += 1
-                    busy_since, busy_announced = None, False
-                    unknown_since = None
-                    self.log_info(
-                        f"主线刷取：跳过对话确认框，点「确认」"
-                        f"（第 {skip_confirm_rounds}/{SKIP_CONFIRM_ROUNDS} 轮）。",
-                    )
-                    point = self._main_story_skip_confirm_point(frame, threshold)
-                    if self._main_story_click_and_confirm(
-                        state, point, CLICK_CONFIRM_SECONDS, threshold, "确认跳过对话",
-                    ):
-                        skip_confirm_rounds = 0
-                        continue
-                    # 一轮点不动也不判失败：稍等再整轮重来，交给下面的等待逻辑兜底。
-                    self.log_info("主线刷取：跳过对话确认框点「确认」无响应，稍后重试。")
-                    self.sleep(1.0)
-                    continue
-                if skip_confirm_rounds == SKIP_CONFIRM_ROUNDS:
-                    skip_confirm_rounds += 1  # 只提示一次，之后交给等待逻辑
-                    self.log_info(
-                        f"主线刷取：跳过对话确认框已试 {SKIP_CONFIRM_ROUNDS} 轮仍点不动，"
-                        "改为等待确认。",
-                    )
-
-            if state is MainStoryState.STORY_DIALOG:
-                # 没有跳过图标的剧情演出：底部一句对白 + 一个小三角，点画面继续下一句。
-                # 一句一次点击，整段剧情可能几十句，所以次数给得很宽；
-                # 用完也不是直接判失败，而是交回下面的等待/超时逻辑。
-                if story_clicks < STORY_ADVANCE_CLICKS:
-                    busy_since, busy_announced = None, False
-                    unknown_since = None
-                    story_clicks += 1
-                    point = self._main_story_subtitle_point(frame, threshold)
-                    self.log_info(
-                        f"主线刷取：剧情演出，点画面继续（第 {story_clicks} 次）。",
-                    )
-                    self._click_reference(*point)
-                    self.sleep(1.0)
-                    continue
-                if story_clicks == STORY_ADVANCE_CLICKS:
-                    story_clicks += 1  # 只提示一次，之后交给等待逻辑
-                    self.log_info(
-                        f"主线刷取：剧情演出已连点 {STORY_ADVANCE_CLICKS} 次还停在对话，"
-                        "改为等待确认。",
-                    )
-
-            prepare = PREPARE_ACTIONS.get(state)
-            if prepare is not None:
-                # 大厅开跑的三步：追踪条「开始难度」→「领取探索」→「立刻前往」。
-                # 点不动不立刻判失败：一轮点不动就歇几秒整轮重来，连续几轮才停机。
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                bounds, name, keywords, fallback, label = prepare
-                self.log_info(f"主线刷取：{state.value}，点「{label}」。")
-                point = self._main_story_button_point(
-                    frame, bounds, name, keywords, threshold, fallback,
-                )
-                if self._main_story_click_and_confirm(
-                    state, point, CLICK_CONFIRM_SECONDS, threshold, label,
-                ):
-                    prepare_misses = 0
-                    continue
-                prepare_misses += 1
-                if prepare_misses < PREPARE_RETRY_ROUNDS:
-                    self.log_info(
-                        f"主线刷取：「{label}」这一轮点不动，"
-                        f"第 {prepare_misses}/{PREPARE_RETRY_ROUNDS} 轮，"
-                        f"等 {PREPARE_RETRY_SLEEP:.0f} 秒后重来。",
-                    )
-                    self.sleep(PREPARE_RETRY_SLEEP)
-                    continue
-                return self._main_story_stuck(
-                    frame, f"点击「{label}」连续 {PREPARE_RETRY_ROUNDS} 轮无反应",
-                )
-
-            if state is MainStoryState.IN_STAGE:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                # 关卡内看不到列表标题（那块区域是地图），此处不做关卡校验，
-                # 校验统一放到列表页做。
-                self.log_info("主线刷取：打开快速探索列表。")
-                if self._main_story_click_and_confirm(
-                    state, IN_STAGE_BUTTON_POINT, CLICK_CONFIRM_SECONDS, threshold,
-                    "进行快速探索",
-                ):
-                    continue
-                return self._main_story_stuck(frame, "点击「进行快速探索」后界面无变化")
-
-            if state is MainStoryState.LIST_AUTO:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                if not self._main_story_verify_title(frame, threshold):
-                    return self._main_story_abort(frame, "关卡标题校验未通过")
-                self.log_info("主线刷取：自动进行。")
-                autos += 1
-                self._main_story_set_stats(battles, autos, cycles)
-                # 自动进行要跑完一串节点才回到列表或进战斗，确认窗口比普通点击宽。
-                clicked = self._main_story_click_and_confirm(
-                    state, LIST_BUTTON_POINT, AUTO_CONFIRM_SECONDS, threshold,
-                    "自动进行",
-                )
-                if clicked and self._main_story_wait_change(state, battle_wait, threshold):
-                    # 已离开列表，仍要继续等真正回到可操作界面。
-                    continue
-                if clicked:
-                    return self._main_story_stuck(frame, "点击「自动进行」后界面长时间无变化")
-                return self._main_story_stuck(frame, "点击「自动进行」后界面无变化")
-
-            if state is MainStoryState.LIST_BATTLE:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                if battle_limit and battles >= battle_limit:
-                    self.log_info(f"主线刷取：已达战斗次数上限 {battle_limit}，结束。")
-                    self._main_story_set_stats(battles, autos, cycles)
-                    return True
-                if not self._main_story_verify_title(frame, threshold):
-                    return self._main_story_abort(frame, "关卡标题校验未通过")
-                self.log_info(f"主线刷取：第 {battles + 1} 场战斗。")
-                if not self._main_story_click_and_confirm(
-                    state, LIST_BUTTON_POINT, CLICK_CONFIRM_SECONDS, threshold,
-                    "战斗",
-                ):
-                    return self._main_story_stuck(
-                        frame, "点击「战斗」多次后界面仍无变化（输入可能被游戏吞掉）",
-                    )
-                battles += 1
-                # 新的一场战斗：这一场的「BATTLE」点击次数重新计。
-                battle_turn_clicks = 0
-                self._main_story_set_stats(battles, autos, cycles)
-                # 已经离开列表页，接下来安心等战斗结算。
-                if self._main_story_wait_change(state, battle_wait, threshold):
-                    continue
-                return self._main_story_stuck(frame, "点击「战斗」后未等到结算")
-
-            if state is MainStoryState.IN_BATTLE_TURN:
-                # 战斗没在自动跑：右下角停在「TURN. N | BATTLE」，回合不走、Boss 血量
-                # 一动不动。点一下 BATTLE 等于替玩家开这一回合，下一回合再点。
-                # 一场战斗的点击次数有上限，用完就交回下面的等待/超时逻辑，不在这里停机。
-                unknown_since = None
-                if battle_turn_clicks < BATTLE_TURN_CLICKS:
-                    busy_since, busy_announced = None, False
-                    battle_turn_clicks += 1
-                    self.log_info(
-                        f"主线刷取：战斗停在开回合前，点「BATTLE」"
-                        f"（本场第 {battle_turn_clicks}/{BATTLE_TURN_CLICKS} 次）。",
-                    )
-                    point = self._main_story_battle_turn_point(frame, threshold)
-                    self._click_reference(*point)
-                    self.sleep(BATTLE_TURN_INTERVAL)
-                    continue
-                if battle_turn_clicks == BATTLE_TURN_CLICKS:
-                    battle_turn_clicks += 1  # 只提示一次，之后交给等待逻辑
-                    self.log_info(
-                        f"主线刷取：本场战斗已点 {BATTLE_TURN_CLICKS} 次「BATTLE」还没打完，"
-                        "改为等待确认。",
-                    )
-
-            if state is MainStoryState.VICTORY:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                title = self._main_story_ocr(frame, VICTORY_TITLE_ROI, "主线结算标题", threshold)
-                if keyword_match_count(title, FAILED_KEYWORDS):
-                    battle_failures += 1
-                    self.info_set("主线连续失败次数", battle_failures)
-                    self.log_info(f"主线刷取：本场战斗失败（连续 {battle_failures} 次）。")
-                    if battle_failures >= MAX_CONSECUTIVE_BATTLE_FAILURES:
-                        return self._main_story_abort(
-                            frame,
-                            f"连续 {battle_failures} 场战斗失败，疑似打不过该节点，已停止",
-                        )
-                else:
-                    battle_failures = 0
-                    self.info_set("主线连续失败次数", 0)
-                self.log_info("主线刷取：结算完成，离开战斗。")
-                if self._main_story_click_and_confirm(
-                    state, VICTORY_LEAVE_POINT, CLICK_CONFIRM_SECONDS, threshold,
-                    "离开",
-                ):
-                    cycles += 1
-                    self._main_story_set_stats(battles, autos, cycles)
-                    continue
-                return self._main_story_stuck(frame, "点击「离开」后界面无变化")
-
-            if state is MainStoryState.REWARD_POPUP:
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                self.log_info("主线刷取：奖励弹窗，点击关闭。")
-                point = self._main_story_reward_click_point(frame, threshold)
-                if self._main_story_click_and_confirm(
-                    state, point, CLICK_CONFIRM_SECONDS, threshold, "奖励弹窗",
-                ):
-                    continue
-                return self._main_story_stuck(frame, "点击「奖励弹窗」后界面无变化")
-
-            if state is MainStoryState.ALL_CLEAR:
-                # 该难度所有节点都刷完了，游戏弹「完成主线任务 / 已完成…所有探索」。
-                # 画面上没有可点按钮，这属于**正常终局**，不是卡住：
-                # 存图留证后按成功结束，避免旧实现白等 120 秒再报失败。
-                busy_since, busy_announced = None, False
-                unknown_since = None
-                self._main_story_set_stats(battles, autos, cycles)
-                self.log_info("主线刷取：该难度主线已全部探索完成，任务正常结束。")
-                self.save_frame("main_story_all_clear", frame)
-                self.info_set("主线停止原因", "该难度主线已全部探索完成")
-                return True
-
-            if state is MainStoryState.LIST_OTHER_BUTTON:
-                # 列表页还在，但按钮既不是自动进行也不是战斗：通常意味着本关已无
-                # 可推进的节点，或是游戏新增了未知按钮。停下来比乱点安全。
-                # 但单帧 OCR 噪声也会落进这里，所以要求持续确认一段时间才真停。
-                if self.config.get("主线未知界面时停止", True):
-                    if unknown_since is None:
-                        unknown_since = monotonic()
-                        busy_since, busy_announced = None, False
-                        self.sleep(0.5)
-                        continue
-                    if monotonic() - unknown_since >= LIST_OTHER_CONFIRM_SECONDS:
-                        return self._main_story_abort(
-                            frame, "列表按钮文字未知（可能已无可刷节点）",
-                        )
-                    self.sleep(0.5)
-                    continue
-                unknown_since = None
-                busy_since, busy_announced = None, False
-                self.sleep(1.0)
-                continue
-
-            # BUSY / IN_BATTLE：战斗中、剧情中、掉落弹窗等。战斗期间认不出界面
-            # 是正常的，用「主线战斗等待秒数」兜底，超时才认为真卡住了。
-            # IN_BATTLE 特意不走独立分支，就是为了让它沿用同一套超时兜底；
-            # IN_BATTLE_TURN 点满上限后也落到这里，同样交给超时兜底。
-            unknown_since = None
-            now = monotonic()
-            if busy_since is None:
-                busy_since = now
-                if not busy_announced:
-                    busy_announced = True
-                    self.log_info("主线刷取：等待界面推进。")
-            elif now - busy_since > battle_wait:
-                if stop_on_unknown:
-                    return self._main_story_stuck(
-                        frame, f"界面无推进超过 {battle_wait:.0f} 秒",
-                    )
-                busy_since, busy_announced = now, False
-
+            busy_outcome = _handle_farm_busy_wait(self, ctx, frame)
+            if isinstance(busy_outcome, bool):
+                return busy_outcome
             self.sleep(0.5)
 
     def _main_story_state(

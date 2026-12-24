@@ -739,6 +739,96 @@ class SkillExecutionMixin:
                 self.task.sleep(ACTION_ICON_DETECTION_INTERVAL)
         self._skill_layout_checked = True
 
+    def _inspect_skill_menu_frame(
+        self, frame, expected_icons: tuple[ActionIconSpec, ...],
+    ) -> tuple[tuple[ActionIconDetection, ...], bool]:
+        detections = tuple(self.action_icons.detect(frame, icon) for icon in expected_icons)
+        opened = all(
+            value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
+            for value in detections
+        )
+        if (
+            not opened
+            and expected_icons == (SEARCH_ICON, ABSORB_ICON)
+            and detections[0].state is ActionIconState.AVAILABLE
+        ):
+            # The adjacent fraction identifies the menu only. Casting absorb
+            # still requires its own fresh icon, quota and ledger checks.
+            opened = self._read_count(ABSORB_ACTION, frame=frame, require_fraction=True) is not None
+        return detections, opened
+
+    def _inspect_skill_menu_window(
+        self, expected_icons: tuple[ActionIconSpec, ...],
+    ) -> tuple[tuple[ActionIconDetection, ...], bool, tuple | None]:
+        best_detections = None
+        partial_sample = None
+        attempt = recoveries = 0
+        while attempt < ACTION_ICON_DETECTION_SAMPLES:
+            frame, recovered = self._capture_skill_field()
+            if recovered:
+                recoveries += 1
+                if recoveries > 2:
+                    raise RuntimeError("技能栏确认期间反复发生场景切换，停止采集")
+                best_detections = None
+                partial_sample = None
+                attempt = 0
+            current, opened = self._inspect_skill_menu_frame(frame, expected_icons)
+            if opened:
+                return current, True, None
+            if any(
+                value.state in {ActionIconState.AVAILABLE, ActionIconState.USED}
+                for value in current
+            ):
+                partial_sample = (frame, current)
+            best_detections = (
+                current if best_detections is None
+                else tuple(
+                    max((previous, candidate), key=self._action_detection_rank)
+                    for previous, candidate in zip(best_detections, current, strict=True)
+                )
+            )
+            attempt += 1
+            if attempt < ACTION_ICON_DETECTION_SAMPLES:
+                self.task.sleep(ACTION_ICON_DETECTION_INTERVAL)
+        best_detections = best_detections or ()
+        opened = all(
+            value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
+            for value in best_detections
+        )
+        return best_detections, opened, partial_sample
+
+    def _recheck_partial_skill_menu(
+        self,
+        expected_icons: tuple[ActionIconSpec, ...],
+        frame,
+        current: tuple[ActionIconDetection, ...],
+        log_failure,
+    ) -> bool:
+        self.task.sleep(SKILL_GROUP_SWITCH_SETTLE_SECONDS)
+        _, opened, partial = self._inspect_skill_menu_window(expected_icons)
+        if opened or self._counts_prove_menu(expected_icons):
+            self._check_collection_skill_layout()
+            return True
+        if partial is not None:
+            frame, current = partial
+        reasons = []
+        for icon, detection in zip(expected_icons, current, strict=True):
+            action = SEARCH_ACTION if icon == SEARCH_ICON else COUNT_ACTIONS_BY_ICON[icon.name]
+            self._report_icon_detection(action, detection)
+            reason = detection.reason or "无详情"
+            reasons.append(f"{icon.name}={detection.state.value}（{reason}）")
+        report_user_action(
+            self.task,
+            "地图采集技能栏部分识别",
+            "请检查技能栏透明度及当前技能组配置",
+        )
+        log_failure("地图采集：技能栏部分识别，请检查透明度及技能组：" + "，".join(reasons))
+        try:
+            self.task.save_frame("collection_skill_menu_unconfirmed", frame)
+        except OSError as error:
+            self.task.log_warning(f"地图采集：技能栏诊断图保存失败：{error}")
+        return False
+
     def _open_skill_menu(
         self,
         expected_icons: tuple[ActionIconSpec, ...],
@@ -746,101 +836,17 @@ class SkillExecutionMixin:
         allow_group_one_recovery: bool = False,
         warn_on_failure: bool = True,
     ) -> bool:
-        def inspect(frame):
-            detections = tuple(self.action_icons.detect(frame, icon) for icon in expected_icons)
-            opened = all(
-                value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
-                for value in detections
-            )
-            if (not opened and expected_icons == (SEARCH_ICON, ABSORB_ICON)
-                    and detections[0].state is ActionIconState.AVAILABLE):
-                # The adjacent fraction identifies the menu only. Casting absorb
-                # still requires its own fresh icon, quota and ledger checks.
-                count = self._read_count(ABSORB_ACTION, frame=frame, require_fraction=True)
-                opened = count is not None
-            return detections, opened
-
-        def inspect_window():
-            best_detections = None
-            partial_sample = None
-            attempt = recoveries = 0
-            while attempt < ACTION_ICON_DETECTION_SAMPLES:
-                frame, recovered = self._capture_skill_field()
-                if recovered:
-                    recoveries += 1
-                    if recoveries > 2:
-                        raise RuntimeError("技能栏确认期间反复发生场景切换，停止采集")
-                    best_detections = None
-                    partial_sample = None
-                    attempt = 0
-                current, opened = inspect(frame)
-                if opened:
-                    return current, True, None
-                if any(value.state in {ActionIconState.AVAILABLE, ActionIconState.USED}
-                       for value in current):
-                    partial_sample = (frame, current)
-                if best_detections is None:
-                    best_detections = current
-                else:
-                    best_detections = tuple(
-                        max(
-                            (previous, candidate),
-                            key=self._action_detection_rank,
-                        )
-                        for previous, candidate in zip(
-                            best_detections,
-                            current,
-                            strict=True,
-                        )
-                    )
-                attempt += 1
-                if attempt < ACTION_ICON_DETECTION_SAMPLES:
-                    self.task.sleep(ACTION_ICON_DETECTION_INTERVAL)
-            best_detections = best_detections or ()
-            opened = all(
-                value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
-                for value in best_detections
-            )
-            return best_detections, opened, partial_sample
-
-        def recheck_partial(frame, current):
-            self.task.sleep(SKILL_GROUP_SWITCH_SETTLE_SECONDS)
-            _, opened, partial = inspect_window()
-            if opened or self._counts_prove_menu(expected_icons):
-                self._check_collection_skill_layout()
-                return True
-            if partial is not None:
-                frame, current = partial
-            reasons = []
-            for icon, detection in zip(expected_icons, current, strict=True):
-                action = SEARCH_ACTION if icon == SEARCH_ICON else COUNT_ACTIONS_BY_ICON[icon.name]
-                self._report_icon_detection(action, detection)
-                reason = detection.reason or "无详情"
-                reasons.append(f"{icon.name}={detection.state.value}（{reason}）")
-            report_user_action(
-                self.task,
-                "地图采集技能栏部分识别",
-                "请检查技能栏透明度及当前技能组配置",
-            )
-            log_failure("地图采集：技能栏部分识别，请检查透明度及技能组：" + "，".join(reasons))
-            try:
-                self.task.save_frame("collection_skill_menu_unconfirmed", frame)
-            except OSError as error:
-                self.task.log_warning(f"地图采集：技能栏诊断图保存失败：{error}")
-            return False
-
-        detections, opened, partial = inspect_window()
+        log_failure = self.task.log_warning if warn_on_failure else self.task.log_info
+        detections, opened, partial = self._inspect_skill_menu_window(expected_icons)
         if opened or self._counts_prove_menu(expected_icons):
             self._check_collection_skill_layout()
             return True
-
-        log_failure = self.task.log_warning if warn_on_failure else self.task.log_info
         states = ", ".join(
             f"{icon.name}={value.state.value}"
             for icon, value in zip(expected_icons, detections, strict=True)
         )
         if partial is not None:
-            return recheck_partial(*partial)
+            return self._recheck_partial_skill_menu(expected_icons, *partial, log_failure)
         if not allow_group_one_recovery:
             log_failure(f"地图采集：技能栏未确认：{states}。")
             return False
@@ -852,7 +858,7 @@ class SkillExecutionMixin:
         # 采集技能可能配置在任意技能组，逐组识别并停留在包含目标技能的一组。
         for group, point in sorted(SKILL_GROUP_RELATIVE_POINTS.items()):
             frame, _recovered = self._capture_skill_field()
-            detections, opened = inspect(frame)
+            detections, opened = self._inspect_skill_menu_frame(frame, expected_icons)
             if opened:
                 self._check_collection_skill_layout()
                 return True
@@ -860,16 +866,18 @@ class SkillExecutionMixin:
                 value.state not in {ActionIconState.ABSENT, ActionIconState.UNKNOWN}
                 for value in detections
             ):
-                return recheck_partial(frame, detections)
+                return self._recheck_partial_skill_menu(
+                    expected_icons, frame, detections, log_failure,
+                )
             self._status("技能组切换", f"采集技能未显示，切换到技能组{group}")
             self._forget_skill_evidence()
             self.task.operate_click(*point, after_sleep=SKILL_GROUP_SWITCH_SETTLE_SECONDS)
-            detections, opened, partial = inspect_window()
+            detections, opened, partial = self._inspect_skill_menu_window(expected_icons)
             if opened or self._counts_prove_menu(expected_icons):
                 self._check_collection_skill_layout()
                 return True
             if partial is not None:
-                return recheck_partial(*partial)
+                return self._recheck_partial_skill_menu(expected_icons, *partial, log_failure)
         states = ", ".join(
             f"{icon.name}={value.state.value}"
             for icon, value in zip(expected_icons, detections, strict=True)
@@ -1628,107 +1636,64 @@ class SkillExecutionMixin:
                 )
         return detection, before, self._skill_field_generation
 
-    def _click_prepared_action(
-        self, action, prepared, *, card_id, map_role, suppression_retry=False
-    ):
-        detection, before, generation = prepared
-
-        def current_outcome():
-            existing = self.progress.get_action_record(card_id, map_role, action.name)
-            early = self._existing_record_outcome(action, existing)
-            if early is not None:
-                return early
-            if (action is SUPPRESS_ACTION and generation != self._skill_field_generation
-                    and existing is not None and existing.get("state") == "blocked"):
-                return SkillExecutionResult(
-                    False, message=str(existing.get("message") or "压制旧点击待核验"),
-                    review_required=True,
-                )
-            return None
-
-        early = current_outcome()
-        if early is not None:
-            return early
-        after_summon = (action is SUPPRESS_ACTION and not suppression_retry
-                        and self._recent_summon_press(card_id, map_role) is not None)
-        if after_summon:
-            stop = self._wait_summon_settled(card_id, map_role)
-            early = current_outcome()
-            if early is not None:
-                return early
-            if stop is not None:
-                return stop
-        observed_at = monotonic()
-        frame, recovered = self._capture_skill_field()
-        early = current_outcome()
-        if early is not None:
-            return early
+    def _prepared_action_outcome(self, action, generation, *, card_id, map_role):
         existing = self.progress.get_action_record(card_id, map_role, action.name)
-        fresh = self.action_icons.detect(frame, action.icon)
+        early = self._existing_record_outcome(action, existing)
+        if early is not None:
+            return early
         if (
-            recovered or generation != self._skill_field_generation
-            or not self._action_detection_is_stable(detection, fresh)
+            action is SUPPRESS_ACTION
+            and generation != self._skill_field_generation
+            and existing is not None
+            and existing.get("state") == "blocked"
         ):
             return SkillExecutionResult(
-                False, message="消费前场景或技能状态变化，重新读取次数和图标", press_again=True,
-            )
-        if action is ABSORB_ACTION:
-            seconds = self._read_search_countdown(frame)
-            search = self.action_icons.detect(frame, SEARCH_ICON)
-            expires_at = observed_at + (seconds or 0)
-            if (seconds is None and existing is None
-                    and search.state is not ActionIconState.AVAILABLE):
-                reread = self._reread_absorb_preparation(prepared, card_id, map_role)
-                if isinstance(reread, SkillExecutionResult):
-                    return reread
-                frame, fresh, expires_at = reread
-            if (search.state is ActionIconState.AVAILABLE
-                    or expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS):
-                return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
-        retrying = existing is not None and existing.get("state") in {"armed", "clicked", "blocked"}
-        if suppression_retry and not retrying:
-            return SkillExecutionResult(
-                False, message="压制补点预留条件已变化", review_required=True
-            )
-        if retrying or after_summon:
-            observation = self._read_count_window(action, fresh, require_fraction=True)
-            if not observation.is_stable or observation.count != before:
-                if (
-                    suppression_retry
-                    and observation.is_stable
-                    and self.progress.recover_action_increment(
-                        card_id,
-                        map_role,
-                        action.name,
-                        observation.count,
-                    )
-                ):
-                    return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
-                return SkillExecutionResult(
-                    False, message=f"{action.name}投递前次数未能与基线核对", review_required=True,
-                )
-            frame, recovered = self._capture_skill_field()
-            early = current_outcome()
-            if early is not None:
-                return early
-            fresh = self.action_icons.detect(frame, action.icon)
-            if recovered or not self._action_detection_is_stable(detection, fresh):
-                return SkillExecutionResult(False, message="点击前现场变化", press_again=True)
-        if network_spinner_visible(frame):
-            idle = self._wait_network_idle(action.name) is not False
-            return SkillExecutionResult(
                 False,
-                message=(
-                    f"网络请求结束后重新准备{action.name}" if idle
-                    else f"网络请求未结束，未点击{action.name}"
-                ),
-                press_again=idle and not suppression_retry,
-                review_required=not idle or suppression_retry,
+                message=str(existing.get("message") or "压制旧点击待核验"),
+                review_required=True,
             )
+        return None
+
+    def _prepare_absorb_search_window(
+        self, action, prepared, frame, fresh, *, existing, observed_at, card_id, map_role,
+    ):
+        seconds = self._read_search_countdown(frame)
+        search = self.action_icons.detect(frame, SEARCH_ICON)
+        expires_at = observed_at + (seconds or 0)
+        if (
+            seconds is None
+            and existing is None
+            and search.state is not ActionIconState.AVAILABLE
+        ):
+            reread = self._reread_absorb_preparation(prepared, card_id, map_role)
+            if isinstance(reread, SkillExecutionResult):
+                return reread
+            frame, fresh, expires_at = reread
+        if (
+            search.state is ActionIconState.AVAILABLE
+            or expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS
+        ):
+            return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
+        return frame, fresh, expires_at
+
+    def _arm_prepared_action(
+        self,
+        action,
+        detection,
+        fresh,
+        frame,
+        before,
+        *,
+        card_id,
+        map_role,
+        retrying,
+        suppression_retry,
+    ) -> SkillExecutionResult | None:
         if retrying:
-            if action is ABSORB_ACTION and (
-                self._read_search_countdown(frame) or 0
-            ) < ABSORB_SEARCH_MARGIN_SECONDS:
+            if (
+                action is ABSORB_ACTION
+                and (self._read_search_countdown(frame) or 0) < ABSORB_SEARCH_MARGIN_SECONDS
+            ):
                 return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
             if suppression_retry:
                 text, failed, success = self._sample_action_feedback(action, frame)
@@ -1749,7 +1714,7 @@ class SkillExecutionMixin:
                 action is ABSORB_ACTION and self.task.config.get("未决吸收补点测试", False)
             )
             armed = allow_retry and self.progress.arm_action_retry(
-                card_id, map_role, action.name, before
+                card_id, map_role, action.name, before,
             )
         else:
             armed = self.progress.arm_action(card_id, map_role, action.name, baseline=before)
@@ -1758,10 +1723,9 @@ class SkillExecutionMixin:
                 False, message=f"{action.name}额度或补点预算不足，当前动作待核验",
                 review_required=True,
             )
-        if (action is ABSORB_ACTION and not retrying
-                and expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS):
-            self.progress.mark_action_unsent(card_id, map_role, action.name)
-            return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
+        return None
+
+    def _dispatch_prepared_action_click(self, action, fresh, frame, *, card_id, map_role):
         try:
             self.vision.click_client(
                 fresh.match.center,
@@ -1779,14 +1743,123 @@ class SkillExecutionMixin:
             raise
         if action is SUMMON_ACTION:
             self._last_summon_press = ((card_id, map_role), monotonic())
-        elif (action is SUPPRESS_ACTION and self._last_summon_press
-              and self._last_summon_press[0] == (card_id, map_role)):
+        elif (
+            action is SUPPRESS_ACTION
+            and self._last_summon_press
+            and self._last_summon_press[0] == (card_id, map_role)
+        ):
             self._status("召集到压制点击间隔", f"{monotonic() - self._last_summon_press[1]:.2f}s")
         # CLICKED is durable only after the recognized-center click
         # returns successfully.  A crash/exception during the click
         # therefore leaves the pre-click ARMED intent for safe recovery.
         self.progress.mark_action_clicked(card_id, map_role, action.name)
         return None
+
+    def _click_prepared_action(
+        self, action, prepared, *, card_id, map_role, suppression_retry=False
+    ):
+        detection, before, generation = prepared
+        early = self._prepared_action_outcome(
+            action, generation, card_id=card_id, map_role=map_role,
+        )
+        if early is not None:
+            return early
+        after_summon = (
+            action is SUPPRESS_ACTION
+            and not suppression_retry
+            and self._recent_summon_press(card_id, map_role) is not None
+        )
+        if after_summon:
+            stop = self._wait_summon_settled(card_id, map_role)
+            early = self._prepared_action_outcome(
+                action, generation, card_id=card_id, map_role=map_role,
+            )
+            if early is not None:
+                return early
+            if stop is not None:
+                return stop
+        observed_at = monotonic()
+        frame, recovered = self._capture_skill_field()
+        early = self._prepared_action_outcome(
+            action, generation, card_id=card_id, map_role=map_role,
+        )
+        if early is not None:
+            return early
+        existing = self.progress.get_action_record(card_id, map_role, action.name)
+        fresh = self.action_icons.detect(frame, action.icon)
+        if (
+            recovered
+            or generation != self._skill_field_generation
+            or not self._action_detection_is_stable(detection, fresh)
+        ):
+            return SkillExecutionResult(
+                False, message="消费前场景或技能状态变化，重新读取次数和图标", press_again=True,
+            )
+        expires_at = 0.0
+        if action is ABSORB_ACTION:
+            absorb_ready = self._prepare_absorb_search_window(
+                action, prepared, frame, fresh,
+                existing=existing, observed_at=observed_at, card_id=card_id, map_role=map_role,
+            )
+            if isinstance(absorb_ready, SkillExecutionResult):
+                return absorb_ready
+            frame, fresh, expires_at = absorb_ready
+        retrying = existing is not None and existing.get("state") in {"armed", "clicked", "blocked"}
+        if suppression_retry and not retrying:
+            return SkillExecutionResult(
+                False, message="压制补点预留条件已变化", review_required=True
+            )
+        if retrying or after_summon:
+            observation = self._read_count_window(action, fresh, require_fraction=True)
+            if not observation.is_stable or observation.count != before:
+                if (
+                    suppression_retry
+                    and observation.is_stable
+                    and self.progress.recover_action_increment(
+                        card_id, map_role, action.name, observation.count,
+                    )
+                ):
+                    return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
+                return SkillExecutionResult(
+                    False, message=f"{action.name}投递前次数未能与基线核对", review_required=True,
+                )
+            frame, recovered = self._capture_skill_field()
+            early = self._prepared_action_outcome(
+                action, generation, card_id=card_id, map_role=map_role,
+            )
+            if early is not None:
+                return early
+            fresh = self.action_icons.detect(frame, action.icon)
+            if recovered or not self._action_detection_is_stable(detection, fresh):
+                return SkillExecutionResult(False, message="点击前现场变化", press_again=True)
+        if network_spinner_visible(frame):
+            idle = self._wait_network_idle(action.name) is not False
+            return SkillExecutionResult(
+                False,
+                message=(
+                    f"网络请求结束后重新准备{action.name}" if idle
+                    else f"网络请求未结束，未点击{action.name}"
+                ),
+                press_again=idle and not suppression_retry,
+                review_required=not idle or suppression_retry,
+            )
+        arm_result = self._arm_prepared_action(
+            action, detection, fresh, frame, before,
+            card_id=card_id, map_role=map_role,
+            retrying=retrying, suppression_retry=suppression_retry,
+        )
+        if arm_result is not None:
+            return arm_result
+        if (
+            action is ABSORB_ACTION
+            and not retrying
+            and expires_at - monotonic() < ABSORB_SEARCH_MARGIN_SECONDS
+        ):
+            self.progress.mark_action_unsent(card_id, map_role, action.name)
+            return self._renew_search_for_absorb(card_id=card_id, map_role=map_role)
+        return self._dispatch_prepared_action_click(
+            action, fresh, frame, card_id=card_id, map_role=map_role,
+        )
 
     def _verify_clicked_action(self, action, prepared, feedback, *, card_id, map_role):
         detection, before, _generation = prepared
@@ -2031,6 +2104,89 @@ class SkillExecutionMixin:
             self._status("次数周期核验", f"{action.name}已按确认建立新周期，历史施放保留")
         return None
 
+    def _settle_confirmed_action(
+        self,
+        action: SkillAction,
+        *,
+        card_id: str,
+        map_role: CollectionMapRole,
+        before: tuple[int, int],
+        after: tuple[int, int] | None,
+        post_window_stable: bool,
+        post_detection: ActionIconDetection,
+    ) -> SkillExecutionResult:
+        # Repeated dim OCR can agree on the wrong digit. Only a stable
+        # single increment may update the trusted absolute count.
+        trusted_post = post_window_stable and after is not None
+        if trusted_post:
+            self.progress.mark_action_local_done(
+                card_id, map_role, action.name, pending=False, observed=after,
+            )
+            self.progress.reconcile_pending(action.name, after)
+            pending = bool(self.progress.get_action_record(
+                card_id, map_role, action.name,
+            ).get("pending"))
+        else:
+            self.progress.mark_action_local_done(
+                card_id, map_role, action.name, pending=True,
+            )
+            pending = True
+            self._status(
+                f"{action.name}次数对账",
+                f"动作已完成；次数待明亮帧确认；before={before}；candidate={after}；"
+                f"stable={post_window_stable}；icon={post_detection.state.value}",
+            )
+        return SkillExecutionResult(
+            True,
+            bool(trusted_post and after[0] >= after[1]),
+            "次数待后续明亮帧对账" if pending else "",
+            (action.name,) if pending else (),
+        )
+
+    def _finish_unchanged_after_click(
+        self,
+        action: SkillAction,
+        *,
+        card_id: str,
+        map_role: CollectionMapRole,
+        before: tuple[int, int],
+        post_detection: ActionIconDetection,
+        feedback: SkillFeedbackObservation,
+    ) -> SkillExecutionResult | None:
+        unchanged = self._read_count_window(
+            action, post_detection, expected_limit=before[1],
+            expected_used=None if action is SUPPRESS_ACTION else before[0],
+            require_fraction=action is SUPPRESS_ACTION,
+        )
+        if (
+            action is SUPPRESS_ACTION
+            and unchanged.is_stable
+            and self.progress.recover_action_increment(
+                card_id, map_role, action.name, unchanged.count,
+            )
+        ):
+            return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
+        if unchanged.count != before:
+            return None
+        self.progress.mark_action_blocked(
+            card_id, map_role, action.name,
+            "点击已发送，图标仍亮且暂未见次数变化；保留未知结果",
+        )
+        press_again = (
+            action is SUPPRESS_ACTION
+            and feedback.ratio < ACTION_FEEDBACK_RELEVANCE_RATIO
+            and unchanged.is_stable
+            and unchanged.count == before
+        ) or bool(
+            action is ABSORB_ACTION and self.task.config.get("未决吸收补点测试", False)
+        )
+        return SkillExecutionResult(
+            False,
+            message=f"{action.name}稳定读到{before[0]}/{before[1]}，未见增量，待核验",
+            press_again=press_again,
+            review_required=True,
+        )
+
     def _finish_after_click(
         self,
         action: SkillAction,
@@ -2053,37 +2209,27 @@ class SkillExecutionMixin:
         after = observation.count
         post_window_stable = observation.is_stable
         icon_used = post_detection.state is ActionIconState.USED and post_detection.stable
-        has_confirmed_increment = after is not None
         if after is not None:
             self._status(f"{action.name}次数", f"{after[0]}/{after[1]}")
 
         # Explicit failure wins even when the count or icon suggests success.
         if feedback.outcome == "failure":
             if post_detection.state is ActionIconState.AVAILABLE:
-                self.progress.mark_action_void(
-                    card_id,
-                    map_role,
-                    action.name,
-                    feedback.text,
-                )
+                self.progress.mark_action_void(card_id, map_role, action.name, feedback.text)
             else:
                 self.progress.mark_action_blocked(
-                    card_id,
-                    map_role,
-                    action.name,
+                    card_id, map_role, action.name,
                     feedback.text or "失败反馈与图标状态冲突",
                 )
             return SkillExecutionResult(
-                False,
-                False,
-                f"{action.name}执行反馈明确失败：{feedback.text or '-'}",
+                False, False, f"{action.name}执行反馈明确失败：{feedback.text or '-'}",
             )
 
         confirmed_increment = (
             detection.state is ActionIconState.AVAILABLE
             and detection.stable
             and post_window_stable
-            and has_confirmed_increment
+            and after is not None
             and (
                 feedback.outcome == "success"
                 or (post_detection.state is ActionIconState.AVAILABLE and post_detection.stable)
@@ -2091,7 +2237,8 @@ class SkillExecutionMixin:
         )
         if action in (SUMMON_ACTION, SUPPRESS_ACTION) and feedback.outcome is None:
             confirmed_increment = (
-                post_window_stable and after == (before[0] + 1, before[1])
+                post_window_stable
+                and after == (before[0] + 1, before[1])
                 and self.progress.has_only_reservation(card_id, map_role, action.name)
                 and before == self.progress.trusted_action_baseline(action.name)
             )
@@ -2099,39 +2246,10 @@ class SkillExecutionMixin:
             action is SUPPRESS_ACTION and feedback.outcome == "success"
         )
         if confirmed_success:
-            # Repeated dim OCR can agree on the wrong digit. Only a stable
-            # single increment may update the trusted absolute count.
-            trusted_post = post_window_stable and has_confirmed_increment
-            if trusted_post:
-                self.progress.mark_action_local_done(
-                    card_id,
-                    map_role,
-                    action.name,
-                    pending=False,
-                    observed=after,
-                )
-                self.progress.reconcile_pending(action.name, after)
-                pending = bool(self.progress.get_action_record(
-                    card_id, map_role, action.name,
-                ).get("pending"))
-            else:
-                self.progress.mark_action_local_done(
-                    card_id,
-                    map_role,
-                    action.name,
-                    pending=True,
-                )
-                pending = True
-                self._status(
-                    f"{action.name}次数对账",
-                    f"动作已完成；次数待明亮帧确认；before={before}；candidate={after}；"
-                    f"stable={post_window_stable}；icon={post_detection.state.value}",
-                )
-            return SkillExecutionResult(
-                True,
-                bool(trusted_post and after[0] >= after[1]),
-                "次数待后续明亮帧对账" if pending else "",
-                (action.name,) if pending else (),
+            return self._settle_confirmed_action(
+                action, card_id=card_id, map_role=map_role, before=before,
+                after=after, post_window_stable=post_window_stable,
+                post_detection=post_detection,
             )
 
         if (
@@ -2139,35 +2257,12 @@ class SkillExecutionMixin:
             and post_detection.state is ActionIconState.AVAILABLE
             and post_detection.stable
         ):
-            unchanged = self._read_count_window(
-                action, post_detection, expected_limit=before[1],
-                expected_used=None if action is SUPPRESS_ACTION else before[0],
-                require_fraction=action is SUPPRESS_ACTION,
+            unchanged_result = self._finish_unchanged_after_click(
+                action, card_id=card_id, map_role=map_role, before=before,
+                post_detection=post_detection, feedback=feedback,
             )
-            if (action is SUPPRESS_ACTION and unchanged.is_stable
-                    and self.progress.recover_action_increment(
-                        card_id, map_role, action.name, unchanged.count,
-                    )):
-                return SkillExecutionResult(True, message="压制首次点击的迟到增量已结算")
-            if unchanged.count == before:
-                self.progress.mark_action_blocked(
-                    card_id, map_role, action.name,
-                    "点击已发送，图标仍亮且暂未见次数变化；保留未知结果",
-                )
-                return SkillExecutionResult(
-                    False,
-                    message=f"{action.name}稳定读到{before[0]}/{before[1]}，未见增量，待核验",
-                    press_again=(
-                        action is SUPPRESS_ACTION
-                        and feedback.ratio < ACTION_FEEDBACK_RELEVANCE_RATIO
-                        and unchanged.is_stable
-                        and unchanged.count == before
-                    )
-                    or bool(
-                        action is ABSORB_ACTION and self.task.config.get("未决吸收补点测试", False)
-                    ),
-                    review_required=True,
-                )
+            if unchanged_result is not None:
+                return unchanged_result
 
         return SkillExecutionResult(
             False,

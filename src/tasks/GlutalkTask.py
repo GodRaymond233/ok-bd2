@@ -675,18 +675,8 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                     wait(interval)
                     continue
 
-            if view.page == "popup":
-                action = dialogue_decision(
-                    text, boxes, width, height,
-                    allow_skip=bool(self.config.get("使用跳过按钮", True)),
-                    allow_choice=bool(self.config.get("点击对话选项", False)),
-                )
-                if action is not None and action.kind == "encounter_confirm":
-                    if encounter_confirm_attempts >= 2:
-                        self.info_set("状态", "相遇确认后未进入剧情，停止重复确认。")
-                        return "failed"
-            elif view.page == "dialogue":
-                if bool(self.config.get("使用跳过按钮", True)):
+            if view.page in ("popup", "dialogue"):
+                if view.page == "dialogue" and bool(self.config.get("使用跳过按钮", True)):
                     try:
                         skipped = unsent_retry.call(
                             lambda: self._click_skip_template(frame)
@@ -713,70 +703,33 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
                         self.info_set("推进点击数", self._click_total)
                         wait(interval)
                         continue
-                action = dialogue_decision(
-                    text, boxes, width, height,
-                    allow_skip=bool(self.config.get("使用跳过按钮", True)),
-                    allow_choice=bool(self.config.get("点击对话选项", False)),
+                action, confirm_failed = self._decide_dialogue_or_popup_action(
+                    view.page, text, boxes, width, height, encounter_confirm_attempts,
                 )
+                if confirm_failed:
+                    return "failed"
             elif view.page == "list":
-                if encounter is not None:
-                    self.info_set("可对话证据", encounter_evidence)
-                    if remaining is None:
-                        unreadable_quota += 1
-                        if unreadable_quota < 3:
-                            wait(interval)
-                            continue
-                        self.info_set("状态", "相遇入口已出现，但未确认有剩余相遇次数，停止点击。")
-                        return "failed"
-                    unreadable_quota = 0
-                    if remaining <= 0:
-                        self.info_set("状态", "今日剩余相遇 0，保留相遇入口并结束本轮。")
-                        return "exhausted"
-                    if encounter_attempts >= 2:
-                        self.info_set(
-                            "状态", "相遇入口点击后未进入，请检查相遇条件；停止重复选择角色。",
-                        )
-                        return "failed"
-                    action = TalkAction("encounter", encounter, encounter_evidence)
-                if action is None:
-                    tab, evidence = conversation_tab_point(frame, boxes)
-                    if tab is not None and tab_attempts < 2:
-                        action = TalkAction("conversation_tab", tab, evidence)
-                blocked_contact = unavailable_contact(text)
-                if blocked_contact:
-                    character_attempts = {name: 2 for name in character_attempts}
-                if action is None and not blocked_contact and bool(
-                    self.config.get("自动发送回复", True)
-                ):
-                    self.info_set("回复证据", reply_evidence)
-                    if current_reply is not None:
-                        action = TalkAction("reply", current_reply, reply_evidence)
-                if action is None and remaining is not None and remaining > 0:
-                    target, character = new_fate_character_point(
-                        boxes, width, height,
-                        excluded={name for name, count in character_attempts.items() if count >= 2},
+                action, list_status, unreadable_quota, character_attempts = (
+                    self._decide_list_page_action(
+                        frame, boxes, text, width, height,
+                        encounter=encounter,
+                        encounter_evidence=encounter_evidence,
+                        remaining=remaining,
+                        unread=unread,
+                        unreadable_quota=unreadable_quota,
+                        encounter_attempts=encounter_attempts,
+                        tab_attempts=tab_attempts,
+                        character_attempts=character_attempts,
+                        conversation_attempts=conversation_attempts,
+                        current_reply=current_reply,
+                        reply_evidence=reply_evidence,
                     )
-                    self.info_set("可对话证据", character)
-                    if target is not None:
-                        action = TalkAction("character", target, character)
-                if action is None:
-                    badge, badge_evidence = unread_badge_point(
-                        boxes, width, height, unread=unread, frame=frame,
-                    )
-                    self.info_set("可对话证据", badge_evidence)
-                    if badge is not None:
-                        key = tuple(round(value, 2) for value in badge)
-                        if conversation_attempts.get(key, 0) < 2:
-                            action = TalkAction("conversation", badge, badge_evidence)
-                    else:
-                        target, evidence = available_task_point(
-                            boxes, width, height, self._keywords(),
-                        )
-                        if target is not None and unread != 0:
-                            key = tuple(round(v, 2) for v in target)
-                            if conversation_attempts.get(key, 0) < 2:
-                                self.info_set("可对话证据", evidence)
-                                action = TalkAction("conversation", target, evidence)
+                )
+                if list_status == "wait":
+                    wait(interval)
+                    continue
+                if list_status is not None:
+                    return list_status
             else:
                 # 既不是列表页也不是对话页：可能游戏已把窗口关掉退回主页。
                 # 主页三信号（左列关键词 / 亮度 / 抽抽乐文字）连续两帧确认后
@@ -944,6 +897,124 @@ class GlutalkTask(TaskVisionMixin, BaseBD2Task):
         self.info_set("状态", f"格鲁TALK 未完成：{reason}。")
         self.log_warning(f"格鲁TALK：{reason}，停止本次运行。")
         return "limit"
+
+    def _decide_dialogue_or_popup_action(
+        self,
+        page: str,
+        text: str,
+        boxes,
+        width: int,
+        height: int,
+        encounter_confirm_attempts: int,
+    ) -> tuple[TalkAction | None, bool]:
+        action = dialogue_decision(
+            text, boxes, width, height,
+            allow_skip=bool(self.config.get("使用跳过按钮", True)),
+            allow_choice=bool(self.config.get("点击对话选项", False)),
+        )
+        if page == "popup" and action is not None and action.kind == "encounter_confirm":
+            if encounter_confirm_attempts >= 2:
+                self.info_set("状态", "相遇确认后未进入剧情，停止重复确认。")
+                return None, True
+        return action, False
+
+    def _decide_list_page_action(
+        self,
+        frame,
+        boxes,
+        text: str,
+        width: int,
+        height: int,
+        *,
+        encounter,
+        encounter_evidence: str,
+        remaining: int | None,
+        unread: int | None,
+        unreadable_quota: int,
+        encounter_attempts: int,
+        tab_attempts: int,
+        character_attempts: dict[str, int],
+        conversation_attempts: dict[tuple[float, float], int],
+        current_reply,
+        reply_evidence: str,
+    ) -> tuple[TalkAction | None, str | None, int, dict[str, int]]:
+        if encounter is not None:
+            self.info_set("可对话证据", encounter_evidence)
+            if remaining is None:
+                unreadable_quota += 1
+                if unreadable_quota < 3:
+                    return None, "wait", unreadable_quota, character_attempts
+                self.info_set("状态", "相遇入口已出现，但未确认有剩余相遇次数，停止点击。")
+                return None, "failed", unreadable_quota, character_attempts
+            unreadable_quota = 0
+            if remaining <= 0:
+                self.info_set("状态", "今日剩余相遇 0，保留相遇入口并结束本轮。")
+                return None, "exhausted", unreadable_quota, character_attempts
+            if encounter_attempts >= 2:
+                self.info_set(
+                    "状态", "相遇入口点击后未进入，请检查相遇条件；停止重复选择角色。",
+                )
+                return None, "failed", unreadable_quota, character_attempts
+            return (
+                TalkAction("encounter", encounter, encounter_evidence),
+                None, unreadable_quota, character_attempts,
+            )
+
+        tab, evidence = conversation_tab_point(frame, boxes)
+        if tab is not None and tab_attempts < 2:
+            return (
+                TalkAction("conversation_tab", tab, evidence),
+                None, unreadable_quota, character_attempts,
+            )
+
+        blocked_contact = unavailable_contact(text)
+        if blocked_contact:
+            character_attempts = {name: 2 for name in character_attempts}
+        if not blocked_contact and bool(self.config.get("自动发送回复", True)):
+            self.info_set("回复证据", reply_evidence)
+            if current_reply is not None:
+                return (
+                    TalkAction("reply", current_reply, reply_evidence),
+                    None, unreadable_quota, character_attempts,
+                )
+
+        if remaining is not None and remaining > 0:
+            target, character = new_fate_character_point(
+                boxes, width, height,
+                excluded={name for name, count in character_attempts.items() if count >= 2},
+            )
+            self.info_set("可对话证据", character)
+            if target is not None:
+                return (
+                    TalkAction("character", target, character),
+                    None, unreadable_quota, character_attempts,
+                )
+
+        badge, badge_evidence = unread_badge_point(
+            boxes, width, height, unread=unread, frame=frame,
+        )
+        self.info_set("可对话证据", badge_evidence)
+        if badge is not None:
+            key = tuple(round(value, 2) for value in badge)
+            if conversation_attempts.get(key, 0) < 2:
+                return (
+                    TalkAction("conversation", badge, badge_evidence),
+                    None, unreadable_quota, character_attempts,
+                )
+            return None, None, unreadable_quota, character_attempts
+
+        target, evidence = available_task_point(
+            boxes, width, height, self._keywords(),
+        )
+        if target is not None and unread != 0:
+            key = tuple(round(v, 2) for v in target)
+            if conversation_attempts.get(key, 0) < 2:
+                self.info_set("可对话证据", evidence)
+                return (
+                    TalkAction("conversation", target, evidence),
+                    None, unreadable_quota, character_attempts,
+                )
+        return None, None, unreadable_quota, character_attempts
 
     def _restart_from_home(
         self, already_home: bool = False, deadline: float = float("inf"),

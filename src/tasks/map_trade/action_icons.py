@@ -32,6 +32,16 @@ ACTION_ICON_BRIGHT_CORE_GRAY = 180
 ACTION_ICON_REFINEMENT_SEEDS = 6
 ACTION_ICON_RETAINED_CANDIDATES = 8
 ACTION_ICON_DISTINCT_DISTANCE_SQUARED = 25
+EIGHT_NEIGHBOR_OFFSETS = (
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+)
 # The action HUD is anchored to the lower-right corner of the client.  Keep
 # the calibration in reference pixels and derive all runtime bounds as
 # relative coordinates so the same matcher works at 720p through 4K.
@@ -513,29 +523,36 @@ class ActionIconDetector:
             )[:ACTION_ICON_REFINEMENT_SEEDS]
             for original, _ in seeds:
                 scaled, scaled_mask, *_ = scaled_for(original)
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        if dx == dy == 0:
-                            continue
-                        result = replace(original.result, position=(
-                            original.result.position[0] + dx, original.result.position[1] + dy,
-                        ))
-                        if not in_bounds(result):
-                            continue
-                        x, y = result.position
-                        width, height = result.size
-                        patch = gray[y:y + height, x:x + width]
-                        score = float(template_match_response(patch, scaled, scaled_mask)[0, 0])
-                        pixel, zncc, gradient, edge = template_candidate_evidence(
-                            patch, scaled, scaled_mask,
-                        )
-                        result = replace(
-                            result, score=score, pixel_score=pixel, zncc_score=zncc,
-                            gradient_zncc_score=gradient, edge_score=edge,
-                        )
-                        refined = measure(replace(original, result=result))
-                        if refined is not None:
-                            measured.append(refined)
+                for dx, dy in EIGHT_NEIGHBOR_OFFSETS:
+                    result = replace(
+                        original.result,
+                        position=(
+                            original.result.position[0] + dx,
+                            original.result.position[1] + dy,
+                        ),
+                    )
+                    if not in_bounds(result):
+                        continue
+                    x, y = result.position
+                    width, height = result.size
+                    patch = gray[y : y + height, x : x + width]
+                    score = float(template_match_response(patch, scaled, scaled_mask)[0, 0])
+                    pixel, zncc, gradient, edge = template_candidate_evidence(
+                        patch,
+                        scaled,
+                        scaled_mask,
+                    )
+                    result = replace(
+                        result,
+                        score=score,
+                        pixel_score=pixel,
+                        zncc_score=zncc,
+                        gradient_zncc_score=gradient,
+                        edge_score=edge,
+                    )
+                    refined = measure(replace(original, result=result))
+                    if refined is not None:
+                        measured.append(refined)
         return self._rank_limited_candidates(measured)
 
     @staticmethod

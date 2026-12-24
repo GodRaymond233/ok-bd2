@@ -82,6 +82,180 @@ class ReportBundleBuilder:
                                       report_context={"source": "interrupted_prepare"})
         return self.build(snapshot, "上次报告准备时进程退出", include_screenshot=False)
 
+    def _build_summary_and_context(
+        self,
+        report_id: str,
+        snapshot: DiagnosticSnapshot,
+        description: str,
+        failures: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str]:
+        report_context = self._redact_mapping(snapshot.report_context)
+        focus_run = report_context.get("failure_run")
+        related = [
+            f
+            for f in failures
+            if focus_run
+            and (
+                f["run"] == focus_run
+                or f.get("parent") == focus_run
+                or any(event.get("run") == focus_run for event in f.get("related_events", ()))
+            )
+        ]
+        if focus_run:
+            report_context["failure_evidence_available"] = bool(related)
+        candidates = related if focus_run else failures
+        latest = candidates[-1] if candidates else None
+        user_action = read_user_action(snapshot.task) or (
+            read_user_action(latest.get("info")) if latest else ""
+        )
+        summary = self._summary_text(
+            report_id, snapshot, description, user_action=user_action,
+        )
+        source = report_context.get("source")
+        source_label = {
+            "failure_prompt": "任务失败后询问",
+            "manual": "手动生成",
+            "interrupted_prepare": "报告准备中断后补报",
+        }.get(source, "未记录")
+        summary += f"\n报告入口：{source_label}\n"
+        if focus_run and not related:
+            summary += "\n选定故障的现场证据已不可用。其余故障记录仅供历史参考。\n"
+        if latest:
+            summary += (
+                f"\n最近故障：{latest['task']}，发生时间：{latest['occurred_at']}\n"
+                "阅读入口：logs/recent-digest.json；故障任务详情：state/failures.json\n"
+            )
+        return report_context, related, latest, summary
+
+    def _stage_state_and_logs(
+        self,
+        stage: Path,
+        snapshot: DiagnosticSnapshot,
+        report_context: dict[str, Any],
+        events: list[dict[str, Any]],
+        failures: list[dict[str, Any]],
+        logs: dict[str, Any],
+        files: list[dict[str, Any]],
+        omissions: list[str],
+    ) -> list[str]:
+        task_payload = {
+            "captured_at": snapshot.captured_at,
+            "safe_point_reached": snapshot.safe_point_reached,
+            "task": self._redact_mapping(snapshot.task),
+            "report_context": report_context,
+        }
+        _write_json(stage / "state" / "task-summary.json", task_payload)
+        files.append(_file_record(stage, "state/task-summary.json"))
+        _write_json(stage / "state" / "failures.json", list(failures))
+        files.append(_file_record(stage, "state/failures.json"))
+
+        trace_payload = {
+            "timestamp": snapshot.captured_at,
+            "event": "report_snapshot",
+            "safe_point_reached": snapshot.safe_point_reached,
+            "task": self._redact_mapping(snapshot.task),
+        }
+        _write_text(
+            stage / "state" / "trace.jsonl",
+            "\n".join(
+                json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                for event in [*events, trace_payload]
+            )
+            + "\n",
+        )
+        files.append(_file_record(stage, "state/trace.jsonl"))
+
+        omissions.extend(logs["omissions"])
+        log_sources = logs["sources"]
+        for name, text in logs["files"].items():
+            _write_text(stage / "logs" / name, text)
+            files.append(_file_record(stage, "logs/" + name))
+        if not log_sources:
+            omissions.append("recent_log_unavailable")
+        return log_sources
+
+    def _stage_visual_evidence(
+        self,
+        stage: Path,
+        snapshot: DiagnosticSnapshot,
+        logs: dict[str, Any],
+        *,
+        include_screenshot: bool,
+        related: list[dict[str, Any]],
+        latest: dict[str, Any] | None,
+        files: list[dict[str, Any]],
+        omissions: list[str],
+    ) -> tuple[dict[str, Any], dict[str, Any], str]:
+        screenshot_meta: dict[str, Any] = {"included": False}
+        if snapshot.frame is None:
+            omissions.append("screenshot_unavailable")
+        elif not include_screenshot:
+            omissions.append("screenshot_declined")
+        else:
+            encoded, screenshot_meta = _encode_frame(snapshot.frame)
+            if encoded is not None:
+                screenshot_path = stage / "screenshots" / "current.webp"
+                screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+                screenshot_path.write_bytes(encoded)
+                files.append(_file_record(stage, "screenshots/current.webp"))
+            else:
+                omissions.append("screenshot_exceeded_limit")
+
+        diagnostic_frames, diagnostic_omissions = self._diagnostic_frames(
+            stage,
+            snapshot,
+            logs.get("failure_frames", ()),
+        )
+        files.extend(diagnostic_frames["files"])
+        omissions.extend(diagnostic_omissions)
+        primary_runs = {failure["run"] for failure in related}
+        if not primary_runs and latest:
+            primary_runs.add(latest["run"])
+        primary = [
+            entry for entry in diagnostic_frames["metadata"] if entry.get("run") in primary_runs
+        ]
+        other = [entry for entry in diagnostic_frames["metadata"] if entry not in primary]
+        visual_summary = f"\n故障截图：本次 {len(primary)} 张，历史/补充 {len(other)} 张\n"
+        for label, entries in (("本次", primary), ("历史/补充", other)):
+            for entry in entries:
+                visual_summary += (
+                    f"- {label} | {entry['captured_at']} | "
+                    f"{entry.get('task', 'unknown')} | "
+                    f"{entry.get('reason', entry.get('source', ''))}"
+                    f" | {entry['path']}\n"
+                )
+        return screenshot_meta, diagnostic_frames, visual_summary
+
+    def _write_checksums_and_archive(
+        self, stage: Path, archive_name: str, archive_path: Path
+    ) -> None:
+        checksum_lines = []
+        for relative_path in sorted(
+            path.relative_to(stage).as_posix()
+            for path in stage.rglob("*")
+            if path.is_file()
+        ):
+            digest = _sha256(stage / relative_path)
+            checksum_lines.append(f"{digest}  {relative_path}")
+        _write_text(stage / "checksums.sha256", "\n".join(checksum_lines) + "\n")
+
+        temporary_archive = self.output_dir / f".{archive_name}.tmp"
+        try:
+            with zipfile.ZipFile(
+                temporary_archive,
+                "w",
+                compression=zipfile.ZIP_DEFLATED,
+                compresslevel=6,
+            ) as archive:
+                for path in sorted(stage.rglob("*")):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(stage).as_posix())
+            if temporary_archive.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise RuntimeError("诊断包超过 15 MiB 安全上限")
+            os.replace(temporary_archive, archive_path)
+        finally:
+            temporary_archive.unlink(missing_ok=True)
+
     def build(
         self,
         snapshot: DiagnosticSnapshot,
@@ -106,109 +280,23 @@ class ReportBundleBuilder:
             events, failures = snapshot.runtime_events, snapshot.failures
             if logs is None:
                 logs, events, failures = self.capture_logs(snapshot.captured_at)
-            report_context = self._redact_mapping(snapshot.report_context)
-            focus_run = report_context.get("failure_run")
-            related = [f for f in failures if focus_run and (
-                f["run"] == focus_run or f.get("parent") == focus_run
-                or any(event.get("run") == focus_run for event in f.get("related_events", ()))
-            )]
-            if focus_run:
-                report_context["failure_evidence_available"] = bool(related)
-            candidates = related if focus_run else failures
-            latest = candidates[-1] if candidates else None
-            user_action = read_user_action(snapshot.task) or (
-                read_user_action(latest.get("info")) if latest else ""
+            report_context, related, latest, summary = self._build_summary_and_context(
+                report_id, snapshot, description, failures
             )
-            summary = self._summary_text(
-                report_id, snapshot, description, user_action=user_action,
+            log_sources = self._stage_state_and_logs(
+                stage, snapshot, report_context, events, failures, logs, files, omissions
             )
-            source = report_context.get("source")
-            source_label = {
-                "failure_prompt": "任务失败后询问", "manual": "手动生成",
-                "interrupted_prepare": "报告准备中断后补报",
-            }.get(source, "未记录")
-            summary += f"\n报告入口：{source_label}\n"
-            if focus_run and not related:
-                summary += "\n选定故障的现场证据已不可用。其余故障记录仅供历史参考。\n"
-            if latest:
-                summary += (
-                    f"\n最近故障：{latest['task']}，发生时间：{latest['occurred_at']}\n"
-                    "阅读入口：logs/recent-digest.json；故障任务详情：state/failures.json\n"
-                )
-
-            task_payload = {
-                "captured_at": snapshot.captured_at,
-                "safe_point_reached": snapshot.safe_point_reached,
-                "task": self._redact_mapping(snapshot.task),
-                "report_context": report_context,
-            }
-            _write_json(stage / "state" / "task-summary.json", task_payload)
-            files.append(_file_record(stage, "state/task-summary.json"))
-            _write_json(stage / "state" / "failures.json", list(failures))
-            files.append(_file_record(stage, "state/failures.json"))
-
-            trace_payload = {
-                "timestamp": snapshot.captured_at,
-                "event": "report_snapshot",
-                "safe_point_reached": snapshot.safe_point_reached,
-                "task": self._redact_mapping(snapshot.task),
-            }
-            _write_text(
-                stage / "state" / "trace.jsonl",
-                "\n".join(
-                    json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                    for event in [*events, trace_payload]
-                )
-                + "\n",
-            )
-            files.append(_file_record(stage, "state/trace.jsonl"))
-
-            omissions.extend(logs["omissions"])
-            log_sources = logs["sources"]
-            for name, text in logs["files"].items():
-                _write_text(stage / "logs" / name, text)
-                files.append(_file_record(stage, "logs/" + name))
-            if not log_sources:
-                omissions.append("recent_log_unavailable")
-
-            screenshot_meta: dict[str, Any] = {"included": False}
-            if snapshot.frame is None:
-                omissions.append("screenshot_unavailable")
-            elif not include_screenshot:
-                omissions.append("screenshot_declined")
-            else:
-                encoded, screenshot_meta = _encode_frame(snapshot.frame)
-                if encoded is not None:
-                    screenshot_path = stage / "screenshots" / "current.webp"
-                    screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-                    screenshot_path.write_bytes(encoded)
-                    files.append(_file_record(stage, "screenshots/current.webp"))
-                else:
-                    omissions.append("screenshot_exceeded_limit")
-
-            diagnostic_frames, diagnostic_omissions = self._diagnostic_frames(
+            screenshot_meta, diagnostic_frames, visual_summary = self._stage_visual_evidence(
                 stage,
                 snapshot,
-                logs.get("failure_frames", ()),
+                logs,
+                include_screenshot=include_screenshot,
+                related=related,
+                latest=latest,
+                files=files,
+                omissions=omissions,
             )
-            files.extend(diagnostic_frames["files"])
-            omissions.extend(diagnostic_omissions)
-            primary_runs = {failure["run"] for failure in related}
-            if not primary_runs and latest:
-                primary_runs.add(latest["run"])
-            primary = [entry for entry in diagnostic_frames["metadata"]
-                       if entry.get("run") in primary_runs]
-            other = [entry for entry in diagnostic_frames["metadata"] if entry not in primary]
-            summary += f"\n故障截图：本次 {len(primary)} 张，历史/补充 {len(other)} 张\n"
-            for label, entries in (("本次", primary), ("历史/补充", other)):
-                for entry in entries:
-                    summary += (
-                        f"- {label} | {entry['captured_at']} | "
-                        f"{entry.get('task', 'unknown')} | "
-                        f"{entry.get('reason', entry.get('source', ''))}"
-                        f" | {entry['path']}\n"
-                    )
-            _write_text(stage / "summary.txt", summary)
+            _write_text(stage / "summary.txt", summary + visual_summary)
             files.append(_file_record(stage, "summary.txt"))
 
             manifest = {
@@ -248,33 +336,7 @@ class ReportBundleBuilder:
                 "files": files,
             }
             _write_json(stage / "manifest.json", manifest)
-
-            checksum_lines = []
-            for relative_path in sorted(
-                path.relative_to(stage).as_posix()
-                for path in stage.rglob("*")
-                if path.is_file()
-            ):
-                digest = _sha256(stage / relative_path)
-                checksum_lines.append(f"{digest}  {relative_path}")
-            _write_text(stage / "checksums.sha256", "\n".join(checksum_lines) + "\n")
-
-            temporary_archive = self.output_dir / f".{archive_name}.tmp"
-            try:
-                with zipfile.ZipFile(
-                    temporary_archive,
-                    "w",
-                    compression=zipfile.ZIP_DEFLATED,
-                    compresslevel=6,
-                ) as archive:
-                    for path in sorted(stage.rglob("*")):
-                        if path.is_file():
-                            archive.write(path, path.relative_to(stage).as_posix())
-                if temporary_archive.stat().st_size > MAX_ARCHIVE_BYTES:
-                    raise RuntimeError("诊断包超过 15 MiB 安全上限")
-                os.replace(temporary_archive, archive_path)
-            finally:
-                temporary_archive.unlink(missing_ok=True)
+            self._write_checksums_and_archive(stage, archive_name, archive_path)
 
         group_message = (
             "【ok-bd2 问题反馈】\n"

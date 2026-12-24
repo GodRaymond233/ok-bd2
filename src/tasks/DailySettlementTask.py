@@ -1010,39 +1010,8 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
 
         def submit():
             nonlocal armed
-            for attempt in range(3):
-                read = self._stable_balances(self._read())
-                if not read:
-                    return False
-                view, _ = read
-                view, costs = self._read_costs(view)
-                before = view.balances()
-                if view.paid:
-                    self._cancel_paid_prompt(view)
-                    return False
-                if (
-                    view.settlement_page
-                    and before is not None
-                    and rice_cost <= before[0] and torch_cost <= before[1]
-                    and self._counts_match(view, counts, costs)
-                    and view.button_enabled is True
-                    and all(
-                        not part or clean_sublabel(part) in clean_sublabel(view.row_sublabel(row))
-                        for row, parts in self._rice_labels.items() for part in parts
-                    )
-                    and (costs is None or all(
-                        costs.get(key, 0) == value
-                        for key, value in (("rice", rice_cost), ("torch", torch_cost))
-                    ))
-                    and (not cave or cave_identity(view.row_sublabel(ROW_STONE)) == cave)
-                    and str(run_history.day_start_ts()) == self._scope
-                ):
-                    evidence["before"] = list(before)
-                    evidence["footer"] = costs
-                    break
-                if attempt < 2:
-                    self.sleep(.4)
-            else:
+            view = self._verify_one_click_ready(evidence, counts, rice_cost, torch_cost, cave)
+            if view is None:
                 return False
             if armed is None:
                 current = run_history.read_stage(self, SETTLEMENT_SUBMISSION)
@@ -1079,6 +1048,53 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             return self._stop("提交前成本、免费余额或行身份未通过复核")
         record = self._record("submitted", evidence)
         self.info_set("每日结算一键进行", "已点击")
+        settled = self._wait_one_click_settlement(record, evidence)
+        if settled is None:
+            return False
+        record, view = settled
+        return self._reconcile_settlement(
+            record, view if view is not None and view.settlement_page else self._read()
+        )
+
+    def _verify_one_click_ready(self, evidence, counts, rice_cost, torch_cost, cave):
+        for attempt in range(3):
+            read = self._stable_balances(self._read())
+            if not read:
+                return None
+            view, _ = read
+            view, costs = self._read_costs(view)
+            if view.paid:
+                self._cancel_paid_prompt(view)
+                return None
+            if self._one_click_precheck_ok(view, costs, counts, rice_cost, torch_cost, cave):
+                evidence["before"] = list(view.balances())
+                evidence["footer"] = costs
+                return view
+            if attempt < 2:
+                self.sleep(.4)
+        return None
+
+    def _one_click_precheck_ok(self, view, costs, counts, rice_cost, torch_cost, cave) -> bool:
+        before = view.balances()
+        return bool(
+            view.settlement_page
+            and before is not None
+            and rice_cost <= before[0] and torch_cost <= before[1]
+            and self._counts_match(view, counts, costs)
+            and view.button_enabled is True
+            and all(
+                not part or clean_sublabel(part) in clean_sublabel(view.row_sublabel(row))
+                for row, parts in self._rice_labels.items() for part in parts
+            )
+            and (costs is None or all(
+                costs.get(key, 0) == value
+                for key, value in (("rice", rice_cost), ("torch", torch_cost))
+            ))
+            and (not cave or cave_identity(view.row_sublabel(ROW_STONE)) == cave)
+            and str(run_history.day_start_ts()) == self._scope
+        )
+
+    def _wait_one_click_settlement(self, record, evidence):
         wait = float(self.config.get("每日结算执行等待秒数", 60))
         deadline = monotonic() + wait
         hard_deadline = deadline + wait
@@ -1089,12 +1105,13 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
         while monotonic() < deadline:
             view = self._read()
             if view.paid:
-                return self._stop_on_paid_prompt(view, "出现付费提示，已停止结算")
+                self._stop_on_paid_prompt(view, "出现付费提示，已停止结算")
+                return None
             if view.reward_dismiss:
                 settled_since, settled_frames = None, 0
                 result = self._dismiss_reward_popup(view, evidence, self._settlement_popups)
                 if result is None:
-                    return False
+                    return None
                 view, rewarded, self._settlement_popups = result
                 record = rewarded or record
                 deadline = min(hard_deadline, monotonic() + wait)
@@ -1104,8 +1121,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
                 deadline = min(hard_deadline, monotonic() + wait)
             elif view.settlement_page and (self._settlement_popups or self._finished(view)):
                 now = monotonic()
-                if settled_since is None:
-                    settled_since = now
+                settled_since = now if settled_since is None else settled_since
                 settled_frames += 1
                 confirm_wait = (
                     min(POST_REWARD_SETTLE_CONFIRM_SECONDS, wait * 0.25)
@@ -1117,9 +1133,7 @@ class DailySettlementTask(TaskVisionMixin, BaseBD2Task):
             else:
                 settled_since, settled_frames = None, 0
             self.sleep(0.5)
-        return self._reconcile_settlement(
-            record, view if view is not None and view.settlement_page else self._read()
-        )
+        return record, view
 
     def _dismiss_reward_popup(self, view, evidence, popups):
         if popups >= MAX_REWARD_POPUPS:

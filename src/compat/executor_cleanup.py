@@ -54,6 +54,117 @@ def _pin_child_game(executor):
     return None
 
 
+def _acquire_initial_frame(executor, cycled, is_trigger_task) -> bool:
+    if not cycled and executor._frame is not None:
+        return False
+    try:
+        frame = executor.next_frame(time_out=4)
+    except CaptureException as error:
+        if not is_trigger_task:
+            raise
+        logger.warning(f"trigger frame unavailable, skip this cycle: {error}")
+        communicate.capture_error.emit()
+        frame = None
+    if frame is None and is_trigger_task:
+        logger.info("no frame available, skip remaining trigger tasks")
+        executor.trigger_task_index = len(executor.trigger_tasks) - 1
+        return True
+    return False
+
+
+def _run_onetime_task(task, record_finished_task, run_state):
+    prevent_sleeping(True)
+    try:
+        logger.debug(f"start running onetime_task {task.name}")
+        result = task.run()
+        run_state["returned"] = True
+        record_finished_task(task, result)
+        finish_at_home = getattr(task, "finish_gameplay_at_home", None)
+        if finish_at_home is not None:
+            try:
+                finish_at_home()
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as error:
+                logger.warning(f"{task.name}结束后回主页失败: {error}")
+        logger.debug(f"end running onetime_task {task.name}")
+    finally:
+        returned = run_state["returned"]
+        try:
+            prevent_sleeping(False)
+            if returned:
+                task.disable()
+        finally:
+            if returned:
+                communicate.task_done.emit(task)
+    return result
+
+
+def _handle_exit_after_task(executor, task, result) -> None:
+    if not (task.exit_after_task or task.config.get("Exit After Task")):
+        return
+    message, failed = _exit_after_task_message(task, result)
+    if failed:
+        logger.warning(message)
+        alert_error(message)
+    else:
+        logger.info(message)
+        alert_info(message)
+    time.sleep(5)
+    executor.device_manager.stop_hwnd()
+    time.sleep(5)
+    communicate.quit.emit()
+
+
+def _handle_task_disabled(executor, task, is_trigger_task, returned, error) -> None:
+    logger.info(f"TaskDisabledException, continue {task}")
+    if not is_trigger_task:
+        # As in ok-script 3.0.10: a one-time task that raised it itself is
+        # finished, otherwise the executor would pick it again; trigger tasks
+        # keep their enabled setting.
+        task.disable()
+    uncertain_input = isinstance(error, ChildSessionInputStopped)
+    if uncertain_input:
+        task.info_set("Error", str(error))
+    if not returned:
+        _record_interrupted(task, is_trigger_task, "失败" if uncertain_input else "已中止")
+    executor._finish_task(task, is_trigger_task)
+    notify_text = str(error) if uncertain_input else "Stopped"
+    communicate.notification.emit(
+        notify_text, task.name, uncertain_input, False, None, None, None
+    )
+
+
+def _handle_task_exception(executor, task, is_trigger_task, returned, error) -> None:
+    if isinstance(error, CaptureException):
+        communicate.capture_error.emit()
+    name = task.name
+    task.running = False
+    task.disable()
+    params = None
+    if isinstance(error, HotkeyConfigException):
+        message = "{key} is invalid, please check the hotkey config!"
+        params = {"key": error.key}
+    else:
+        message = str(error)
+    communicate.notification.emit(message, name, True, True, None, params, None)
+    task.info_set(task._app.tr("Error"), message)
+    if not returned:
+        _record_interrupted(task, is_trigger_task, "失败")
+    logger.error(f"{name} exception stopped", error)
+    frame = executor._frame if executor._frame is not None else executor._last_frame
+    if frame is not None:
+        communicate.screenshot.emit(
+            frame, f"error/error_{type(task).__name__}_{type(error).__name__}", True, None
+        )
+    if not is_trigger_task and executor.basic_options.get(FAILURE_PROMPT_OPTION, True):
+        # The app's own failure dialog stays behind the game window;
+        # raise an always-on-top box so a crash is actually noticed.
+        show_task_failure_alert(name, message)
+    executor.current_task = None
+    communicate.task.emit(None)
+
+
 def _execute(self):
     from src.tasks.run_history import record_finished_task
 
@@ -75,7 +186,7 @@ def _execute(self):
             continue
         if cycled or time.time() - self._last_frame_time > 0.2:
             self.reset_scene()
-        returned = False
+        run_state = {"returned": False}
         pin = None
         try:
             self._last_frame = self._frame
@@ -89,109 +200,25 @@ def _execute(self):
                 communicate.task.emit(task)
                 pin = _pin_child_game(self)
             self._prepare_task_for_run(is_trigger_task)
-            if cycled or self._frame is None:
-                try:
-                    frame = self.next_frame(time_out=4)
-                except CaptureException as error:
-                    if not is_trigger_task:
-                        raise
-                    logger.warning(f"trigger frame unavailable, skip this cycle: {error}")
-                    communicate.capture_error.emit()
-                    frame = None
-                if frame is None and is_trigger_task:
-                    logger.info("no frame available, skip remaining trigger tasks")
-                    self.trigger_task_index = len(self.trigger_tasks) - 1
-                    continue
+            if _acquire_initial_frame(self, cycled, is_trigger_task):
+                continue
             if is_trigger_task:
                 if task.run():
                     self.trigger_task_index = -1
                     self.reset_scene()
                     continue
             else:
-                prevent_sleeping(True)
-                try:
-                    logger.debug(f"start running onetime_task {task.name}")
-                    result = task.run()
-                    returned = True
-                    record_finished_task(task, result)
-                    finish_at_home = getattr(task, "finish_gameplay_at_home", None)
-                    if finish_at_home is not None:
-                        try:
-                            finish_at_home()
-                        except (TaskDisabledException, FinishedException):
-                            raise
-                        except Exception as error:
-                            logger.warning(f"{task.name}结束后回主页失败: {error}")
-                    logger.debug(f"end running onetime_task {task.name}")
-                finally:
-                    try:
-                        prevent_sleeping(False)
-                        if returned:
-                            task.disable()
-                    finally:
-                        if returned:
-                            communicate.task_done.emit(task)
-                if task.exit_after_task or task.config.get("Exit After Task"):
-                    message, failed = _exit_after_task_message(task, result)
-                    if failed:
-                        logger.warning(message)
-                        alert_error(message)
-                    else:
-                        logger.info(message)
-                        alert_info(message)
-                    time.sleep(5)
-                    self.device_manager.stop_hwnd()
-                    time.sleep(5)
-                    communicate.quit.emit()
+                result = _run_onetime_task(task, record_finished_task, run_state)
+                _handle_exit_after_task(self, task, result)
         except TaskDisabledException as error:
-            logger.info(f"TaskDisabledException, continue {task}")
-            if not is_trigger_task:
-                # As in ok-script 3.0.10: a one-time task that raised it itself is
-                # finished, otherwise the executor would pick it again; trigger tasks
-                # keep their enabled setting.
-                task.disable()
-            uncertain_input = isinstance(error, ChildSessionInputStopped)
-            if uncertain_input:
-                task.info_set("Error", str(error))
-            if not returned:
-                _record_interrupted(task, is_trigger_task, "失败" if uncertain_input else "已中止")
-            self._finish_task(task, is_trigger_task)
-            notify_text = str(error) if uncertain_input else "Stopped"
-            communicate.notification.emit(notify_text, task.name, uncertain_input, False,
-                                             None, None, None)
+            _handle_task_disabled(self, task, is_trigger_task, run_state["returned"], error)
         except FinishedException:
             logger.info("FinishedException, breaking")
-            if not returned:
+            if not run_state["returned"]:
                 _record_interrupted(task, is_trigger_task, "已中止")
             break
         except Exception as error:
-            if isinstance(error, CaptureException):
-                communicate.capture_error.emit()
-            name = task.name
-            task.running = False
-            task.disable()
-            params = None
-            if isinstance(error, HotkeyConfigException):
-                message = "{key} is invalid, please check the hotkey config!"
-                params = {"key": error.key}
-            else:
-                message = str(error)
-            communicate.notification.emit(message, name, True, True, None, params, None)
-            task.info_set(task._app.tr("Error"), message)
-            if not returned:
-                _record_interrupted(task, is_trigger_task, "失败")
-            logger.error(f"{name} exception stopped", error)
-            frame = self._frame if self._frame is not None else self._last_frame
-            if frame is not None:
-                communicate.screenshot.emit(
-                    frame, f"error/error_{type(task).__name__}_{type(error).__name__}", True, None
-                )
-            if not is_trigger_task and self.basic_options.get(FAILURE_PROMPT_OPTION, True):
-                # The app's own failure dialog stays behind the game window;
-                # raise an always-on-top box so a crash is actually noticed.
-                show_task_failure_alert(name, message)
-            self.current_task = None
-            communicate.task.emit(None)
+            _handle_task_exception(self, task, is_trigger_task, run_state["returned"], error)
         finally:
             if pin is not None:
                 pin.close()

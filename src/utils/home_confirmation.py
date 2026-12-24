@@ -866,6 +866,80 @@ def home_temporary_announcement_detected(
     )
 
 
+def _downscale_for_modal_detect(gray: np.ndarray) -> tuple[np.ndarray, float]:
+    height, width = gray.shape[:2]
+    scale = min(1.0, MODAL_PANEL_DETECT_MAX_SIDE / float(max(height, width)))
+    if scale >= 1.0:
+        return gray, scale
+    work = cv2.resize(
+        gray,
+        (
+            max(1, int(round(width * scale))),
+            max(1, int(round(height * scale))),
+        ),
+        interpolation=cv2.INTER_AREA,
+    )
+    return work, scale
+
+
+def _find_modal_panel_component(
+    work: np.ndarray,
+    threshold: int,
+    kernel: np.ndarray,
+    *,
+    require_interior: bool,
+) -> tuple[int, int, int, int] | None:
+    work_height, work_width = work.shape[:2]
+    frame_area = float(work_height * work_width)
+    min_center_x, max_center_x, min_center_y, max_center_y = MODAL_PANEL_CENTER_RANGE
+    mask = (work >= threshold).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+
+    try:
+        count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(mask, 8)
+    except cv2.error:
+        return None
+
+    best_area = 0.0
+    found: tuple[int, int, int, int] | None = None
+    for index in range(1, count):
+        left, top, panel_width, panel_height, area = (
+            int(value) for value in stats[index][:5]
+        )
+        if panel_width <= 0 or panel_height <= 0:
+            continue
+        if require_interior and (
+            left <= 0
+            or top <= 0
+            or left + panel_width >= work_width
+            or top + panel_height >= work_height
+        ):
+            continue
+        area_ratio = float(area) / frame_area
+        if not (MODAL_PANEL_MIN_AREA_RATIO <= area_ratio <= MODAL_PANEL_MAX_AREA_RATIO):
+            continue
+        if (
+            panel_width / work_width < MODAL_PANEL_MIN_SIDE_RATIO
+            or panel_height / work_height < MODAL_PANEL_MIN_SIDE_RATIO
+        ):
+            continue
+        center_x = (left + panel_width / 2) / work_width
+        center_y = (top + panel_height / 2) / work_height
+        if not (
+            min_center_x <= center_x <= max_center_x
+            and min_center_y <= center_y <= max_center_y
+            # The panel must cover the frame centre, not sit off to one side.
+            and left < work_width * 0.5 < left + panel_width
+            and top < work_height * 0.5 < top + panel_height
+        ):
+            continue
+        if float(area) > best_area:
+            best_area = float(area)
+            found = (left, top, panel_width, panel_height)
+    return found
+
+
 def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
     """Return the (left, top, width, height) of a centred bright modal panel.
 
@@ -885,86 +959,23 @@ def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
     if height <= 0 or width <= 0:
         return None
 
-    scale = min(1.0, MODAL_PANEL_DETECT_MAX_SIDE / float(max(height, width)))
-    work = gray
-    if scale < 1.0:
-        work = cv2.resize(
-            gray,
-            (
-                max(1, int(round(width * scale))),
-                max(1, int(round(height * scale))),
-            ),
-            interpolation=cv2.INTER_AREA,
-        )
+    work, scale = _downscale_for_modal_detect(gray)
     work_height, work_width = work.shape[:2]
-
     kernel_size = max(3, int(round(min(work_height, work_width) * 0.02)))
     if kernel_size % 2 == 0:
         kernel_size += 1
     kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-    frame_area = float(work_height * work_width)
-    min_center_x, max_center_x, min_center_y, max_center_y = (
-        MODAL_PANEL_CENTER_RANGE
+
+    best_bbox = _find_modal_panel_component(
+        work, MODAL_PANEL_BRIGHTNESS_THRESHOLD, kernel, require_interior=False
     )
-
-    def find_bbox(threshold: int, *, require_interior: bool) -> tuple[int, int, int, int] | None:
-        mask = (work >= threshold).astype(np.uint8)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-
-        try:
-            count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
-                mask, 8,
-            )
-        except cv2.error:
-            return None
-
-        best_area = 0.0
-        found: tuple[int, int, int, int] | None = None
-        for index in range(1, count):
-            left, top, panel_width, panel_height, area = (
-                int(value) for value in stats[index][:5]
-            )
-            if panel_width <= 0 or panel_height <= 0:
-                continue
-            if require_interior and (
-                left <= 0
-                or top <= 0
-                or left + panel_width >= work_width
-                or top + panel_height >= work_height
-            ):
-                continue
-            area_ratio = float(area) / frame_area
-            if not (
-                MODAL_PANEL_MIN_AREA_RATIO <= area_ratio <= MODAL_PANEL_MAX_AREA_RATIO
-            ):
-                continue
-            if (
-                panel_width / work_width < MODAL_PANEL_MIN_SIDE_RATIO
-                or panel_height / work_height < MODAL_PANEL_MIN_SIDE_RATIO
-            ):
-                continue
-            center_x = (left + panel_width / 2) / work_width
-            center_y = (top + panel_height / 2) / work_height
-            if not (
-                min_center_x <= center_x <= max_center_x
-                and min_center_y <= center_y <= max_center_y
-                # The panel must cover the frame centre, not sit off to one side.
-                and left < work_width * 0.5 < left + panel_width
-                and top < work_height * 0.5 < top + panel_height
-            ):
-                continue
-            if float(area) > best_area:
-                best_area = float(area)
-                found = (left, top, panel_width, panel_height)
-        return found
-
-    best_bbox = find_bbox(MODAL_PANEL_BRIGHTNESS_THRESHOLD, require_interior=False)
     if best_bbox is None:
         margin = max(1, int(round(work_width * 0.08)))
         border = np.concatenate((work[:, :margin].ravel(), work[:, -margin:].ravel()))
         if border.size and float(np.percentile(border, 75)) <= MODAL_PANEL_DIM_BORDER_MAX_P75:
-            best_bbox = find_bbox(MODAL_PANEL_DIM_FALLBACK_THRESHOLD, require_interior=True)
+            best_bbox = _find_modal_panel_component(
+                work, MODAL_PANEL_DIM_FALLBACK_THRESHOLD, kernel, require_interior=True
+            )
     if best_bbox is None or scale >= 1.0:
         return best_bbox
 
@@ -974,6 +985,37 @@ def modal_panel_bbox(frame) -> tuple[int, int, int, int] | None:
         min(height - 1, int(round(top / scale))),
         max(1, int(round(panel_width / scale))),
         max(1, int(round(panel_height / scale))),
+    )
+
+
+def _modal_close_roi(
+    bbox: tuple[int, int, int, int],
+    frame_width: int,
+    frame_height: int,
+) -> tuple[int, int, int, int] | None:
+    left, top, panel_width, panel_height = bbox
+    roi_x0 = max(0, left + int(panel_width * MODAL_CLOSE_GLYPH_ROI[0]))
+    roi_x1 = min(frame_width, left + int(panel_width * MODAL_CLOSE_GLYPH_ROI[2]))
+    roi_y0 = max(0, top + int(panel_height * MODAL_CLOSE_GLYPH_ROI[1]))
+    roi_y1 = min(frame_height, top + int(panel_height * MODAL_CLOSE_GLYPH_ROI[3]))
+    if roi_x1 - roi_x0 < 16 or roi_y1 - roi_y0 < 16:
+        return None
+    return roi_x0, roi_y0, roi_x1, roi_y1
+
+
+def _is_diagonal_close_glyph(component: np.ndarray, area: int) -> bool:
+    """Verify both diagonals span the glyph so characters like 「天」 are rejected."""
+    height, width = component.shape[:2]
+    rows, cols = np.indices(component.shape)
+    u = (cols + 0.5) / width
+    v = (rows + 0.5) / height
+    descending = np.abs(u - v) < 0.18
+    ascending = np.abs(1 - u - v) < 0.18
+    if np.count_nonzero(component & (descending | ascending)) < 0.80 * area:
+        return False
+    return not any(
+        (component & diagonal).any(axis=1).mean() < 0.82
+        for diagonal in (ascending, descending)
     )
 
 
@@ -1007,12 +1049,10 @@ def modal_close_glyph(
     if panel_width <= 0 or panel_height <= 0:
         return None
 
-    roi_x0 = max(0, left + int(panel_width * MODAL_CLOSE_GLYPH_ROI[0]))
-    roi_x1 = min(frame_width, left + int(panel_width * MODAL_CLOSE_GLYPH_ROI[2]))
-    roi_y0 = max(0, top + int(panel_height * MODAL_CLOSE_GLYPH_ROI[1]))
-    roi_y1 = min(frame_height, top + int(panel_height * MODAL_CLOSE_GLYPH_ROI[3]))
-    if roi_x1 - roi_x0 < 16 or roi_y1 - roi_y0 < 16:
+    roi = _modal_close_roi((left, top, panel_width, panel_height), frame_width, frame_height)
+    if roi is None:
         return None
+    roi_x0, roi_y0, roi_x1, roi_y1 = roi
 
     crop = gray[roi_y0:roi_y1, roi_x0:roi_x1]
     kernel = max(
@@ -1024,9 +1064,7 @@ def modal_close_glyph(
     difference = np.abs(crop.astype(np.int16) - background)
     mask = (difference >= MODAL_CLOSE_GLYPH_CONTRAST).astype(np.uint8)
     try:
-        count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
-            mask, 8,
-        )
+        count, labels, stats, _centroids = cv2.connectedComponentsWithStats(mask, 8)
     except cv2.error:
         return None
 
@@ -1037,40 +1075,21 @@ def modal_close_glyph(
     best_key: float | None = None
     best_point: tuple[float, float] | None = None
     for index in range(1, count):
-        x, y, width, height, area = (
-            int(value) for value in stats[index][:5]
-        )
+        x, y, width, height, area = (int(value) for value in stats[index][:5])
         if width <= 0 or height <= 0:
             continue
         # 贴住裁剪边界的是面板边框/圆角，不是按钮。
-        if (
-            x <= 1
-            or y <= 1
-            or x + width >= crop_width - 1
-            or y + height >= crop_height - 1
-        ):
+        if x <= 1 or y <= 1 or x + width >= crop_width - 1 or y + height >= crop_height - 1:
             continue
         side = max(width, height)
         if not (min_side * panel_width <= side <= max_side * panel_width):
             continue
-        aspect = width / float(height)
-        if not (min_aspect <= aspect <= max_aspect):
+        if not (min_aspect <= width / float(height) <= max_aspect):
             continue
-        fill = area / float(width * height)
-        if not (min_fill <= fill <= max_fill):
+        if not (min_fill <= area / float(width * height) <= max_fill):
             continue
         component = labels[y:y + height, x:x + width] == index
-        # Both diagonals must span the glyph. Text such as 「天」 also passes
-        # the size and fill tests but has horizontal strokes across its top.
-        rows, cols = np.indices(component.shape)
-        u = (cols + 0.5) / width
-        v = (rows + 0.5) / height
-        descending = np.abs(u - v) < 0.18
-        ascending = np.abs(1 - u - v) < 0.18
-        if np.count_nonzero(component & (descending | ascending)) < 0.80 * area:
-            continue
-        if any((component & diagonal).any(axis=1).mean() < 0.82
-               for diagonal in (ascending, descending)):
+        if not _is_diagonal_close_glyph(component, area):
             continue
         center_x = roi_x0 + x + width / 2.0
         center_y = roi_y0 + y + height / 2.0

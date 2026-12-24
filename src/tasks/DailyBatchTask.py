@@ -4,7 +4,7 @@ import os
 import subprocess
 import time
 from collections import ChainMap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ok import BaseTask
 from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -90,6 +90,26 @@ DAILY_BATCH_CHILDREN = (
     DailyBatchChild("跑商", MapTradeTask),
     DailyBatchChild("领取每日及每周奖励", MissionRewardTask),
 )
+
+
+@dataclass
+class _BatchRunState:
+    """一键完成日常主循环的汇总与运行状态。"""
+
+    pvp: object
+    completed: list[str] = field(default_factory=list)
+    # 运行前就已完成而跳过的子任务：关机判定不能依赖运行结束后的
+    # is_completed_today 重算，否则运行跨过北京时间 04:00 日界后
+    # 这些记录不再算「今日」，会漏关机。
+    settled_for_run: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    user_actions: list[str] = field(default_factory=list)
+    failure_reasons: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    stop_remaining: bool = False
+    checked_at_home: bool = False
+    rewards_ran: bool = False
+    wait_failed: bool = False
 
 
 class DailyBatchTask(BaseTask):
@@ -235,48 +255,11 @@ class DailyBatchTask(BaseTask):
         only_incomplete = run_mode == RUN_MODE_INCOMPLETE
         self._skip_reasons = {}
         from src.tasks import scheduler as task_scheduler
-        from src.tasks.run_history import configuration_scope, default_store
+        from src.tasks.run_history import default_store
 
         history = default_store()
         schedule_store = task_scheduler.default_store()
-
-        completed: list[str] = []
-        # 运行前就已完成而跳过的子任务：关机判定不能依赖运行结束后的
-        # is_completed_today 重算，否则运行跨过北京时间 04:00 日界后
-        # 这些记录不再算「今日」，会漏关机。
-        settled_for_run: list[str] = []
-        failed: list[str] = []
-        user_actions: list[str] = []
-        failure_reasons: list[str] = []
-        skipped: list[str] = []
-        stop_remaining = False
-        pvp = self.executor.get_task_by_class(PVPTask)
-        checked_at_home = False
-        rewards_ran = False
-        wait_failed = False
-
-        def record_child_failure(child_label: str, child_info: dict) -> None:
-            prefix = f"{child_label}："
-            action = read_user_action(child_info)
-            if action:
-                tagged = action if action.startswith(prefix) else f"{prefix}{action}"
-                if tagged not in user_actions:
-                    user_actions.append(tagged)
-            reason = str(child_info.get("失败原因") or "").strip()
-            if reason and reason != "-":
-                tagged = reason if reason.startswith(prefix) else f"{prefix}{reason}"
-                if tagged not in failure_reasons:
-                    failure_reasons.append(tagged)
-
-        def publish_outcome() -> None:
-            # Live per-child progress feeds the run panel's segments and
-            # cells during the run; the same keys are written once more with
-            # the final values after the loop.
-            self.info_set("完成", "、".join(completed) or "-")
-            self.info_set("失败", "、".join(failed) or "-")
-            self.info_set(USER_ACTION_KEY, "；".join(user_actions) or "-")
-            self.info_set("失败原因", "；".join(failure_reasons) or "-")
-            self.info_set("跳过", "、".join(skipped) or "-")
+        ctx = _BatchRunState(pvp=self.executor.get_task_by_class(PVPTask))
 
         self.info_set("状态", "一键完成日常启动。")
         self.info_set("后台等待", "")
@@ -288,184 +271,263 @@ class DailyBatchTask(BaseTask):
         )
 
         for group, child in self._execution_steps():
-            taking_part = bool(self.config.get(group.config_key, group.default_enabled))
-            if (child is not group and group.config_key not in completed
-                    and group.config_key not in settled_for_run):
+            resolved = self._batch_check_child_skip(
+                ctx, group, child, only_incomplete, history, schedule_store,
+            )
+            if resolved is None:
                 continue
-            if not taking_part or stop_remaining:
-                skipped.append(child.config_key)
-                self._skip_reasons[group.config_key] = {
-                    "reason": "off" if not taking_part else "stopped", "minutes": None,
-                }
-                publish_outcome()
-                continue
+            task, is_rewards = resolved
+            self._batch_run_single_child(
+                ctx, group, child, task, is_rewards, only_incomplete, history, schedule_store,
+            )
 
-            self._skip_reasons.pop(group.config_key, None)
-            task = self.executor.get_task_by_class(child.task_class)
-            if task is None:
-                failed.append(child.config_key)
-                publish_outcome()
-                stop_remaining = True
-                self.log_error(f"一键完成日常：未找到子任务 {child.config_key}。")
-                continue
+        return self._batch_finalize_run(ctx)
 
-            if child.task_class is PVPTask and task._skip_weekly_settlement():
-                skipped.append(child.config_key)
-                self._skip_reasons[group.config_key] = {"reason": "settlement", "minutes": None}
-                publish_outcome()
-                self.log_info(f"一键完成日常：{child.config_key} 赛季结算，本次跳过。")
-                continue
+    def _batch_record_child_failure(
+        self,
+        ctx: _BatchRunState,
+        child_label: str,
+        child_info: dict,
+    ) -> None:
+        prefix = f"{child_label}："
+        action = read_user_action(child_info)
+        if action:
+            tagged = action if action.startswith(prefix) else f"{prefix}{action}"
+            if tagged not in ctx.user_actions:
+                ctx.user_actions.append(tagged)
+        reason = str(child_info.get("失败原因") or "").strip()
+        if reason and reason != "-":
+            tagged = reason if reason.startswith(prefix) else f"{prefix}{reason}"
+            if tagged not in ctx.failure_reasons:
+                ctx.failure_reasons.append(tagged)
 
-            recheck = bool(getattr(task, "recheck_in_batch", False))
-            if only_incomplete and not recheck and history.is_completed(
-                str(task.name), scope=configuration_scope(task),
-            ):
-                skipped.append(child.config_key)
-                settled_for_run.append(child.config_key)
-                self._skip_reasons[group.config_key] = {"reason": "done", "minutes": None}
-                publish_outcome()
-                self.log_info(f"一键完成日常：{child.config_key} 今日已完成，跳过。")
-                continue
+    def _batch_publish_outcome(self, ctx: _BatchRunState) -> None:
+        # Live per-child progress feeds the run panel's segments and
+        # cells during the run; the same keys are written once more with
+        # the final values after the loop.
+        self.info_set("完成", "、".join(ctx.completed) or "-")
+        self.info_set("失败", "、".join(ctx.failed) or "-")
+        self.info_set(USER_ACTION_KEY, "；".join(ctx.user_actions) or "-")
+        self.info_set("失败原因", "；".join(ctx.failure_reasons) or "-")
+        self.info_set("跳过", "、".join(ctx.skipped) or "-")
 
-            last_run_ok = bool((history.last_run(str(task.name)) or {}).get("ok"))
-            if only_incomplete and not (recheck and last_run_ok) and not schedule_store.is_due(
-                str(task.name), scope=configuration_scope(task),
-            ):
-                remaining = schedule_store.backoff_remaining_minutes(str(task.name))
-                skipped.append(child.config_key)
-                self._skip_reasons[group.config_key] = {
-                    "reason": "not_due", "minutes": round(remaining),
-                }
-                publish_outcome()
-                self.log_info(
-                    f"一键完成日常：{child.config_key} 调度未到期"
-                    f"（约 {remaining:.0f} 分钟后可执行），跳过。"
-                )
-                continue
+    def _batch_check_child_skip(
+        self,
+        ctx: _BatchRunState,
+        group,
+        child,
+        only_incomplete: bool,
+        history,
+        schedule_store,
+    ):
+        from src.tasks.run_history import configuration_scope
 
-            is_rewards = child.task_class is MissionRewardTask
-            if is_rewards and pvp is not None and pvp.background_pvp_pending():
-                if self._power_requested():
-                    wait_failed = not self._check_battle(pvp, wait=True)
-                    if wait_failed:
-                        self.log_warning("后台 PVP 尚未确认完成，仅领取当前奖励。", notify=True)
-                elif not checked_at_home:
-                    self._check_battle(pvp)
-            checked_at_home = False
-            self.info_set("当前子任务", child.config_key)
-            self.log_info(f"一键完成日常：开始 {child.config_key}。")
-            original_config = task.config
-            child_started = time.time()
-            child_result = None
-            child_finished = None
-            skip_reason = None
-            try:
-                # The switches on this card are authoritative for this run. Keep
-                # the child task's persisted configuration unchanged while making
-                # its own top-level 启用 gate transparent to the batch runner.
-                overrides = {"启用": True, "_仅执行未完成步骤": only_incomplete}
-                if child is not group and child.task_class is PVPTask:
-                    overrides.update({"PVP 入口": CHALLENGE_ROUTE, "允许使用非免费鸡尾酒": False})
-                task.config = ChainMap(overrides, original_config or {})
-                task.info_clear()
-                if child.task_class is PVPTask:
-                    task._daily_batch_active = True
-                with suppress_task_completion_notifications(task):
-                    if is_rewards:
-                        rewards_ran = True
-                        child_result, rechecked = self._run_rewards(task, pvp, child.config_key)
-                        if rechecked:
-                            wait_failed = False
-                    else:
-                        child_result = bool(task.run())
-                    child_finished = time.time()
-                    info = task_info_snapshot(task)
-                    cocktail_skip = info.get("PVP 跳过原因")
-                    activity_skip = info.get("活动跳过原因")
-                    cartridge_skip = info.get("卡带跳过原因") if not child_result else None
-                    if info.get("PVP 结算休战") or cocktail_skip or activity_skip or cartridge_skip:
-                        child_result = None
-                        skip_reason = cartridge_skip or activity_skip or cocktail_skip or "赛季结算"
-                        skipped.append(child.config_key)
-                        battle_pending = cocktail_skip == BACKGROUND_PENDING_REASON
-                        self._skip_reasons[group.config_key] = {
-                            "reason": ("cartridge" if cartridge_skip else
-                                       "activity" if activity_skip else
-                                       "background" if battle_pending else
-                                       "cocktail" if cocktail_skip else "settlement"),
-                            "minutes": None,
-                        }
-                        publish_outcome()
-                        self.log_info(
-                            f"一键完成日常：{child.config_key} {skip_reason}，本次跳过。"
-                        )
-                    elif child_result:
-                        completed.append(child.config_key)
-                        publish_outcome()
-                        self.log_info(f"一键完成日常：{child.config_key} 完成。")
-                    else:
-                        failed.append(child.config_key)
-                        record_child_failure(child.config_key, info)
-                        publish_outcome()
-                        self.log_warning(f"一键完成日常：{child.config_key} 失败。")
-                stop_remaining = child_result is False
-                if not stop_remaining and not is_rewards:
-                    at_home = self._finish_child_at_home(task)
-                    if at_home and pvp is not None and pvp.background_pvp_pending():
-                        checked_at_home = self._check_battle(pvp, quick=True)
-                    if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
-                        settled_for_run.append(child.config_key)
-            except (TaskDisabledException, FinishedException):
-                raise
-            except Exception as exc:
-                child_result = False
+        taking_part = bool(self.config.get(group.config_key, group.default_enabled))
+        if (child is not group and group.config_key not in ctx.completed
+                and group.config_key not in ctx.settled_for_run):
+            return None
+        if not taking_part or ctx.stop_remaining:
+            ctx.skipped.append(child.config_key)
+            self._skip_reasons[group.config_key] = {
+                "reason": "off" if not taking_part else "stopped", "minutes": None,
+            }
+            self._batch_publish_outcome(ctx)
+            return None
+
+        self._skip_reasons.pop(group.config_key, None)
+        task = self.executor.get_task_by_class(child.task_class)
+        if task is None:
+            ctx.failed.append(child.config_key)
+            self._batch_publish_outcome(ctx)
+            ctx.stop_remaining = True
+            self.log_error(f"一键完成日常：未找到子任务 {child.config_key}。")
+            return None
+
+        if child.task_class is PVPTask and task._skip_weekly_settlement():
+            ctx.skipped.append(child.config_key)
+            self._skip_reasons[group.config_key] = {"reason": "settlement", "minutes": None}
+            self._batch_publish_outcome(ctx)
+            self.log_info(f"一键完成日常：{child.config_key} 赛季结算，本次跳过。")
+            return None
+
+        recheck = bool(getattr(task, "recheck_in_batch", False))
+        if only_incomplete and not recheck and history.is_completed(
+            str(task.name), scope=configuration_scope(task),
+        ):
+            ctx.skipped.append(child.config_key)
+            ctx.settled_for_run.append(child.config_key)
+            self._skip_reasons[group.config_key] = {"reason": "done", "minutes": None}
+            self._batch_publish_outcome(ctx)
+            self.log_info(f"一键完成日常：{child.config_key} 今日已完成，跳过。")
+            return None
+
+        last_run_ok = bool((history.last_run(str(task.name)) or {}).get("ok"))
+        if only_incomplete and not (recheck and last_run_ok) and not schedule_store.is_due(
+            str(task.name), scope=configuration_scope(task),
+        ):
+            remaining = schedule_store.backoff_remaining_minutes(str(task.name))
+            ctx.skipped.append(child.config_key)
+            self._skip_reasons[group.config_key] = {
+                "reason": "not_due", "minutes": round(remaining),
+            }
+            self._batch_publish_outcome(ctx)
+            self.log_info(
+                f"一键完成日常：{child.config_key} 调度未到期"
+                f"（约 {remaining:.0f} 分钟后可执行），跳过。"
+            )
+            return None
+
+        return task, child.task_class is MissionRewardTask
+
+    def _batch_run_single_child(
+        self,
+        ctx: _BatchRunState,
+        group,
+        child,
+        task,
+        is_rewards: bool,
+        only_incomplete: bool,
+        history,
+        schedule_store,
+    ) -> None:
+        if is_rewards and ctx.pvp is not None and ctx.pvp.background_pvp_pending():
+            if self._power_requested():
+                ctx.wait_failed = not self._check_battle(ctx.pvp, wait=True)
+                if ctx.wait_failed:
+                    self.log_warning("后台 PVP 尚未确认完成，仅领取当前奖励。", notify=True)
+            elif not ctx.checked_at_home:
+                self._check_battle(ctx.pvp)
+        ctx.checked_at_home = False
+        self.info_set("当前子任务", child.config_key)
+        self.log_info(f"一键完成日常：开始 {child.config_key}。")
+        original_config = task.config
+        child_started = time.time()
+        child_result = None
+        child_finished = None
+        skip_reason = None
+        info = {}
+        try:
+            # The switches on this card are authoritative for this run. Keep
+            # the child task's persisted configuration unchanged while making
+            # its own top-level 启用 gate transparent to the batch runner.
+            overrides = {"启用": True, "_仅执行未完成步骤": only_incomplete}
+            if child is not group and child.task_class is PVPTask:
+                overrides.update({"PVP 入口": CHALLENGE_ROUTE, "允许使用非免费鸡尾酒": False})
+            task.config = ChainMap(overrides, original_config or {})
+            task.info_clear()
+            if child.task_class is PVPTask:
+                task._daily_batch_active = True
+            with suppress_task_completion_notifications(task):
+                if is_rewards:
+                    ctx.rewards_ran = True
+                    child_result, rechecked = self._run_rewards(task, ctx.pvp, child.config_key)
+                    if rechecked:
+                        ctx.wait_failed = False
+                else:
+                    child_result = bool(task.run())
                 child_finished = time.time()
-                failed.append(child.config_key)
-                record_child_failure(child.config_key, task_info_snapshot(task))
-                publish_outcome()
-                stop_remaining = True
-                self.log_error(
-                    f"一键完成日常：{child.config_key} 异常。",
-                    exc,
+                info = task_info_snapshot(task)
+                child_result, skip_reason = self._batch_record_child_outcome(
+                    ctx, group, child, child_result, info,
                 )
-            finally:
-                if child.task_class is PVPTask:
-                    task._daily_batch_active = False
-                task.config = original_config
-                if child_result is not None or skip_reason:
-                    try:
-                        history.record_task_done(
-                            task,
-                            finished=child_finished,
-                            started=child_started,
-                            ok=child_result,
-                            skipped=bool(skip_reason),
-                        )
-                    except Exception as exc:
-                        self.log_error(
-                            f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
-                        )
-                    if (child_result is not None or skip_reason == BACKGROUND_PENDING_REASON
-                            or skip_reason and info.get("活动跳过原因")):
-                        self._delay_child_schedule(
-                            schedule_store, str(task.name), bool(child_result))
-                self.executor.reset_scene(check_enabled=False)
+            ctx.stop_remaining = child_result is False
+            if not ctx.stop_remaining and not is_rewards:
+                at_home = self._finish_child_at_home(task)
+                if at_home and ctx.pvp is not None and ctx.pvp.background_pvp_pending():
+                    ctx.checked_at_home = self._check_battle(ctx.pvp, quick=True)
+                if at_home and child_result is None and info.get("PVP 鸡尾酒耗尽"):
+                    ctx.settled_for_run.append(child.config_key)
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            child_result = False
+            child_finished = time.time()
+            ctx.failed.append(child.config_key)
+            self._batch_record_child_failure(ctx, child.config_key, task_info_snapshot(task))
+            self._batch_publish_outcome(ctx)
+            ctx.stop_remaining = True
+            self.log_error(
+                f"一键完成日常：{child.config_key} 异常。",
+                exc,
+            )
+        finally:
+            if child.task_class is PVPTask:
+                task._daily_batch_active = False
+            task.config = original_config
+            if child_result is not None or skip_reason:
+                try:
+                    history.record_task_done(
+                        task,
+                        finished=child_finished,
+                        started=child_started,
+                        ok=child_result,
+                        skipped=bool(skip_reason),
+                    )
+                except Exception as exc:
+                    self.log_error(
+                        f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
+                    )
+                if (child_result is not None or skip_reason == BACKGROUND_PENDING_REASON
+                        or skip_reason and info.get("活动跳过原因")):
+                    self._delay_child_schedule(
+                        schedule_store, str(task.name), bool(child_result))
+            self.executor.reset_scene(check_enabled=False)
 
+    def _batch_record_child_outcome(
+        self,
+        ctx: _BatchRunState,
+        group,
+        child,
+        child_result: bool,
+        info: dict,
+    ) -> tuple[bool | None, str | None]:
+        cocktail_skip = info.get("PVP 跳过原因")
+        activity_skip = info.get("活动跳过原因")
+        cartridge_skip = info.get("卡带跳过原因") if not child_result else None
+        if info.get("PVP 结算休战") or cocktail_skip or activity_skip or cartridge_skip:
+            skip_reason = cartridge_skip or activity_skip or cocktail_skip or "赛季结算"
+            ctx.skipped.append(child.config_key)
+            battle_pending = cocktail_skip == BACKGROUND_PENDING_REASON
+            self._skip_reasons[group.config_key] = {
+                "reason": ("cartridge" if cartridge_skip else
+                           "activity" if activity_skip else
+                           "background" if battle_pending else
+                           "cocktail" if cocktail_skip else "settlement"),
+                "minutes": None,
+            }
+            self._batch_publish_outcome(ctx)
+            self.log_info(
+                f"一键完成日常：{child.config_key} {skip_reason}，本次跳过。"
+            )
+            return None, skip_reason
+        if child_result:
+            ctx.completed.append(child.config_key)
+            self._batch_publish_outcome(ctx)
+            self.log_info(f"一键完成日常：{child.config_key} 完成。")
+            return child_result, None
+        ctx.failed.append(child.config_key)
+        self._batch_record_child_failure(ctx, child.config_key, info)
+        self._batch_publish_outcome(ctx)
+        self.log_warning(f"一键完成日常：{child.config_key} 失败。")
+        return child_result, None
+
+    def _batch_finalize_run(self, ctx: _BatchRunState) -> bool:
         self.info_set("当前子任务", "-")
         # Rewards already include the final home check. Never restart a timed-out wait.
-        if not failed and not rewards_ran and pvp is not None and pvp.background_pvp_pending():
+        if (not ctx.failed and not ctx.rewards_ran and ctx.pvp is not None
+                and ctx.pvp.background_pvp_pending()):
             if self._power_requested():
-                wait_failed = not self._check_battle(pvp, wait=True)
-            elif not checked_at_home:
-                self._check_battle(pvp)
-        publish_outcome()
-        if failed:
+                ctx.wait_failed = not self._check_battle(ctx.pvp, wait=True)
+            elif not ctx.checked_at_home:
+                self._check_battle(ctx.pvp)
+        self._batch_publish_outcome(ctx)
+        if ctx.failed:
             self.info_set("状态", "一键完成日常中止。")
             return False
 
-        if pvp is not None and pvp.background_pvp_pending():
+        if ctx.pvp is not None and ctx.pvp.background_pvp_pending():
             self.info_set("状态", "后台 PVP 仍待核验，下次日常复查战报和新增奖励。")
-        elif wait_failed:
+        elif ctx.wait_failed:
             self.info_set("状态", "后台 PVP 等待未成功，本轮保留游戏运行。")
         elif any(s.get("reason") == "background" for s in self._skip_reasons.values()):
             self.info_set("状态", "本轮跳过镜中之战，下次日常复查。")
@@ -474,18 +536,19 @@ class DailyBatchTask(BaseTask):
         else:
             self.info_set("状态", "一键完成日常完成。")
         executed_groups = sum(
-            any(step.config_key in completed for step in group.steps) for group in self.child_tasks
+            any(step.config_key in ctx.completed for step in group.steps)
+            for group in self.child_tasks
         )
         disabled = sum(skip["reason"] == "off" for skip in self._skip_reasons.values())
-        summary = f"已执行 {executed_groups} 组（{len(completed)} 个子任务）"
-        if len(skipped) > disabled:
-            summary += f"，跳过 {len(skipped) - disabled} 个子任务"
+        summary = f"已执行 {executed_groups} 组（{len(ctx.completed)} 个子任务）"
+        if len(ctx.skipped) > disabled:
+            summary += f"，跳过 {len(ctx.skipped) - disabled} 个子任务"
         if disabled:
             summary += f"，未启用 {disabled} 组"
         log_task_completion(self, f"{self.info['状态']} {summary}。")
-        if not wait_failed:
-            self._maybe_shutdown_after_daily(completed, settled_for_run)
-            self._maybe_close_game_after_daily(completed, settled_for_run)
+        if not ctx.wait_failed:
+            self._maybe_shutdown_after_daily(ctx.completed, ctx.settled_for_run)
+            self._maybe_close_game_after_daily(ctx.completed, ctx.settled_for_run)
         return True
 
     def _power_requested(self):

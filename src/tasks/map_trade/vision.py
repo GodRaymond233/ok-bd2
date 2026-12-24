@@ -161,6 +161,72 @@ class Vision:
         return int(run) if int(run) >= minimum else 0
 
     @classmethod
+    def _measure_black_bar_bounds(
+        cls, gray: np.ndarray, frame_width: int, frame_height: int,
+    ) -> tuple[int, int, int, int, bool]:
+        scene_fraction = float(np.mean(gray > FRAME_DARK_BORDER_MAX_GRAY))
+        if scene_fraction < FRAME_DARK_BORDER_MIN_SCENE_FRACTION:
+            return 0, 0, frame_width, frame_height, False
+        measured = {
+            "top": cls._meaningful_border_run(
+                cls._dark_border_run(gray, from_start=True), frame_height,
+            ),
+            "bottom": cls._meaningful_border_run(
+                cls._dark_border_run(gray, from_start=False), frame_height,
+            ),
+            "left": cls._meaningful_border_run(
+                cls._dark_border_run(gray.T, from_start=True), frame_width,
+            ),
+            "right": cls._meaningful_border_run(
+                cls._dark_border_run(gray.T, from_start=False), frame_width,
+            ),
+        }
+        # Genuine letterboxing pulls the content region back toward 16:9; a dark
+        # scene vignette touching the edge does not.
+        content_left, content_top = 0, 0
+        content_right, content_bottom = frame_width, frame_height
+        has_black_bars = False
+        for side in ("top", "bottom", "left", "right"):
+            run = measured[side]
+            if run <= 0:
+                continue
+            trial = {
+                "top": (content_left, content_top + run, content_right, content_bottom),
+                "bottom": (content_left, content_top, content_right, content_bottom - run),
+                "left": (content_left + run, content_top, content_right, content_bottom),
+                "right": (content_left, content_top, content_right - run, content_bottom),
+            }[side]
+            current_delta = abs(
+                (content_right - content_left) / max(1, content_bottom - content_top)
+                - FRAME_EXPECTED_ASPECT
+            )
+            trial_delta = abs(
+                max(1, trial[2] - trial[0]) / max(1, trial[3] - trial[1]) - FRAME_EXPECTED_ASPECT
+            )
+            if trial_delta <= current_delta:
+                content_left, content_top, content_right, content_bottom = trial
+                has_black_bars = True
+        return content_left, content_top, content_right, content_bottom, has_black_bars
+
+    @staticmethod
+    def _rois_clipped_by_content(
+        required_relative_rois: tuple[tuple[float, float, float, float], ...],
+        frame_width: int,
+        frame_height: int,
+        content_bounds: tuple[int, int, int, int],
+    ) -> bool:
+        content_left, content_top, content_right, content_bottom = content_bounds
+        for roi_left, roi_top, roi_right, roi_bottom in required_relative_rois:
+            if (
+                round(frame_width * max(0.0, min(1.0, roi_left))) < content_left
+                or round(frame_height * max(0.0, min(1.0, roi_top))) < content_top
+                or round(frame_width * max(0.0, min(1.0, roi_right))) > content_right
+                or round(frame_height * max(0.0, min(1.0, roi_bottom))) > content_bottom
+            ):
+                return True
+        return False
+
+    @classmethod
     def evaluate_frame_geometry(
         cls,
         frame: np.ndarray,
@@ -177,70 +243,11 @@ class Vision:
         if frame_width <= 0 or frame_height <= 0:
             raise ValueError("Frame dimensions must be positive")
 
-        scene_fraction = float(
-            np.mean(gray > FRAME_DARK_BORDER_MAX_GRAY)
+        content_left, content_top, content_right, content_bottom, has_black_bars = (
+            cls._measure_black_bar_bounds(gray, frame_width, frame_height)
         )
-        detect_borders = scene_fraction >= FRAME_DARK_BORDER_MIN_SCENE_FRACTION
-        measured = {"top": 0, "bottom": 0, "left": 0, "right": 0}
-        if detect_borders:
-            measured["top"] = cls._meaningful_border_run(
-                cls._dark_border_run(gray, from_start=True),
-                frame_height,
-            )
-            measured["bottom"] = cls._meaningful_border_run(
-                cls._dark_border_run(gray, from_start=False),
-                frame_height,
-            )
-            measured["left"] = cls._meaningful_border_run(
-                cls._dark_border_run(gray.T, from_start=True),
-                frame_width,
-            )
-            measured["right"] = cls._meaningful_border_run(
-                cls._dark_border_run(gray.T, from_start=False),
-                frame_width,
-            )
-        # Genuine letterboxing pulls the content region back toward 16:9.
-        # A dark scene vignette (pure-black scenery touching the frame edge)
-        # does not, so cutting it would corrupt every content-relative ROI.
-        # Each measured run is therefore only accepted as a black bar when
-        # cutting it moves the content aspect ratio closer to the target.
-        content_left, content_top = 0, 0
-        content_right, content_bottom = frame_width, frame_height
-        top = bottom = left = right = 0
-        for side in ("top", "bottom", "left", "right"):
-            run = measured[side]
-            if run <= 0:
-                continue
-            if side == "top":
-                trial = (content_left, content_top + run, content_right, content_bottom)
-            elif side == "bottom":
-                trial = (content_left, content_top, content_right, content_bottom - run)
-            elif side == "left":
-                trial = (content_left + run, content_top, content_right, content_bottom)
-            else:
-                trial = (content_left, content_top, content_right - run, content_bottom)
-            trial_width = max(1, trial[2] - trial[0])
-            trial_height = max(1, trial[3] - trial[1])
-            current_delta = abs(
-                (content_right - content_left) / max(1, content_bottom - content_top)
-                - FRAME_EXPECTED_ASPECT
-            )
-            trial_delta = abs(
-                trial_width / trial_height - FRAME_EXPECTED_ASPECT
-            )
-            if trial_delta <= current_delta:
-                content_left, content_top, content_right, content_bottom = trial
-                if side == "top":
-                    top = run
-                elif side == "bottom":
-                    bottom = run
-                elif side == "left":
-                    left = run
-                else:
-                    right = run
         content_width = max(1, content_right - content_left)
         content_height = max(1, content_bottom - content_top)
-
         aspect_ratio = frame_width / frame_height
         effective_aspect_ratio = content_width / content_height
         minimum_width, minimum_height = minimum_size
@@ -252,7 +259,6 @@ class Vision:
             )
         if abs(aspect_ratio - FRAME_EXPECTED_ASPECT) > FRAME_ASPECT_TOLERANCE:
             reasons.append(f"画面比例不是16:9：{aspect_ratio:.4f}")
-        has_black_bars = any((top, bottom, left, right))
         if has_black_bars:
             reasons.append(
                 "检测到黑边："
@@ -260,20 +266,13 @@ class Vision:
             )
         if abs(effective_aspect_ratio - FRAME_EXPECTED_ASPECT) > FRAME_ASPECT_TOLERANCE:
             reasons.append(f"有效内容比例异常：{effective_aspect_ratio:.4f}")
-        for roi in required_relative_rois:
-            roi_left, roi_top, roi_right, roi_bottom = roi
-            required_left = round(frame_width * max(0.0, min(1.0, roi_left)))
-            required_top = round(frame_height * max(0.0, min(1.0, roi_top)))
-            required_right = round(frame_width * max(0.0, min(1.0, roi_right)))
-            required_bottom = round(frame_height * max(0.0, min(1.0, roi_bottom)))
-            if (
-                required_left < content_left
-                or required_top < content_top
-                or required_right > content_right
-                or required_bottom > content_bottom
-            ):
-                reasons.append("目标槽位超出有效内容区域，画面疑似裁切")
-                break
+        if cls._rois_clipped_by_content(
+            required_relative_rois,
+            frame_width,
+            frame_height,
+            (content_left, content_top, content_right, content_bottom),
+        ):
+            reasons.append("目标槽位超出有效内容区域，画面疑似裁切")
 
         return FrameGeometry(
             frame_width=frame_width,
@@ -584,6 +583,91 @@ class Vision:
             coordinate_top + round(coordinate_height * center_bottom) - top,
         )
 
+    def _sample_evidence_variant(
+        self,
+        search: np.ndarray,
+        template: np.ndarray,
+        mask: np.ndarray | None,
+        *,
+        left: int,
+        top: int,
+        scale: float,
+        interpolation: int,
+        interpolation_name: str,
+        minimum_score: float,
+        center_bounds: tuple[int, int, int, int] | None,
+        peak_radius: int,
+        limit: int,
+    ) -> list[MatchCandidateEvidence]:
+        scaled = resize_template_with_interpolation(template, scale, interpolation)
+        scaled_mask = resize_mask(mask, scale)
+        scaled_height, scaled_width = scaled.shape[:2]
+        if (
+            scaled_height < 4
+            or scaled_width < 4
+            or scaled_height > search.shape[0]
+            or scaled_width > search.shape[1]
+        ):
+            return []
+        try:
+            response = template_match_response(search, scaled, scaled_mask)
+        except cv2.error:
+            return []
+        raw_candidates = independent_match_candidates(
+            response,
+            search,
+            scaled,
+            scaled_mask,
+            template_threshold=max(-1.0, min(1.0, float(minimum_score))),
+            center_bounds=center_bounds,
+            suppression_radius=peak_radius,
+            max_matches=limit,
+        )
+        return [
+            MatchCandidateEvidence(
+                result=MatchResult(
+                    score=candidate.score,
+                    position=(left + candidate.location[0], top + candidate.location[1]),
+                    size=(scaled_width, scaled_height),
+                    pixel_score=candidate.pixel_score,
+                    zncc_score=candidate.zncc_score,
+                    gradient_zncc_score=candidate.gradient_zncc_score,
+                    edge_score=candidate.edge_score,
+                    scale=float(scale),
+                ),
+                scale=float(scale),
+                interpolation=interpolation_name,
+            )
+            for candidate in raw_candidates
+        ]
+
+    def _merge_evidence_candidates(
+        self,
+        candidates: list[MatchCandidateEvidence],
+        *,
+        peak_radius: int,
+        limit: int,
+        preserve_variants: bool,
+    ) -> tuple[MatchCandidateEvidence, ...]:
+        independent: list[MatchCandidateEvidence] = []
+        radius_sq = peak_radius**2
+        for candidate in sorted(
+            candidates,
+            key=lambda value: self._candidate_rank(value.result),
+            reverse=True,
+        ):
+            if not preserve_variants and any(
+                (candidate.result.center[0] - kept.result.center[0]) ** 2
+                + (candidate.result.center[1] - kept.result.center[1]) ** 2
+                <= radius_sq
+                for kept in independent
+            ):
+                continue
+            independent.append(candidate)
+            if not preserve_variants and len(independent) >= limit:
+                break
+        return tuple(independent)
+
     def match_evidence_all(
         self,
         frame: np.ndarray,
@@ -607,9 +691,7 @@ class Vision:
         if geometry is None:
             required = (spec.relative_roi,) if spec.relative_roi is not None else ()
             geometry = self.assess_frame(
-                frame,
-                required_relative_rois=required,
-                purpose=purpose,
+                frame, required_relative_rois=required, purpose=purpose,
             )
         if not geometry.accepted:
             self._last_candidate_evidence[spec.name] = ()
@@ -617,11 +699,7 @@ class Vision:
 
         template, mask = self._load(spec)
         left, top, search, frame_width, frame_height = self._matching_region(
-            frame,
-            spec,
-            search_roi=search_roi,
-            gray_frame=gray_frame,
-            geometry=geometry,
+            frame, spec, search_roi=search_roi, gray_frame=gray_frame, geometry=geometry,
         )
         if search.size == 0:
             self._last_candidate_evidence[spec.name] = ()
@@ -645,66 +723,28 @@ class Vision:
         candidates: list[MatchCandidateEvidence] = []
         for scale in self._candidate_scales(base_scale, spec.scale_ratios):
             for interpolation, interpolation_name in self._interpolation_modes(scale):
-                scaled = resize_template_with_interpolation(template, scale, interpolation)
-                scaled_mask = resize_mask(mask, scale)
-                scaled_height, scaled_width = scaled.shape[:2]
-                if (
-                    scaled_height < 4
-                    or scaled_width < 4
-                    or scaled_height > search.shape[0]
-                    or scaled_width > search.shape[1]
-                ):
-                    continue
-                try:
-                    response = template_match_response(search, scaled, scaled_mask)
-                except cv2.error:
-                    continue
-                raw_candidates = independent_match_candidates(
-                    response,
-                    search,
-                    scaled,
-                    scaled_mask,
-                    template_threshold=max(-1.0, min(1.0, float(minimum_score))),
-                    center_bounds=center_bounds,
-                    suppression_radius=peak_radius,
-                    max_matches=limit,
+                candidates.extend(
+                    self._sample_evidence_variant(
+                        search,
+                        template,
+                        mask,
+                        left=left,
+                        top=top,
+                        scale=scale,
+                        interpolation=interpolation,
+                        interpolation_name=interpolation_name,
+                        minimum_score=minimum_score,
+                        center_bounds=center_bounds,
+                        peak_radius=peak_radius,
+                        limit=limit,
+                    )
                 )
-                for candidate in raw_candidates:
-                    result = MatchResult(
-                        score=candidate.score,
-                        position=(left + candidate.location[0], top + candidate.location[1]),
-                        size=(scaled_width, scaled_height),
-                        pixel_score=candidate.pixel_score,
-                        zncc_score=candidate.zncc_score,
-                        gradient_zncc_score=candidate.gradient_zncc_score,
-                        edge_score=candidate.edge_score,
-                        scale=float(scale),
-                    )
-                    candidates.append(
-                        MatchCandidateEvidence(
-                            result=result,
-                            scale=float(scale),
-                            interpolation=interpolation_name,
-                        )
-                    )
-
-        independent: list[MatchCandidateEvidence] = []
-        for candidate in sorted(
+        retained = self._merge_evidence_candidates(
             candidates,
-            key=lambda value: self._candidate_rank(value.result),
-            reverse=True,
-        ):
-            if not preserve_variants and any(
-                (candidate.result.center[0] - kept.result.center[0]) ** 2
-                + (candidate.result.center[1] - kept.result.center[1]) ** 2
-                <= peak_radius**2
-                for kept in independent
-            ):
-                continue
-            independent.append(candidate)
-            if not preserve_variants and len(independent) >= limit:
-                break
-        retained = tuple(independent)
+            peak_radius=peak_radius,
+            limit=limit,
+            preserve_variants=preserve_variants,
+        )
         self._last_candidate_evidence[spec.name] = retained
         summary = (
             "; ".join(

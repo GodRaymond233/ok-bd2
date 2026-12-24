@@ -774,101 +774,126 @@ class ActivityDailyTask(BaseBD2Task):
                 self.info_set("活动推关进度", f"{progress[0]} / {progress[1]}")
             result = view.advance_result
             defeat_back = getattr(view, "advance_defeat", None)
-            if not running and not defeat_back and (
+            defeat_fallback = (
+                not running and not defeat_back and (
                     view.find(DEFEAT_FALLBACK_PATTERN, DEFEAT_FALLBACK_TITLE)[1]
-                    or (not result and view.find("重新挑战", DEFEAT_FALLBACK_RETRY)[1])):
-                defeat_calm += 1
-                if defeat_calm >= 2:
-                    return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
-            else:
-                defeat_calm = 0
-            if result or defeat_back:
-                outcome = "战败" if defeat_back else "胜利"
-                first, last = evidence["stage"], min(15, evidence["stage"] + amount - 1)
-                if result and (result[0][0] != mode or not first <= result[0][1] <= last):
-                    return self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
-                result_ap = result_ap_since = None
-
-                def result_return(candidate):
-                    nonlocal result_ap, result_ap_since
-                    result = candidate.advance_result
-                    if defeat_back:
-                        back = getattr(candidate, "advance_defeat", None)
-                    elif result and result[0][0] == mode and first <= result[0][1] <= last:
-                        back = result[1]
-                    else:
-                        back = None
-                    balance = self._ap(candidate) if back else None
-                    if (not balance or balance[1] != capacity
-                            or not before - amount <= balance[0] <= before):
-                        result_ap = result_ap_since = None
-                        return None
-                    now = monotonic()
-                    result_ap_since = result_ap_since if balance == result_ap else now
-                    result_ap = balance
-                    if now - result_ap_since >= 1.5:
-                        if defeat_back and not evidence.get("defeated"):
-                            # Persist before returning so a restart on the list keeps the outcome.
-                            evidence["defeated"] = True
-                            run_history.save_stage(self, step, "pending", scope=cycle,
-                                                   evidence=evidence)
-                        return back
-                    return None
-
-                view = self._navigate_activity(
-                    view, lambda v: bool(v.stage_page and v.stage_page[0] == mode),
-                    result_return, f"{'战败' if defeat_back else ''}返回活动{mode}列表",
-                    settle=0.0, budget=20.0, unknown_limit=20.0,
+                    or (not result and view.find("重新挑战", DEFEAT_FALLBACK_RETRY)[1])
                 )
-                if view is None:
-                    return self._stop(f"活动{outcome}页免费AP或返回列表未确认，扣款仍待核对")
+            )
+            defeat_calm = defeat_calm + 1 if defeat_fallback else 0
+            if defeat_calm >= 2:
+                return self._stop("检测到战斗失败画面，等待安全退出后核对AP")
+            if result or defeat_back:
+                returned = self._return_from_advance_result(
+                    view, evidence, cycle, step, mode, before, capacity, amount,
+                    result, defeat_back,
+                )
+                if returned is None:
+                    return False
+                view = returned
                 defeated = defeated or bool(defeat_back)
                 running = False
                 unknown_since = None
-            ap = None
-            if not running and view.stage_page and view.stage_page[0] == mode:
-                ap = self._ap(view)
-                if ap != (0, capacity) and not (
-                        view.advance_entry or view.quick_button() is not None
-                        or getattr(view, "cleared_stage", False)):
-                    ap = None
+            ap = self._read_stable_advance_ap(view, running, mode, capacity)
             now = monotonic()
             if ap and ap[1] == capacity and before - amount <= ap[0] <= before:
                 stable_since = stable_since if ap == previous else now
                 unknown_since = None
                 if now - stable_since >= 3:
-                    result = {**evidence, "after": ap[0]}
-                    if defeated:
-                        result["defeated"] = True
-                    if ap[0] > before - amount or (defeated and ap[0] > 0):
-                        reason = (f"{mode}自动推关中途战败，免费 AP {before} → {ap[0]}，"
-                                  "剩余AP已保留待手动处理") if defeated else (
-                            "自动战斗未消耗结束，需手动重试" if ap[0] == before
-                            else "自动战斗部分消耗，剩余AP需手动确认后重试")
-                        result.update(partial=True, reason=reason)
-                        run_history.save_stage(self, step, "deferred", scope=cycle,
-                                               evidence=result)
-                        self.info_set("活动跳过原因", result["reason"])
-                        self.info_set("状态", f"活动未完成，免费 AP {before} → {ap[0]}")
-                        return False
-                    run_history.save_stage(self, step, "done", scope=cycle, evidence=result)
-                    if ap[0] == 0:
-                        return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
-                    self._advance_remainder = (view, ap)
-                    self.info_set("状态", f"{mode}已推通至第15关，剩余免费 AP {ap[0]}/{capacity}")
-                    return True
+                    return self._finalize_advance_ap(
+                        view, evidence, cycle, step, mode, before, capacity, amount, ap, defeated,
+                    )
             else:
                 stable_since = None
                 # Unknown recovery pages do not restart a full multi-battle timeout.
-                if running or view.loading:
-                    unknown_since = None
-                else:
-                    unknown_since = now if unknown_since is None else unknown_since
-                    if now - unknown_since >= 20:
-                        return self._stop("活动自动战斗当前页面不明，扣款仍待核对")
+                unknown_since = None if (running or view.loading) else (
+                    now if unknown_since is None else unknown_since
+                )
+                if unknown_since is not None and now - unknown_since >= 20:
+                    return self._stop("活动自动战斗当前页面不明，扣款仍待核对")
             previous = ap
             self.sleep(1)
         return self._stop("活动自动战斗结束或扣款未确认")
+
+    def _return_from_advance_result(
+        self, view, evidence, cycle, step, mode, before, capacity, amount, result, defeat_back,
+    ):
+        outcome = "战败" if defeat_back else "胜利"
+        first, last = evidence["stage"], min(15, evidence["stage"] + amount - 1)
+        if result and (result[0][0] != mode or not first <= result[0][1] <= last):
+            self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
+            return None
+        result_ap = result_ap_since = None
+
+        def result_return(candidate):
+            nonlocal result_ap, result_ap_since
+            cand_result = candidate.advance_result
+            if defeat_back:
+                back = getattr(candidate, "advance_defeat", None)
+            elif cand_result and cand_result[0][0] == mode and first <= cand_result[0][1] <= last:
+                back = cand_result[1]
+            else:
+                back = None
+            balance = self._ap(candidate) if back else None
+            if (not balance or balance[1] != capacity
+                    or not before - amount <= balance[0] <= before):
+                result_ap = result_ap_since = None
+                return None
+            now = monotonic()
+            result_ap_since = result_ap_since if balance == result_ap else now
+            result_ap = balance
+            if now - result_ap_since >= 1.5:
+                if defeat_back and not evidence.get("defeated"):
+                    # Persist before returning so a restart on the list keeps the outcome.
+                    evidence["defeated"] = True
+                    run_history.save_stage(self, step, "pending", scope=cycle,
+                                           evidence=evidence)
+                return back
+            return None
+
+        returned = self._navigate_activity(
+            view, lambda v: bool(v.stage_page and v.stage_page[0] == mode),
+            result_return, f"{'战败' if defeat_back else ''}返回活动{mode}列表",
+            settle=0.0, budget=20.0, unknown_limit=20.0,
+        )
+        if returned is None:
+            self._stop(f"活动{outcome}页免费AP或返回列表未确认，扣款仍待核对")
+            return None
+        return returned
+
+    def _read_stable_advance_ap(self, view, running, mode, capacity):
+        if running or not view.stage_page or view.stage_page[0] != mode:
+            return None
+        ap = self._ap(view)
+        if ap != (0, capacity) and not (
+                view.advance_entry or view.quick_button() is not None
+                or getattr(view, "cleared_stage", False)):
+            return None
+        return ap
+
+    def _finalize_advance_ap(
+        self, view, evidence, cycle, step, mode, before, capacity, amount, ap, defeated,
+    ):
+        result = {**evidence, "after": ap[0]}
+        if defeated:
+            result["defeated"] = True
+        if ap[0] > before - amount or (defeated and ap[0] > 0):
+            reason = (f"{mode}自动推关中途战败，免费 AP {before} → {ap[0]}，"
+                      "剩余AP已保留待手动处理") if defeated else (
+                "自动战斗未消耗结束，需手动重试" if ap[0] == before
+                else "自动战斗部分消耗，剩余AP需手动确认后重试")
+            result.update(partial=True, reason=reason)
+            run_history.save_stage(self, step, "deferred", scope=cycle,
+                                   evidence=result)
+            self.info_set("活动跳过原因", result["reason"])
+            self.info_set("状态", f"活动未完成，免费 AP {before} → {ap[0]}")
+            return False
+        run_history.save_stage(self, step, "done", scope=cycle, evidence=result)
+        if ap[0] == 0:
+            return self._complete(f"活动自动推关结束，免费 AP {before} → {ap[0]}")
+        self._advance_remainder = (view, ap)
+        self.info_set("状态", f"{mode}已推通至第15关，剩余免费 AP {ap[0]}/{capacity}")
+        return True
 
     def _complete(self, reason):
         self.info_set("状态", reason)
@@ -965,58 +990,57 @@ class ActivityDailyTask(BaseBD2Task):
             record_cycle = _record_cycle(record)
             if record_cycle != float(cycle):
                 return self._stop("待核对的活动AP记录周期异常，请检查时间与记录")
-            else:
-                evidence = {**record["evidence"], "cycle": record_cycle}
-                if evidence.get("advance"):
-                    evidence.setdefault("submitted_at", record.get("time", time()))
-                view = self._read_activity()
-                if evidence.get("advance"):
-                    mode = evidence.get("mode", "普通战斗")
-                    if mode not in MODES:
-                        return self._stop("上次活动推关记录模式异常")
-                    if not (view.advancing or view.advance_result
-                            or getattr(view, "advance_defeat", None) or view.loading
-                            or (view.stage_page and view.stage_page[0] == mode)):
-                        if (view.menu_back or view.stage_page or view.dialog
-                                or self._frame_confirms_home(view.frame, "每日活动入口")):
-                            menu = self._open_menu(view)
-                            if menu is None or self._open_mode(menu, mode) is None:
-                                return self._stop("无法返回上次推关的活动战斗页")
-                    ok = self._wait_advance(evidence, str(record_cycle), step=step)
-                    remainder = getattr(self, "_advance_remainder", None)
-                    self._advance_remainder = None
-                    if ok and remainder is not None:
-                        _, leftover_ap = remainder
-                        return self._defer(
-                            "上次推关已核实，剩余AP需手动重试",
-                            step=step,
-                            evidence={**evidence, "after": leftover_ap[0]},
-                        )
-                    return ok
-                mode = evidence.get("mode")
+            evidence = {**record["evidence"], "cycle": record_cycle}
+            if evidence.get("advance"):
+                evidence.setdefault("submitted_at", record.get("time", time()))
+            view = self._read_activity()
+            if evidence.get("advance"):
+                mode = evidence.get("mode", "普通战斗")
                 if mode not in MODES:
-                    return self._stop("上次活动AP扣除记录异常，仍待核对")
-                if view.dialog:
-                    target = view.dialog
-                    view = self._navigate_activity(
-                        view, lambda v: v.stage_page == target,
-                        lambda v: v.dialog_cancel, "取消未决活动确认框",
+                    return self._stop("上次活动推关记录模式异常")
+                if not (view.advancing or view.advance_result
+                        or getattr(view, "advance_defeat", None) or view.loading
+                        or (view.stage_page and view.stage_page[0] == mode)):
+                    if (view.menu_back or view.stage_page or view.dialog
+                            or self._frame_confirms_home(view.frame, "每日活动入口")):
+                        menu = self._open_menu(view)
+                        if menu is None or self._open_mode(menu, mode) is None:
+                            return self._stop("无法返回上次推关的活动战斗页")
+                ok = self._wait_advance(evidence, str(record_cycle), step=step)
+                remainder = getattr(self, "_advance_remainder", None)
+                self._advance_remainder = None
+                if ok and remainder is not None:
+                    _, leftover_ap = remainder
+                    return self._defer(
+                        "上次推关已核实，剩余AP需手动重试",
+                        step=step,
+                        evidence={**evidence, "after": leftover_ap[0]},
                     )
-                    if view is None:
-                        return self._stop("未决活动确认框未能关闭")
-                if not view.result[0] and (not view.stage_page or view.stage_page[0] != mode):
-                    menu = self._open_menu(view)
-                    if menu is None or self._open_mode(menu, mode) is None:
-                        return self._stop("无法返回上次提交的活动战斗页")
-                if not self._confirm_spend(evidence):
-                    return self._stop("上次快速战斗的活动AP扣除仍待核对")
-                after = evidence["before"] - evidence["amount"]
-                run_history.save_stage(self, step, "done", scope=str(record_cycle),
-                                       evidence={**evidence, "after": after})
-                if after == 0:
-                    return self._complete("上次快速战斗的活动AP扣除已确认")
-                return self._defer("上次战斗已核实，剩余AP需手动重试", step=step,
+                return ok
+            mode = evidence.get("mode")
+            if mode not in MODES:
+                return self._stop("上次活动AP扣除记录异常，仍待核对")
+            if view.dialog:
+                target = view.dialog
+                view = self._navigate_activity(
+                    view, lambda v: v.stage_page == target,
+                    lambda v: v.dialog_cancel, "取消未决活动确认框",
+                )
+                if view is None:
+                    return self._stop("未决活动确认框未能关闭")
+            if not view.result[0] and (not view.stage_page or view.stage_page[0] != mode):
+                menu = self._open_menu(view)
+                if menu is None or self._open_mode(menu, mode) is None:
+                    return self._stop("无法返回上次提交的活动战斗页")
+            if not self._confirm_spend(evidence):
+                return self._stop("上次快速战斗的活动AP扣除仍待核对")
+            after = evidence["before"] - evidence["amount"]
+            run_history.save_stage(self, step, "done", scope=str(record_cycle),
                                    evidence={**evidence, "after": after})
+            if after == 0:
+                return self._complete("上次快速战斗的活动AP扣除已确认")
+            return self._defer("上次战斗已核实，剩余AP需手动重试", step=step,
+                               evidence={**evidence, "after": after})
 
         for step in (QUICK_BATTLE_STEP, ADVANCE_STEP):
             record = run_history.read_stage(self, step)

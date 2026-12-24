@@ -114,22 +114,90 @@ class Collector(SkillExecutionMixin):
             card.card_id, required_actions=self._scope_actions,
         ) or state.card_visually_complete(card.card_id, self._scope_actions)
 
+    def _format_collection_failure_outcome(
+        self, outcome: CollectionResult, failures: list[str], skipped_cards: list[str],
+    ) -> CollectionResult:
+        if outcome.success:
+            return replace(
+                outcome, success=False, partial=True,
+                message=(
+                    f"{'、'.join(skipped_cards)}未完成，已跳过；"
+                    + ("后续采集因今日技能额度不足结束，剩余地图留待次日。"
+                       if outcome.depleted else "其余卡带采集成功。")
+                    + self._missing_cards_note()
+                ),
+            )
+        return replace(
+            outcome, success=False,
+            message="；".join(failures + (
+                [outcome.message] if not outcome.retryable else []
+            )) + self._missing_cards_note(),
+        )
+
+    def _summarize_collection_run(
+        self,
+        *,
+        failures: list[str],
+        skipped_cards: list[str],
+        finished,
+        quota_limited: bool,
+    ) -> CollectionResult:
+        missing_note = self._missing_cards_note()
+        finished_note = (
+            f"单章模式：{finished.label}已完成，本次运行结束" if finished is not None else ""
+        )
+        if failures:
+            return CollectionResult(
+                False, completed_submaps=self._completed_this_run, partial=True,
+                depleted=quota_limited,
+                message=(
+                    f"{'、'.join(skipped_cards)}未完成，已跳过；"
+                    + (f"{finished_note}。" if finished is not None
+                       else "后续采集因今日技能额度不足结束，剩余地图留待次日。"
+                       if quota_limited else "其余卡带采集成功。")
+                    + missing_note
+                ),
+            )
+        if finished is not None:
+            return CollectionResult(
+                True,
+                completed_submaps=self._completed_this_run,
+                message=finished_note + missing_note,
+            )
+        if quota_limited and not self.scope_complete():
+            return CollectionResult(
+                True,
+                depleted=True,
+                completed_submaps=self._completed_this_run,
+                message=(
+                    "今日采集技能额度已用尽；已有动作恢复核验结束，未完成地图留待次日"
+                    + missing_note
+                ),
+            )
+        pending = self.progress.pending_count()
+        return CollectionResult(
+            True,
+            completed_submaps=self._completed_this_run,
+            message=(
+                "本周已支持的可采集卡带已经处理完毕"
+                + (f"；末图有{pending}条动作次数待后续明亮帧对账" if pending else "")
+                + missing_note
+            ),
+        )
+
     def _run_collection(
         self, battle_actions=BATTLE_ACTIONS, *, only_once=False,
     ) -> CollectionResult:
         self._status("采集未完成卡带", "-")
         self._status("未找到的活动卡带", "-")
         self.progress.load()
-        quota_limited = False
         if self.scope_complete():
-            return CollectionResult(
-                True,
-                message="本周所选卡带均已采集并完成视觉复核",
-            )
+            return CollectionResult(True, message="本周所选卡带均已采集并完成视觉复核")
 
         card_retries = max(
             1, int(self.task.config.get("卡带单步重试次数", CARD_RETRY_DEFAULT))
         )
+        quota_limited = False
         failures: list[str] = []
         skipped_cards: list[str] = []
         finished = None
@@ -166,67 +234,16 @@ class Collector(SkillExecutionMixin):
                     continue
                 failures.append(f"返回主页失败：{returned.message}")
             if failures:
-                if outcome.success:
-                    return replace(
-                        outcome, success=False, partial=True,
-                        message=(
-                            f"{'、'.join(skipped_cards)}未完成，已跳过；"
-                            + ("后续采集因今日技能额度不足结束，剩余地图留待次日。"
-                               if outcome.depleted else "其余卡带采集成功。")
-                            + self._missing_cards_note()
-                        ),
-                    )
-                return replace(
-                    outcome, success=False,
-                    message="；".join(failures + (
-                        [outcome.message] if not outcome.retryable else []
-                    )) + self._missing_cards_note(),
-                )
+                return self._format_collection_failure_outcome(outcome, failures, skipped_cards)
             if self.missing_cards:
                 return replace(outcome, message=outcome.message + self._missing_cards_note())
             return outcome
 
-        missing_note = self._missing_cards_note()
-        finished_note = (
-            f"单章模式：{finished.label}已完成，本次运行结束" if finished is not None else ""
-        )
-        if failures:
-            return CollectionResult(
-                False, completed_submaps=self._completed_this_run, partial=True,
-                depleted=quota_limited,
-                message=(
-                    f"{'、'.join(skipped_cards)}未完成，已跳过；"
-                    + (f"{finished_note}。" if finished is not None
-                       else "后续采集因今日技能额度不足结束，剩余地图留待次日。"
-                       if quota_limited else "其余卡带采集成功。")
-                    + missing_note
-                ),
-            )
-        if finished is not None:
-            return CollectionResult(
-                True,
-                completed_submaps=self._completed_this_run,
-                message=finished_note + missing_note,
-            )
-        pending = self.progress.pending_count()
-        if quota_limited and not self.scope_complete():
-            return CollectionResult(
-                True,
-                depleted=True,
-                completed_submaps=self._completed_this_run,
-                message=(
-                    "今日采集技能额度已用尽；已有动作恢复核验结束，未完成地图留待次日"
-                    + missing_note
-                ),
-            )
-        return CollectionResult(
-            True,
-            completed_submaps=self._completed_this_run,
-            message=(
-                "本周已支持的可采集卡带已经处理完毕"
-                + (f"；末图有{pending}条动作次数待后续明亮帧对账" if pending else "")
-                + missing_note
-            ),
+        return self._summarize_collection_run(
+            failures=failures,
+            skipped_cards=skipped_cards,
+            finished=finished,
+            quota_limited=quota_limited,
         )
 
     def _missing_cards_note(self) -> str:
@@ -234,6 +251,38 @@ class Collector(SkillExecutionMixin):
             return ""
         labels = "、".join(card.label for card in self.missing_cards)
         return f"；{labels}未在角色游戏卡页找到，已跳过"
+
+    def _select_card_for_collection(
+        self, card, *, card_retries: int, recovery_only: bool, required_actions,
+    ):
+        selected = None
+        selection_errors: list[str] = []
+        selection_kwargs = {"enter_visually_complete": recovery_only}
+        if set(required_actions) != COLLECTION_ACTION_NAMES:
+            selection_kwargs["required_actions"] = required_actions
+        for _attempt in range(card_retries):
+            selected = retry_unsent_step(
+                self.task, self.navigator.select_collection_card,
+                card.card_id,
+                **selection_kwargs,
+            )
+            if selected.success:
+                return selected, None
+            if selected.message and selected.message not in selection_errors:
+                selection_errors.append(selected.message)
+            if not selected.navigation.retryable:
+                break
+        return selected, CollectionResult(
+            False,
+            completed_submaps=self._completed_this_run,
+            message=f"未能进入卡带 {card.card_id}：{'；'.join(selection_errors) or '-'}",
+            retryable=selected.navigation.retryable if selected is not None else True,
+            card_missing=(
+                card.category == "event"
+                and selected is not None
+                and selected.navigation.card_not_found
+            ),
+        )
 
     def collect_card(
         self,
@@ -259,9 +308,7 @@ class Collector(SkillExecutionMixin):
             target_key
             for target_key in state.completed_targets(card.card_id)
             if self.progress._target_actions_ready(
-                card.card_id,
-                target_key,
-                required_actions=required_actions,
+                card.card_id, target_key, required_actions=required_actions,
             )
         }
         if len(completed) >= len(card.targets):
@@ -289,35 +336,14 @@ class Collector(SkillExecutionMixin):
                 completed_submaps=self._completed_this_run,
                 message="今日剩余吸取/召集/压制次数不足，未完成地图留待次日",
             )
-        selected = None
-        selection_errors = []
-        for _attempt in range(card_retries):
-            selection_kwargs = {"enter_visually_complete": recovery_only}
-            if set(required_actions) != COLLECTION_ACTION_NAMES:
-                selection_kwargs["required_actions"] = required_actions
-            selected = retry_unsent_step(
-                self.task, self.navigator.select_collection_card,
-                card.card_id,
-                **selection_kwargs,
-            )
-            if selected.success:
-                break
-            if selected.message and selected.message not in selection_errors:
-                selection_errors.append(selected.message)
-            if not selected.navigation.retryable:
-                break
-        if selected is None or not selected.success:
-            return CollectionResult(
-                False,
-                completed_submaps=self._completed_this_run,
-                message=f"未能进入卡带 {card.card_id}：{'；'.join(selection_errors) or '-'}",
-                retryable=selected.navigation.retryable if selected is not None else True,
-                card_missing=(
-                    card.category == "event"
-                    and selected is not None
-                    and selected.navigation.card_not_found
-                ),
-            )
+        selected, selection_failure = self._select_card_for_collection(
+            card,
+            card_retries=card_retries,
+            recovery_only=recovery_only,
+            required_actions=required_actions,
+        )
+        if selection_failure is not None:
+            return selection_failure
         if selected.outcome == CollectionCardSelectionOutcome.VISUALLY_COMPLETE:
             return self._record_visual_completion(card, required_actions)
 
@@ -413,14 +439,50 @@ class Collector(SkillExecutionMixin):
         finally:
             self.navigator._navigation_escape_handler = previous
 
+    def _execute_collection_target(
+        self, card, target, completed, required_actions, battle_actions, *, recovery_only,
+    ) -> tuple[CollectionResult | None, bool]:
+        self._collection_target = (card, target)
+        self._forget_skill_evidence()
+        if not recovery_only and not self.progress.weekly_action_complete(
+            card.card_id, target.role, ABSORB_ACTION.name,
+        ):
+            used_up = self._absorb_used_up(card_id=card.card_id, map_role=target.role)
+            if used_up is not None:
+                return self._skill_failure(
+                    card.card_id, target.role.label, used_up, required_actions=required_actions,
+                ), False
+            search = self._ensure_search(card_id=card.card_id, map_role=target.role)
+            if isinstance(search, SkillExecutionResult):
+                return self._skill_failure(
+                    card.card_id, f"{target.role.label}探查", search,
+                ), False
+        actions = (
+            (ABSORB_ACTION,) if target.role is CollectionMapRole.MAIN_AREA else battle_actions
+        )
+        action_kwargs = {"recovery_only": True} if recovery_only else {}
+        result = self._use_actions(
+            actions, card_id=card.card_id, map_role=target.role, **action_kwargs,
+        )
+        if not result.completed:
+            return self._skill_failure(
+                card.card_id, target.role.label, result, required_actions=required_actions,
+            ), False
+        if self.progress._target_actions_ready(
+            card.card_id, target.key, required_actions=required_actions,
+        ):
+            committed = self.progress.mark_target(
+                card.card_id, target.key, required_actions=required_actions,
+            )
+            completed.add(target.key)
+            self._completed_this_run += int(committed)
+        return None, result.depleted
+
     def _collect_card_targets(
         self, card, completed, remaining, required_actions, battle_actions, *, recovery_only,
     ) -> tuple[CollectionResult | None, bool]:
         """Follow the named route, allowing one restart while preserving completed targets."""
-        self._recovery_suppression_enabled = (
-            not recovery_only and "压制" in required_actions
-        )
-        action_kwargs = {"recovery_only": True} if recovery_only else {}
+        self._recovery_suppression_enabled = not recovery_only and "压制" in required_actions
         with self._navigation_escape_suppression(card, completed, required_actions):
             current_target_key = self.navigator.current_collection_target(card)
         keys = [target.key for target in card.targets]
@@ -438,9 +500,7 @@ class Collector(SkillExecutionMixin):
         if current_target_key not in (keys[0], keys[-1]):
             with self._navigation_escape_suppression(card, completed, required_actions):
                 reset = self.navigator.prepare_collection_main_area(
-                    card.card_id,
-                    via_hunting_ground=True,
-                    current_target=current,
+                    card.card_id, via_hunting_ground=True, current_target=current,
                 )
             if not reset.success:
                 return CollectionResult(
@@ -467,8 +527,7 @@ class Collector(SkillExecutionMixin):
                 restarted = True
                 with self._navigation_escape_suppression(card, completed, required_actions):
                     reset = self.navigator.prepare_collection_main_area(
-                        card.card_id,
-                        via_hunting_ground=True,
+                        card.card_id, via_hunting_ground=True,
                     )
                 if not reset.success:
                     return CollectionResult(
@@ -488,47 +547,13 @@ class Collector(SkillExecutionMixin):
                 index = 0
                 continue
             current = target
-            self._collection_target = (card, target)
-            self._forget_skill_evidence()
-            if not recovery_only and not self.progress.weekly_action_complete(
-                card.card_id, target.role, ABSORB_ACTION.name,
-            ):
-                used_up = self._absorb_used_up(card_id=card.card_id, map_role=target.role)
-                if used_up is not None:
-                    return self._skill_failure(
-                        card.card_id, target.role.label, used_up, required_actions=required_actions,
-                    ), observed_depleted
-                search = self._ensure_search(card_id=card.card_id, map_role=target.role)
-                if isinstance(search, SkillExecutionResult):
-                    return self._skill_failure(
-                        card.card_id, f"{target.role.label}探查", search,
-                    ), observed_depleted
-            actions = (
-                (ABSORB_ACTION,) if target.role is CollectionMapRole.MAIN_AREA else battle_actions
+            failure, target_depleted = self._execute_collection_target(
+                card, target, completed, required_actions, battle_actions,
+                recovery_only=recovery_only,
             )
-            result = self._use_actions(
-                actions,
-                card_id=card.card_id,
-                map_role=target.role,
-                **action_kwargs,
-            )
-            if not result.completed:
-                return self._skill_failure(
-                    card.card_id, target.role.label, result, required_actions=required_actions,
-                ), observed_depleted
-            if self.progress._target_actions_ready(
-                card.card_id,
-                target.key,
-                required_actions=required_actions,
-            ):
-                committed = self.progress.mark_target(
-                    card.card_id,
-                    target.key,
-                    required_actions=required_actions,
-                )
-                completed.add(target.key)
-                self._completed_this_run += int(committed)
-            observed_depleted = observed_depleted or result.depleted
+            if failure is not None:
+                return failure, observed_depleted
+            observed_depleted = observed_depleted or target_depleted
             if (
                 not recovery_only
                 and observed_depleted

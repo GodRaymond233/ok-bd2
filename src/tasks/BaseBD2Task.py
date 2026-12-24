@@ -557,6 +557,144 @@ class BaseBD2Task(BaseTask):
             return True
         return self.recover_daily_home()
 
+    @staticmethod
+    def _check_activity_return_progression(last_activity_action: str, activity) -> str | None:
+        action = activity[0] if activity else None
+        if last_activity_action == "退出活动主页":
+            expected = action == last_activity_action
+        elif last_activity_action.endswith("列表"):
+            expected = action in (last_activity_action, "退出活动主页")
+        else:
+            expected = action == last_activity_action or bool(
+                action and action.endswith("列表")
+            )
+        if not expected:
+            return f"{last_activity_action}后未确认下一页。"
+        return None
+
+    def _step_activity_return_control(
+        self, activity, activity_clicks: dict, settle: float, trace, input_retry: UnsentInputRetry,
+    ) -> tuple[str, str | None, UnsentInputRetry]:
+        from src.tasks.ActivityDailyTask import ActivityDailyTask, activity_ap_needs_review
+
+        get_task = getattr(getattr(self, "_executor", None), "get_task_by_class", None)
+        daily = get_task(ActivityDailyTask) if get_task else None
+        if activity_ap_needs_review(getattr(daily, "config", {})):
+            return "abort_ap", "活动快速战斗仍待核对，保留当前页面。", input_retry
+        action, point = activity
+        if trace is not None:
+            trace.update(control=action, located=point is not None)
+        if activity_clicks.get(action, 0) >= 2:
+            return "break", f"{action}已点击两次，仍未确认离开。", input_retry
+        if point is None:
+            return "break", f"已识别活动页面，但未确认可用的{action}按钮。", input_retry
+        try:
+            self.sleep(0.35)
+            probe = self._activity_return_control(self.capture_frame())
+            if probe is None or probe[0] != action:
+                return "skip", None, input_retry
+            fresh_point = probe[1]
+            if fresh_point is None or max(
+                abs(current - previous) for current, previous in zip(fresh_point, point)
+            ) > 0.015:
+                return "skip", None, input_retry
+            input_retry.call(
+                self.operate_click,
+                *fresh_point,
+                name=f"自动返回主页-{action}",
+                after_sleep=settle,
+                require_fresh_target=True,
+            )
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            if input_retry.allow(exc):
+                self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
+                self.sleep(0.5)
+                return "retry", None, input_retry
+            return "break", f"{action}失败：{exc}", input_retry
+        activity_clicks[action] = activity_clicks.get(action, 0) + 1
+        if trace is not None:
+            target = (
+                "游戏主页" if action == "退出活动主页"
+                else "活动主页" if action.endswith("列表")
+                else "活动战斗列表"
+            )
+            trace.update(last_action=action, expected=target, clicks=dict(activity_clicks))
+        return "acted", action, UnsentInputRetry()
+
+    def _step_house_or_scene_return(
+        self, step: int, scene_clicks: int, settle: float, input_retry: UnsentInputRetry,
+    ) -> tuple[str, str | None, int, UnsentInputRetry]:
+        # 抽抽乐偶发漏识别会把“主页”误判成非主页；先多帧复核主页。
+        first_point = getattr(self, "_scene_home_point", None)
+        probe_point = None
+        probe_frame = None
+        for _ in range(2):
+            self.sleep(0.4)
+            try:
+                probe_frame = self.capture_frame()
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as exc:
+                return "break", f"复核截图失败：{exc}", scene_clicks, input_retry
+            probe_home, probe_house = self._home_scan(probe_frame)
+            if probe_home:
+                self._auto_return_home_cooldown_until = 0.0
+                return "home", None, scene_clicks, input_retry
+            if not probe_house:
+                return "break", "房子按钮信号不稳定，安全停止，不点击。", scene_clicks, input_retry
+            probe_point = getattr(self, "_scene_home_point", None)
+
+        frame = probe_frame
+        house_match = self._match_house_button(frame)
+        is_scene_point = False
+        if house_match is not None:
+            frame_h, frame_w = frame.shape[:2]
+            x = (house_match.position[0] + house_match.size[0] // 2) / max(1, frame_w)
+            y = (house_match.position[1] + house_match.size[1] // 2) / max(1, frame_h)
+            detail = f"房子图像 @({house_match.position[0]},{house_match.position[1]})"
+        else:
+            if scene_clicks >= SCENE_HOME_MAX_CLICKS:
+                return (
+                    "break",
+                    f"场景返回控件已点击 {scene_clicks} 次仍未回到主页，停止。",
+                    scene_clicks,
+                    input_retry,
+                )
+            point = self._stable_scene_point(first_point, probe_point)
+            if point is None:
+                return (
+                    "break",
+                    "场景返回控件位置前后不一致，安全停止，不点击。",
+                    scene_clicks,
+                    input_retry,
+                )
+            x, y = point
+            detail = f"场景返回控件 @({x * 100:.2f}%,{y * 100:.2f}%)"
+            is_scene_point = True
+
+        self.log_info(f"自动返回主页：第 {step} 步多帧复核确认非主页，点击{detail}。")
+        try:
+            input_retry.call(
+                self.operate_click,
+                x,
+                y,
+                name="自动返回主页-房子",
+                after_sleep=settle,
+            )
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as exc:
+            if input_retry.allow(exc):
+                self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
+                self.sleep(0.5)
+                return "retry", None, scene_clicks, input_retry
+            return "break", f"点击房子按钮失败：{exc}", scene_clicks, input_retry
+        if is_scene_point:
+            scene_clicks += 1
+        return "acted", None, scene_clicks, UnsentInputRetry()
+
     def auto_return_main_home(
         self,
         *,
@@ -602,8 +740,12 @@ class BaseBD2Task(BaseTask):
 
             signals = self._read_home_confirmation_signals(frame, "自动返回主页")
             if trace is not None:
-                trace.update(home=signals[0], left=signals[1], p95=signals[2],
-                             gacha=home_gacha_ocr_matches(signals[3]))
+                trace.update(
+                    home=signals[0],
+                    left=signals[1],
+                    p95=signals[2],
+                    gacha=home_gacha_ocr_matches(signals[3]),
+                )
             is_home, has_house_hint = self._home_scan(frame, signals)
             if is_home:
                 self._auto_return_home_cooldown_until = 0.0
@@ -613,71 +755,26 @@ class BaseBD2Task(BaseTask):
 
             activity = self._activity_return_control(frame)
             if last_activity_action is not None:
-                action = activity[0] if activity else None
-                if last_activity_action == "退出活动主页":
-                    expected = action == last_activity_action
-                elif last_activity_action.endswith("列表"):
-                    expected = action in (last_activity_action, "退出活动主页")
-                else:
-                    expected = action == last_activity_action or bool(
-                        action and action.endswith("列表")
-                    )
-                if not expected:
-                    failure_reason = f"{last_activity_action}后未确认下一页。"
+                progression_error = self._check_activity_return_progression(
+                    last_activity_action, activity
+                )
+                if progression_error is not None:
+                    failure_reason = progression_error
                     break
             if activity is not None:
-                from src.tasks.ActivityDailyTask import ActivityDailyTask, activity_ap_needs_review
-
-                get_task = getattr(getattr(self, "_executor", None), "get_task_by_class", None)
-                daily = get_task(ActivityDailyTask) if get_task else None
-                if activity_ap_needs_review(getattr(daily, "config", {})):
-                    return self._finish_auto_return_failure(
-                        "活动快速战斗仍待核对，保留当前页面。", notify=notify_failure,
-                    )
-                action, point = activity
-                if trace is not None:
-                    trace.update(control=action, located=point is not None)
-                if activity_clicks.get(action, 0) >= 2:
-                    failure_reason = f"{action}已点击两次，仍未确认离开。"
+                status, detail, input_retry = self._step_activity_return_control(
+                    activity, activity_clicks, settle, trace, input_retry
+                )
+                if status == "abort_ap":
+                    return self._finish_auto_return_failure(detail, notify=notify_failure)
+                if status == "break":
+                    failure_reason = detail
                     break
-                if point is None:
-                    failure_reason = f"已识别活动页面，但未确认可用的{action}按钮。"
-                    break
-                try:
-                    self.sleep(0.35)
-                    probe = self._activity_return_control(self.capture_frame())
-                    if probe is None or probe[0] != action:
-                        continue
-                    fresh_point = probe[1]
-                    if fresh_point is None or max(
-                        abs(current - previous) for current, previous in zip(fresh_point, point)
-                    ) > 0.015:
-                        continue
-                    input_retry.call(
-                        self.operate_click,
-                        *fresh_point,
-                        name=f"自动返回主页-{action}",
-                        after_sleep=settle,
-                        require_fresh_target=True,
-                    )
-                except (TaskDisabledException, FinishedException):
-                    raise
-                except Exception as exc:
-                    if input_retry.allow(exc):
-                        step -= 1
-                        self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
-                        self.sleep(0.5)
-                        continue
-                    failure_reason = f"{action}失败：{exc}"
-                    break
-                activity_clicks[action] = activity_clicks.get(action, 0) + 1
-                last_activity_action = action
-                if trace is not None:
-                    target = ("游戏主页" if action == "退出活动主页" else
-                              "活动主页" if action.endswith("列表") else "活动战斗列表")
-                    trace.update(last_action=action, expected=target, clicks=dict(activity_clicks))
-                acted = True
-                input_retry = UnsentInputRetry()
+                if status == "retry":
+                    step -= 1
+                elif status == "acted":
+                    last_activity_action = detail
+                    acted = True
                 continue
 
             if self.dismiss_home_announcement(frame, signals, "自动返回主页"):
@@ -691,88 +788,18 @@ class BaseBD2Task(BaseTask):
                 continue
 
             if has_house_hint:
-                # 抽抽乐偶发漏识别会把“主页”误判成非主页；先多帧复核主页。
-                first_point = getattr(self, "_scene_home_point", None)
-                probe_point = None
-                stable = True
-                for _ in range(2):
-                    self.sleep(0.4)
-                    try:
-                        probe_frame = self.capture_frame()
-                    except (TaskDisabledException, FinishedException):
-                        raise
-                    except Exception as exc:
-                        stable = False
-                        failure_reason = f"复核截图失败：{exc}"
-                        break
-                    probe_home, probe_house = self._home_scan(probe_frame)
-                    if probe_home:
-                        self._auto_return_home_cooldown_until = 0.0
-                        return True
-                    if not probe_house:
-                        stable = False
-                        failure_reason = "房子按钮信号不稳定，安全停止，不点击。"
-                        break
-                    probe_point = getattr(self, "_scene_home_point", None)
-
-                if not stable:
-                    break
-
-                frame = probe_frame
-                house_match = self._match_house_button(frame)
-                is_scene_point = False
-                if house_match is not None:
-                    frame_h, frame_w = frame.shape[:2]
-                    x = (
-                        house_match.position[0] + house_match.size[0] // 2
-                    ) / max(1, frame_w)
-                    y = (
-                        house_match.position[1] + house_match.size[1] // 2
-                    ) / max(1, frame_h)
-                    detail = (
-                        f"房子图像 @({house_match.position[0]},"
-                        f"{house_match.position[1]})"
-                    )
-                else:
-                    if scene_clicks >= SCENE_HOME_MAX_CLICKS:
-                        failure_reason = (
-                            f"场景返回控件已点击 {scene_clicks} 次仍未回到主页，停止。"
-                        )
-                        break
-                    point = self._stable_scene_point(first_point, probe_point)
-                    if point is None:
-                        failure_reason = "场景返回控件位置前后不一致，安全停止，不点击。"
-                        break
-                    x, y = point
-                    detail = f"场景返回控件 @({x * 100:.2f}%,{y * 100:.2f}%)"
-                    is_scene_point = True
-
-                self.log_info(
-                    f"自动返回主页：第 {step} 步多帧复核确认非主页，"
-                    f"点击{detail}。"
+                status, detail, scene_clicks, input_retry = self._step_house_or_scene_return(
+                    step, scene_clicks, settle, input_retry
                 )
-                try:
-                    input_retry.call(
-                        self.operate_click,
-                        x,
-                        y,
-                        name="自动返回主页-房子",
-                        after_sleep=settle,
-                    )
-                except (TaskDisabledException, FinishedException):
-                    raise
-                except Exception as exc:
-                    if input_retry.allow(exc):
-                        step -= 1
-                        self.info_set("自动返回主页", "点击未发送，重新识别返回控件")
-                        self.sleep(0.5)
-                        continue
-                    failure_reason = f"点击房子按钮失败：{exc}"
+                if status == "home":
+                    return True
+                if status == "break":
+                    failure_reason = detail
                     break
-                acted = True
-                input_retry = UnsentInputRetry()
-                if is_scene_point:
-                    scene_clicks += 1
+                if status == "retry":
+                    step -= 1
+                else:
+                    acted = True
                 continue
 
             if self._click_top_left_back(frame, step):
@@ -782,9 +809,7 @@ class BaseBD2Task(BaseTask):
 
             # 新闻/公告整页这类铺满全屏的子页：只有左上角箭头能退出，
             # 上面两条通用信号都命中不了，用 OCR 标题做最后一次确认。
-            if self.dismiss_fullscreen_news_page(
-                frame, context="自动返回主页",
-            ):
+            if self.dismiss_fullscreen_news_page(frame, context="自动返回主页"):
                 self.sleep(settle)
                 acted = True
                 continue
@@ -1665,6 +1690,123 @@ class BaseBD2Task(BaseTask):
             return f"{action_name}: boxes={len(x)}"
         return f"{action_name}: target={x!r},{y!r}"
 
+    @staticmethod
+    def _drag_background(
+        interaction,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        duration: float,
+        steps: int,
+    ) -> None:
+        import win32con
+
+        interaction.move(*start)
+        interaction.mouse_down(*start)
+        try:
+            for index in range(1, steps + 1):
+                ratio = index / steps
+                interaction.move(
+                    round(start[0] + (end[0] - start[0]) * ratio),
+                    round(start[1] + (end[1] - start[1]) * ratio),
+                    down_btn=win32con.MK_LBUTTON,
+                )
+                time.sleep(duration / steps)
+        finally:
+            interaction.mouse_up()
+
+    def _drag_post_if_covered(
+        self,
+        interaction,
+        start_abs: tuple[int, int],
+        start: tuple[int, int],
+        end: tuple[int, int],
+        target,
+        duration: float,
+        steps: int,
+    ) -> bool:
+        import win32con
+        import win32gui
+
+        hit = win32gui.WindowFromPoint(start_abs)
+        if not hit:
+            raise InputTargetChanged("无法确认游戏拖动起点，本次拖动尚未发送")
+        if win32gui.GetAncestor(hit, win32con.GA_ROOT) == target:
+            return False
+        import win32process
+
+        try:
+            pid = win32process.GetWindowThreadProcessId(hit)[1]
+            detail = f"PID={pid}, class={win32gui.GetClassName(hit)}"
+        except win32gui.error:
+            detail = "遮挡窗口已变化"
+        self.info_set("拖动起点被遮挡", f"{detail}，改用游戏窗口消息")
+        interaction.post_swipe(*start, *end, duration=duration, steps=steps)
+        return True
+
+    def _drag_foreground(
+        self,
+        interaction,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        duration: float,
+        steps: int,
+    ) -> None:
+        import win32api
+        import win32con
+        import win32gui
+
+        if interaction is not None and hasattr(interaction, "force_activate"):
+            interaction.force_activate()
+        elif interaction is not None and hasattr(interaction, "try_activate"):
+            interaction.try_activate()
+        capture = getattr(interaction, "capture", None)
+        desktop = isinstance(interaction, BD2Interaction)
+
+        def to_screen(point: tuple[int, int]) -> tuple[int, int]:
+            if desktop:
+                return interaction.client_to_screen(*point)
+            if capture is not None and hasattr(capture, "get_abs_cords"):
+                return capture.get_abs_cords(point[0], point[1])
+            return point
+
+        start_abs = to_screen(start)
+        end_abs = to_screen(end)
+        place_cursor = interaction.place_cursor if desktop else win32api.SetCursorPos
+        target = None
+        foreground = None
+        if desktop:
+            interaction.require_pointer_idle()
+            window = interaction.hwnd_window
+            target = window.top_hwnd or window.hwnd
+            if self._drag_post_if_covered(
+                interaction, start_abs, start, end, target, duration, steps
+            ):
+                return
+            foreground = win32gui.GetForegroundWindow()
+        place_cursor(start_abs)
+        time.sleep(0.03)
+        if desktop:
+            interaction.require_pointer_idle(start_abs, foreground)
+            if self._drag_post_if_covered(
+                interaction, start_abs, start, end, target, duration, steps
+            ):
+                return
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        try:
+            previous = start_abs
+            for index in range(1, steps + 1):
+                if desktop and win32api.GetCursorPos() != previous:
+                    raise RuntimeError("拖动期间用户移动了指针，已结束本次拖动")
+                ratio = index / steps
+                previous = (
+                    round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio),
+                    round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio),
+                )
+                place_cursor(previous)
+                time.sleep(duration / steps)
+        finally:
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+
     def drag_client(
         self,
         start: tuple[int, int],
@@ -1685,88 +1827,11 @@ class BaseBD2Task(BaseTask):
         )
 
         def action():
-            import win32api
-            import win32con
-            import win32gui
-
             steps = max(6, round(duration / 0.03))
             if background:
-                interaction.move(*start)
-                interaction.mouse_down(*start)
-                try:
-                    for index in range(1, steps + 1):
-                        ratio = index / steps
-                        interaction.move(
-                            round(start[0] + (end[0] - start[0]) * ratio),
-                            round(start[1] + (end[1] - start[1]) * ratio),
-                            down_btn=win32con.MK_LBUTTON,
-                        )
-                        time.sleep(duration / steps)
-                finally:
-                    interaction.mouse_up()
-                return
-            if interaction is not None and hasattr(interaction, "force_activate"):
-                interaction.force_activate()
-            elif interaction is not None and hasattr(interaction, "try_activate"):
-                interaction.try_activate()
-            capture = getattr(interaction, "capture", None)
-
-            def to_screen(point: tuple[int, int]) -> tuple[int, int]:
-                if isinstance(interaction, BD2Interaction):
-                    return interaction.client_to_screen(*point)
-                if capture is not None and hasattr(capture, "get_abs_cords"):
-                    return capture.get_abs_cords(point[0], point[1])
-                return point
-
-            start_abs = to_screen(start)
-            end_abs = to_screen(end)
-            desktop = isinstance(interaction, BD2Interaction)
-            place_cursor = interaction.place_cursor if desktop else win32api.SetCursorPos
-
-            def post_if_covered():
-                hit = win32gui.WindowFromPoint(start_abs)
-                if not hit:
-                    raise InputTargetChanged("无法确认游戏拖动起点，本次拖动尚未发送")
-                if win32gui.GetAncestor(hit, win32con.GA_ROOT) == target:
-                    return False
-                import win32process
-
-                try:
-                    pid = win32process.GetWindowThreadProcessId(hit)[1]
-                    detail = f"PID={pid}, class={win32gui.GetClassName(hit)}"
-                except win32gui.error:
-                    detail = "遮挡窗口已变化"
-                self.info_set("拖动起点被遮挡", f"{detail}，改用游戏窗口消息")
-                interaction.post_swipe(*start, *end, duration=duration, steps=steps)
-                return True
-
-            if desktop:
-                interaction.require_pointer_idle()
-                window = interaction.hwnd_window
-                target = window.top_hwnd or window.hwnd
-                if post_if_covered():
-                    return
-                foreground = win32gui.GetForegroundWindow()
-            place_cursor(start_abs)
-            time.sleep(0.03)
-            if desktop:
-                interaction.require_pointer_idle(start_abs, foreground)
-                if post_if_covered():
-                    return
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            try:
-                previous = start_abs
-                for index in range(1, steps + 1):
-                    if desktop and win32api.GetCursorPos() != previous:
-                        raise RuntimeError("拖动期间用户移动了指针，已结束本次拖动")
-                    ratio = index / steps
-                    x = round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio)
-                    y = round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio)
-                    previous = (x, y)
-                    place_cursor(previous)
-                    time.sleep(duration / steps)
-            finally:
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                self._drag_background(interaction, start, end, duration, steps)
+            else:
+                self._drag_foreground(interaction, start, end, duration, steps)
 
         self._operate_pointer_action(action, block=not background, restore_cursor=not background)
         self.sleep(after_sleep)

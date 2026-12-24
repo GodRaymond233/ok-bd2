@@ -892,13 +892,9 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             if now > end_at:
                 break
             frame = self.capture_frame()
-            boxes = self._pvp_special_page_ocr_boxes(
-                frame,
-                name=f"{phase}特殊页面",
-            )
+            boxes = self._pvp_special_page_ocr_boxes(frame, name=f"{phase}特殊页面")
             text, action_name, target_box = self._pvp_special_page_action(
-                boxes,
-                allow_season_reward=True,
+                boxes, allow_season_reward=True,
             )
             last_text = text or last_text
             self.info_set(f"{phase}特殊页面 OCR", text or "-")
@@ -906,84 +902,37 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
                 title in self._normalize_text(text) for title in RANK_OVERLAY_TITLES
             )
             if from_cart:
-                layout = read_layout(frame, boxes)
-                hints = sum(label in text for label in (
-                    BATTLE_GAMEPLAY_CATEGORY_LABEL, LIFE_GAMEPLAY_CATEGORY_LABEL, "查看战场奖励",
-                ))
-                # 全图可能漏掉整排页签，放行背景奖牌或点击特殊页之前再查面板区域。
-                ready_to_accept = (hub_candidate_at is not None
-                                   and now - hub_candidate_at >= PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS)
-                ready_to_press = action_name is not None and action_name == candidate
-                if layout is None and (hints or ready_to_accept or ready_to_press):
-                    layout = self.quick_switch_panel().observe(
-                        frame, BATTLE_GAMEPLAY_CATEGORY_LABEL,
+                panel_visible, initial_panel, same_panel_reads, cart_busy, last_hub_score = (
+                    self._check_cart_panel_overlay(
+                        frame, boxes, text, now,
+                        hub_candidate_at=hub_candidate_at,
+                        action_name=action_name,
+                        candidate=candidate,
+                        has_rank_overlay=has_rank_overlay,
+                        initial_panel=initial_panel,
+                        same_panel_reads=same_panel_reads,
                     )
-                panel_visible = layout is not None or hints >= 2
-                loading = self._passes(self._match(frame, LOADING_TEMPLATE), LOADING_TEMPLATE)
-                if (not layout or not initial_panel or loading or has_rank_overlay or action_name
-                        or layout.pinned_slots
-                        or abs(layout.row.y - initial_panel.row.y) > .012
-                        or not self.quick_switch_panel().confirms(
-                            layout, BATTLE_GAMEPLAY_CATEGORY_LABEL,
-                        )):
-                    initial_panel = None
-                else:
-                    same_panel_reads += 1
-                if panel_visible or loading:
+                )
+                if cart_busy:
                     candidate = hub_candidate_at = None
-                    last_hub_score = self._match(frame, PVP_MEDALS_TEMPLATE).score
-                    self._log_cart_panel(
-                        "加载中" if loading else "面板仍在", layout, last_hub_score,
-                    )
                     self.sleep(interval)
                     continue
                 if monotonic() > end_at:
                     break
             if action_name or has_rank_overlay:
                 hub_candidate_at = None
-                stable_page = candidate == action_name and action_name is not None
-                candidate = action_name
-                if (
-                    stable_page
-                    and presses.get(action_name, 0) < 2
-                    and now - pressed_at.get(action_name, float("-inf"))
-                    >= PVP_RANK_PAGE_AFTER_CLICK_SECONDS
-                    and target_box is not None
-                    and action_count < RECENT_CARTRIDGE_SPECIAL_PAGE_MAX_ACTIONS * 2
-                ):
-                    point = self._ocr_box_center(target_box)
-                    if point is not None:
-                        frame_height, frame_width = frame.shape[:2]
-                        self.info_set("当前阶段", f"处理 {phase}{action_name}")
-                        after_sleep = (
-                            PVP_SEASON_REWARD_AFTER_CLICK_SECONDS
-                            if action_name in (
-                                "赛季奖励", FIEND_HUNT_REWARD_TITLE, GOLDEN_ARENA_REWARD_TITLE,
-                            )
-                            else PVP_RANK_PAGE_AFTER_CLICK_SECONDS
-                        )
-                        try:
-                            input_retry.call(
-                                self.operate_click,
-                                max(0.0, min(1.0, point[0] / max(1, frame_width))),
-                                max(0.0, min(1.0, point[1] / max(1, frame_height))),
-                                after_sleep=after_sleep,
-                                require_fresh_target=True,
-                            )
-                        except InputTargetChanged as error:
-                            if not input_retry.allow(error):
-                                raise
-                            candidate = None
-                            self.sleep(interval)
-                            continue
-                        input_retry = UnsentInputRetry()
-                        presses[action_name] = presses.get(action_name, 0) + 1
-                        pressed_at[action_name] = now
-                        action_count += 1
-                        if not from_cart:
-                            end_at = max(end_at, monotonic() + max(0.0, timeout))
-                        candidate = None
-                        continue
+                candidate, pressed, action_count, end_at, input_retry = (
+                    self._try_clear_pvp_special_page(
+                        frame, phase=phase, action_name=action_name,
+                        target_box=target_box, candidate=candidate,
+                        presses=presses, pressed_at=pressed_at,
+                        action_count=action_count, now=now,
+                        from_cart=from_cart, end_at=end_at, timeout=timeout,
+                        input_retry=input_retry,
+                    )
+                )
+                if pressed:
+                    continue
                 # The hub artwork can remain visible behind these overlays. Never
                 # accept its template from a frame that contains a special page.
                 self.sleep(interval)
@@ -992,26 +941,11 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
             candidate = None
             if entry_ready is not None and entry_ready(frame):
                 return True
-            self.info_set("当前阶段", "确认 PVP 箱庭")
-            hub = self._match(frame, PVP_MEDALS_TEMPLATE)
-            last_hub_score = hub.score
-            self.info_set("PVP 箱庭", f"{hub.score:.3f}")
-            if self._passes(hub, PVP_MEDALS_TEMPLATE):
-                if hub_candidate_at is None:
-                    hub_candidate_at = now
-                stable_seconds = now - hub_candidate_at
-                self.info_set(
-                    "当前阶段",
-                    (
-                        "确认 PVP 箱庭并观察特殊页面 "
-                        f"{stable_seconds:.1f}/{PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS:.1f}秒"
-                    ),
-                )
-                if stable_seconds >= PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS:
-                    return True
-            else:
-                hub_candidate_at = None
-
+            accepted, last_hub_score, hub_candidate_at = self._observe_pvp_hub_stability(
+                frame, now, hub_candidate_at,
+            )
+            if accepted:
+                return True
             self.sleep(interval)
 
         self.info_set(f"{phase}特殊页面 OCR", last_text or "-")
@@ -1029,6 +963,132 @@ class PVPTask(TaskVisionMixin, BaseBD2Task):
         )
         self._save_flow_diagnostic(diagnostic)
         return False
+
+    def _check_cart_panel_overlay(
+        self,
+        frame,
+        boxes,
+        text: str,
+        now: float,
+        *,
+        hub_candidate_at: float | None,
+        action_name: str | None,
+        candidate: str | None,
+        has_rank_overlay: bool,
+        initial_panel,
+        same_panel_reads: int,
+    ):
+        layout = read_layout(frame, boxes)
+        hints = sum(label in text for label in (
+            BATTLE_GAMEPLAY_CATEGORY_LABEL, LIFE_GAMEPLAY_CATEGORY_LABEL, "查看战场奖励",
+        ))
+        # 全图可能漏掉整排页签，放行背景奖牌或点击特殊页之前再查面板区域。
+        ready_to_accept = (hub_candidate_at is not None
+                           and now - hub_candidate_at >= PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS)
+        ready_to_press = action_name is not None and action_name == candidate
+        if layout is None and (hints or ready_to_accept or ready_to_press):
+            layout = self.quick_switch_panel().observe(
+                frame, BATTLE_GAMEPLAY_CATEGORY_LABEL,
+            )
+        panel_visible = layout is not None or hints >= 2
+        loading = self._passes(self._match(frame, LOADING_TEMPLATE), LOADING_TEMPLATE)
+        if (not layout or not initial_panel or loading or has_rank_overlay or action_name
+                or layout.pinned_slots
+                or abs(layout.row.y - initial_panel.row.y) > .012
+                or not self.quick_switch_panel().confirms(
+                    layout, BATTLE_GAMEPLAY_CATEGORY_LABEL,
+                )):
+            initial_panel = None
+        else:
+            same_panel_reads += 1
+        if panel_visible or loading:
+            last_hub_score = self._match(frame, PVP_MEDALS_TEMPLATE).score
+            self._log_cart_panel(
+                "加载中" if loading else "面板仍在", layout, last_hub_score,
+            )
+            return panel_visible, initial_panel, same_panel_reads, True, last_hub_score
+        return panel_visible, initial_panel, same_panel_reads, False, -1.0
+
+    def _try_clear_pvp_special_page(
+        self,
+        frame,
+        *,
+        phase: str,
+        action_name: str | None,
+        target_box,
+        candidate: str | None,
+        presses: dict[str, int],
+        pressed_at: dict[str, float],
+        action_count: int,
+        now: float,
+        from_cart: bool,
+        end_at: float,
+        timeout: float,
+        input_retry: UnsentInputRetry,
+    ):
+        stable_page = candidate == action_name and action_name is not None
+        if (
+            not stable_page
+            or presses.get(action_name, 0) >= 2
+            or now - pressed_at.get(action_name, float("-inf"))
+            < PVP_RANK_PAGE_AFTER_CLICK_SECONDS
+            or target_box is None
+            or action_count >= RECENT_CARTRIDGE_SPECIAL_PAGE_MAX_ACTIONS * 2
+        ):
+            return action_name, False, action_count, end_at, input_retry
+        point = self._ocr_box_center(target_box)
+        if point is None:
+            return action_name, False, action_count, end_at, input_retry
+        frame_height, frame_width = frame.shape[:2]
+        self.info_set("当前阶段", f"处理 {phase}{action_name}")
+        after_sleep = (
+            PVP_SEASON_REWARD_AFTER_CLICK_SECONDS
+            if action_name in (
+                "赛季奖励", FIEND_HUNT_REWARD_TITLE, GOLDEN_ARENA_REWARD_TITLE,
+            )
+            else PVP_RANK_PAGE_AFTER_CLICK_SECONDS
+        )
+        try:
+            input_retry.call(
+                self.operate_click,
+                max(0.0, min(1.0, point[0] / max(1, frame_width))),
+                max(0.0, min(1.0, point[1] / max(1, frame_height))),
+                after_sleep=after_sleep,
+                require_fresh_target=True,
+            )
+        except InputTargetChanged as error:
+            if not input_retry.allow(error):
+                raise
+            return None, False, action_count, end_at, input_retry
+        presses[action_name] = presses.get(action_name, 0) + 1
+        pressed_at[action_name] = now
+        action_count += 1
+        if not from_cart:
+            end_at = max(end_at, monotonic() + max(0.0, timeout))
+        return None, True, action_count, end_at, UnsentInputRetry()
+
+    def _observe_pvp_hub_stability(
+        self,
+        frame,
+        now: float,
+        hub_candidate_at: float | None,
+    ) -> tuple[bool, float, float | None]:
+        self.info_set("当前阶段", "确认 PVP 箱庭")
+        hub = self._match(frame, PVP_MEDALS_TEMPLATE)
+        self.info_set("PVP 箱庭", f"{hub.score:.3f}")
+        if not self._passes(hub, PVP_MEDALS_TEMPLATE):
+            return False, hub.score, None
+        if hub_candidate_at is None:
+            hub_candidate_at = now
+        stable_seconds = now - hub_candidate_at
+        self.info_set(
+            "当前阶段",
+            (
+                "确认 PVP 箱庭并观察特殊页面 "
+                f"{stable_seconds:.1f}/{PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS:.1f}秒"
+            ),
+        )
+        return stable_seconds >= PVP_HUB_SPECIAL_PAGE_GRACE_SECONDS, hub.score, hub_candidate_at
 
     def _clear_pvp_hub_notice_if_present(self) -> None:
         frame = self.capture_frame()

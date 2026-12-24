@@ -1992,6 +1992,126 @@ class SandboxNavigationMixin:
             ),
         )
 
+    def _same_map_teleport_context(
+        self, latest: AreaMapContext, context: AreaMapContext, target: CollectionMapTarget,
+    ) -> bool:
+        return (
+            latest.map_page_mode == context.map_page_mode
+            and latest.resolved_target_key == target.key
+            and latest.teleport_scope == context.teleport_scope
+        )
+
+    def _wait_for_map_teleport(
+        self,
+        card: CardSpec,
+        target: CollectionMapTarget,
+        context: AreaMapContext,
+    ) -> tuple[AreaMapContext, MatchResult | None, NavigationResult | None]:
+        teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
+        if teleport is None:
+            end_at = monotonic() + 2.0
+            while monotonic() <= end_at:
+                self.task.sleep(AREA_MAP_CHANGE_INTERVAL)
+                latest = self._capture_area_map_context(card)
+                if not self._same_map_teleport_context(latest, context, target):
+                    return latest, None, NavigationResult(
+                        False, ScreenState.UNKNOWN, "等待传送阵时地图身份或技能范围变化",
+                    )
+                context = latest
+                teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
+                if teleport is not None:
+                    break
+        if teleport is None and context.overlap_arrow is not None:
+            self.vision.click_client(
+                context.overlap_arrow.center,
+                context.frame_shape,
+                after_sleep=AREA_MAP_CLICK_SETTLE_SECONDS,
+            )
+            latest = self._capture_area_map_context(card)
+            if not self._same_map_teleport_context(latest, context, target):
+                return latest, None, NavigationResult(
+                    False, ScreenState.UNKNOWN, "展开传送阵后地图身份不符",
+                )
+            context = latest
+            teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
+        if teleport is None:
+            return context, None, NavigationResult(
+                False,
+                ScreenState.AREA_MAP,
+                f"{target.title}未识别到传送阵地图传送阵，无法安全传送",
+            )
+        return context, teleport, None
+
+    @staticmethod
+    def _eligible_map_teleports(
+        context: AreaMapContext, tried: list,
+    ) -> list[tuple[MatchResult, list]]:
+        for is_skill, kind in enumerate((context.teleports, context.skill_teleports)):
+            eligible = []
+            for candidate in sorted(kind, key=lambda value: value.score, reverse=True):
+                point = (
+                    candidate.center[0] / context.frame_shape[1],
+                    candidate.center[1] / context.frame_shape[0],
+                )
+                previous = next((
+                    entry for entry in tried
+                    if abs(point[0] - entry[0][0])
+                    < AREA_MAP_TELEPORT_CLUSTER_RADIUS / FHD_1080.width
+                    and abs(point[1] - entry[0][1])
+                    < AREA_MAP_TELEPORT_CLUSTER_RADIUS / FHD_1080.height
+                ), None)
+                if previous is None:
+                    over_limit = len(tried) >= TELEPORT_DESTINATION_CANDIDATES or (
+                        not is_skill
+                        and sum(not entry[2] for entry in tried)
+                        >= TELEPORT_DESTINATION_CANDIDATES - 1
+                    )
+                    if over_limit:
+                        continue
+                    previous = [point, 0, is_skill]
+                if previous[1] < TELEPORT_DESTINATION_ATTEMPTS:
+                    eligible.append((candidate, previous))
+            if eligible:
+                return eligible
+        return []
+
+    def _observe_map_teleport_outcome(
+        self,
+        card: CardSpec,
+        target: CollectionMapTarget,
+        context: AreaMapContext,
+        *,
+        sent: bool,
+    ) -> tuple[NavigationResult | None, AreaMapContext, int]:
+        observe_end_at = monotonic() + TELEPORT_MAP_TRAVEL_SETTLE_SECONDS
+        retry_hits = 0
+        while True:
+            latest = self._capture_area_map_context(card)
+            if not latest.is_area_map:
+                if not sent:
+                    return NavigationResult(
+                        False, ScreenState.UNKNOWN, "传送确认未完成，页面已变化",
+                    ), latest, retry_hits
+                arrived = self._wait_for_story_sandbox(card.number)
+                if not arrived.success:
+                    return NavigationResult(
+                        False, arrived.state,
+                        f"传送到{target.title}后未确认剧情箱庭：{arrived.message}",
+                    ), latest, retry_hits
+                return self._confirm_collection_arrival(card, target), latest, retry_hits
+            if not self._same_map_teleport_context(latest, context, target):
+                return NavigationResult(
+                    False, ScreenState.AREA_MAP, "传送重试前地图身份或技能范围变化",
+                ), latest, retry_hits
+            # A disappearing circle can precede the page transition. Only
+            # retry a click after observing the target page remain usable.
+            retry_hits = retry_hits + 1 if latest.teleports or latest.skill_teleports else 0
+            if monotonic() >= observe_end_at:
+                return None, latest, retry_hits
+            self.task.sleep(max(
+                0.0, min(AREA_MAP_CHANGE_INTERVAL, observe_end_at - monotonic()),
+            ))
+
     def _click_collection_destination(
         self,
         card: CardSpec,
@@ -2014,80 +2134,14 @@ class SandboxNavigationMixin:
             return NavigationResult(
                 False,
                 ScreenState.AREA_MAP,
-                (f"传送前地图名不符：expected={target.title}, actual={context.raw_text or '-'}"),
+                f"传送前地图名不符：expected={target.title}, actual={context.raw_text or '-'}",
             )
-        teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
-        if teleport is None:
-            end_at = monotonic() + 2.0
-            while monotonic() <= end_at:
-                self.task.sleep(AREA_MAP_CHANGE_INTERVAL)
-                latest = self._capture_area_map_context(card)
-                if (
-                    latest.map_page_mode != context.map_page_mode
-                    or latest.resolved_target_key != target.key
-                    or latest.teleport_scope != context.teleport_scope
-                ):
-                    return NavigationResult(
-                        False, ScreenState.UNKNOWN, "等待传送阵时地图身份或技能范围变化",
-                    )
-                context = latest
-                teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
-                if teleport is not None:
-                    break
-        if teleport is None:
-            overlap = context.overlap_arrow
-            if overlap is not None:
-                self.vision.click_client(
-                    overlap.center, context.frame_shape, after_sleep=AREA_MAP_CLICK_SETTLE_SECONDS,
-                )
-                latest = self._capture_area_map_context(card)
-                if (
-                    latest.map_page_mode != context.map_page_mode
-                    or latest.resolved_target_key != target.key
-                    or latest.teleport_scope != context.teleport_scope
-                ):
-                    return NavigationResult(False, ScreenState.UNKNOWN, "展开传送阵后地图身份不符")
-                context = latest
-                teleport = self._select_map_teleport(context.teleports or context.skill_teleports)
-        if teleport is None:
-            return NavigationResult(
-                False,
-                ScreenState.AREA_MAP,
-                (
-                    f"{target.title}未识别到传送阵地图传送阵，"
-                    "无法安全传送"
-                ),
-            )
-        tried = []
+        context, _teleport, error = self._wait_for_map_teleport(card, target, context)
+        if error is not None:
+            return error
+        tried: list = []
         for _click in range(TELEPORT_DESTINATION_ATTEMPTS * TELEPORT_DESTINATION_CANDIDATES):
-            eligible = []
-            for is_skill, kind in enumerate((context.teleports, context.skill_teleports)):
-                for candidate in sorted(kind, key=lambda value: value.score, reverse=True):
-                    point = (
-                        candidate.center[0] / context.frame_shape[1],
-                        candidate.center[1] / context.frame_shape[0],
-                    )
-                    previous = next((
-                        entry for entry in tried
-                        if abs(point[0] - entry[0][0])
-                        < AREA_MAP_TELEPORT_CLUSTER_RADIUS / FHD_1080.width
-                        and abs(point[1] - entry[0][1])
-                        < AREA_MAP_TELEPORT_CLUSTER_RADIUS / FHD_1080.height
-                    ), None)
-                    if previous is None:
-                        if (
-                            len(tried) >= TELEPORT_DESTINATION_CANDIDATES
-                            or (
-                                not is_skill and sum(not entry[2] for entry in tried)
-                                >= TELEPORT_DESTINATION_CANDIDATES - 1
-                            )
-                        ):
-                            continue
-                        previous = [point, 0, is_skill]
-                    if previous[1] < TELEPORT_DESTINATION_ATTEMPTS:
-                        eligible.append((candidate, previous))
-                if eligible:
-                    break
+            eligible = self._eligible_map_teleports(context, tried)
             if not eligible:
                 break
             teleport, entry = eligible[0]
@@ -2102,38 +2156,11 @@ class SandboxNavigationMixin:
             sent = self._click_teleport_map_destination(
                 teleport, context.frame_shape, page_mode=context.map_page_mode,
             )
-            observe_end_at = monotonic() + TELEPORT_MAP_TRAVEL_SETTLE_SECONDS
-            retry_hits = 0
-            while True:
-                latest = self._capture_area_map_context(card)
-                if not latest.is_area_map:
-                    if not sent:
-                        return NavigationResult(
-                            False, ScreenState.UNKNOWN, "传送确认未完成，页面已变化",
-                        )
-                    arrived = self._wait_for_story_sandbox(card.number)
-                    if not arrived.success:
-                        return NavigationResult(
-                            False, arrived.state,
-                            f"传送到{target.title}后未确认剧情箱庭：{arrived.message}",
-                        )
-                    return self._confirm_collection_arrival(card, target)
-                if (
-                    latest.map_page_mode != context.map_page_mode
-                    or latest.resolved_target_key != target.key
-                    or latest.teleport_scope != context.teleport_scope
-                ):
-                    return NavigationResult(
-                        False, ScreenState.AREA_MAP, "传送重试前地图身份或技能范围变化",
-                    )
-                # A disappearing circle can precede the page transition. Only
-                # retry a click after observing the target page remain usable.
-                retry_hits = retry_hits + 1 if latest.teleports or latest.skill_teleports else 0
-                if monotonic() >= observe_end_at:
-                    break
-                self.task.sleep(max(
-                    0.0, min(AREA_MAP_CHANGE_INTERVAL, observe_end_at - monotonic()),
-                ))
+            result, latest, retry_hits = self._observe_map_teleport_outcome(
+                card, target, context, sent=sent,
+            )
+            if result is not None:
+                return result
             if retry_hits < MAP_PAGE_MODE_STABLE_HITS:
                 return NavigationResult(
                     False, ScreenState.UNKNOWN,
@@ -2352,6 +2379,62 @@ class SandboxNavigationMixin:
             stage = "escape"
         return (stage, candidates[0]) if len(candidates) == 1 else (None, None)
 
+    def _invoke_navigation_escape_handler(self, frame: np.ndarray) -> np.ndarray:
+        handler = getattr(self, "_navigation_escape_handler", None)
+        if not callable(handler):
+            return frame
+        try:
+            handler(frame)
+        except (TaskDisabledException, FinishedException, InputTargetChanged):
+            raise
+        except RuntimeError as exc:
+            self._status("导航逃脱压制", f"已跳过：{exc}")
+            log_warning = getattr(self.task, "log_warning", None)
+            if callable(log_warning):
+                log_warning(f"跑图：导航逃脱后即时压制未完成，继续导航：{exc}")
+        return self.vision.capture()
+
+    def _select_retreat_stage(
+        self, frame: np.ndarray, *, confirmed: bool,
+    ) -> tuple[str | None, tuple[int, int] | None, list[tuple[int, int]]]:
+        boxes = self.vision.ocr_boxes(frame, "采集战斗逃跑")
+        exits = [
+            point for box in boxes
+            if normalize_text(str(box.name)) == "逃跑"
+            and (point := self._ocr_box_center(box)) is not None
+        ]
+        stage, point = self._field_retreat_action(boxes)
+        if stage == "escape" and confirmed:
+            stage, point = None, None
+        if stage is None and not exits and not confirmed and self._field_battle_visible(frame):
+            stage = "pause"
+            point = (
+                round(frame.shape[1] * FIELD_BATTLE_PAUSE_POINT[0]),
+                round(frame.shape[0] * FIELD_BATTLE_PAUSE_POINT[1]),
+            )
+        return stage, point, exits
+
+    def _execute_retreat_stage(
+        self,
+        frame: np.ndarray,
+        stage: str,
+        point: tuple[int, int],
+        attempts: dict[str, int],
+    ) -> bool:
+        max_attempts = (
+            FIELD_RETREAT_PAUSE_ATTEMPTS if stage == "pause" else FIELD_RETREAT_ATTEMPTS
+        )
+        if attempts[stage] >= max_attempts:
+            raise RuntimeError(f"遭遇战退出失败：{stage}点击后未确认切页，停止采集")
+        attempts[stage] += 1
+        self._status("导航状态", {
+            "pause": "遭遇战：打开暂停菜单",
+            "escape": "遭遇战：点击逃跑",
+            "confirm": "遭遇战：确认逃跑",
+        }[stage])
+        self.vision.click_client(point, frame.shape, after_sleep=1.0)
+        return stage == "confirm"
+
     def _retreat_from_field_battle(
         self, frame: np.ndarray, *, end_at: float | None = None, stop_walk: bool = False,
     ) -> np.ndarray:
@@ -2362,78 +2445,37 @@ class SandboxNavigationMixin:
         confirmed = False
         field_hits = 0
         while monotonic() <= end_at:
-            if not self._black_frame(frame):
-                if confirmed and self.classify(frame) == ScreenState.SANDBOX:
-                    walk = self._walk_state(frame, field_confirmed=True) if stop_walk else "idle"
-                    field_hits = field_hits + 1 if walk == "idle" else 0
-                    if field_hits >= AUTO_MOVE_IDLE_READS:
-                        self._field_escape_count = getattr(self, "_field_escape_count", 0) + 1
-                        handler = getattr(self, "_navigation_escape_handler", None)
-                        if callable(handler):
-                            try:
-                                handler(frame)
-                            except (TaskDisabledException, FinishedException, InputTargetChanged):
-                                raise
-                            except RuntimeError as exc:
-                                self._status("导航逃脱压制", f"已跳过：{exc}")
-                                log_warning = getattr(self.task, "log_warning", None)
-                                if callable(log_warning):
-                                    log_warning(f"跑图：导航逃脱后即时压制未完成，继续导航：{exc}")
-                            frame = self.vision.capture()
-                        return frame
-                    if walk == "moving":
-                        self._cancel_walk()
-                    self.task.sleep(0.15)
-                    frame = self.vision.capture()
-                    continue
-                boxes = self.vision.ocr_boxes(frame, "采集战斗逃跑")
-                exits = [
-                    point for box in boxes
-                    if normalize_text(str(box.name)) == "逃跑"
-                    and (point := self._ocr_box_center(box)) is not None
-                ]
-                stage, point = self._field_retreat_action(boxes)
-                if stage == "escape" and confirmed:
-                    stage, point = None, None
-                if (
-                    stage is None and not exits and not confirmed
-                    and self._field_battle_visible(frame)
-                ):
-                    stage = "pause"
-                    point = (
-                        round(frame.shape[1] * FIELD_BATTLE_PAUSE_POINT[0]),
-                        round(frame.shape[0] * FIELD_BATTLE_PAUSE_POINT[1]),
-                    )
-                if stage is not None:
-                    field_hits = 0
-                    max_attempts = (
-                        FIELD_RETREAT_PAUSE_ATTEMPTS
-                        if stage == "pause"
-                        else FIELD_RETREAT_ATTEMPTS
-                    )
-                    if attempts[stage] >= max_attempts:
-                        raise RuntimeError(f"遭遇战退出失败：{stage}点击后未确认切页，停止采集")
-                    attempts[stage] += 1
-                    self._status("导航状态", {
-                        "pause": "遭遇战：打开暂停菜单",
-                        "escape": "遭遇战：点击逃跑",
-                        "confirm": "遭遇战：确认逃跑",
-                    }[stage])
-                    self.vision.click_client(point, frame.shape, after_sleep=1.0)
-                    if stage == "confirm":
-                        confirmed = True
-                elif not exits and self.classify(frame) == ScreenState.SANDBOX:
-                    walk = self._walk_state(frame, field_confirmed=True) if stop_walk else "idle"
-                    field_hits = field_hits + 1 if walk == "idle" else 0
-                    if field_hits >= AUTO_MOVE_IDLE_READS:
-                        return frame
-                    if walk == "moving":
-                        self._cancel_walk()
-                else:
-                    field_hits = 0
-                    self._leave_walk_battle_result(frame)
+            if self._black_frame(frame):
+                field_hits = 0
+                self.task.sleep(0.5)
+                frame = self.vision.capture()
+                continue
+            if confirmed and self.classify(frame) == ScreenState.SANDBOX:
+                walk = self._walk_state(frame, field_confirmed=True) if stop_walk else "idle"
+                field_hits = field_hits + 1 if walk == "idle" else 0
+                if field_hits >= AUTO_MOVE_IDLE_READS:
+                    self._field_escape_count = getattr(self, "_field_escape_count", 0) + 1
+                    return self._invoke_navigation_escape_handler(frame)
+                if walk == "moving":
+                    self._cancel_walk()
+                self.task.sleep(0.15)
+                frame = self.vision.capture()
+                continue
+            stage, point, exits = self._select_retreat_stage(frame, confirmed=confirmed)
+            if stage is not None:
+                field_hits = 0
+                if self._execute_retreat_stage(frame, stage, point, attempts):
+                    confirmed = True
+            elif not exits and self.classify(frame) == ScreenState.SANDBOX:
+                walk = self._walk_state(frame, field_confirmed=True) if stop_walk else "idle"
+                field_hits = field_hits + 1 if walk == "idle" else 0
+                if field_hits >= AUTO_MOVE_IDLE_READS:
+                    return frame
+                if walk == "moving":
+                    self._cancel_walk()
             else:
                 field_hits = 0
+                self._leave_walk_battle_result(frame)
             self.task.sleep(0.5)
             frame = self.vision.capture()
         raise RuntimeError("遭遇战退出超时，未确认返回箱庭，停止采集")
@@ -2450,6 +2492,85 @@ class SandboxNavigationMixin:
         except RuntimeError as exc:
             return NavigationResult(False, ScreenState.UNKNOWN, f"导航恢复退出遭遇战失败：{exc}")
         return NavigationResult(True, ScreenState.SANDBOX, "遭遇战结束并稳定确认剧情卡带箱庭")
+
+    def _check_field_hud_interruption(
+        self,
+        frame: np.ndarray,
+        *,
+        failure_message: str,
+        interrupted_hits: int,
+        last_interrupted_kind: str,
+    ) -> tuple[int, str, NavigationResult | None, bool]:
+        detector = getattr(self, "_detect_game_session_interruption", None)
+        interrupted = detector(frame) if callable(detector) else None
+        if interrupted is None:
+            return 0, "", None, False
+        kind, reason = interrupted
+        interrupted_hits = interrupted_hits + 1 if kind == last_interrupted_kind else 1
+        if interrupted_hits >= GAME_SESSION_INTERRUPTED_STABLE_HITS:
+            report_user_action(self.task, reason)
+            return interrupted_hits, kind, NavigationResult(
+                False,
+                ScreenState.UNKNOWN,
+                f"{failure_message}；{reason}",
+                retryable=False,
+            ), False
+        return interrupted_hits, kind, None, True
+
+    def _retry_card_menu_in_hud_wait(
+        self,
+        frame: np.ndarray | None,
+        *,
+        failure_message: str,
+        retry_card_menu,
+        saw_loading: bool,
+        card_menu_hits: int,
+        card_menu_retries: int,
+        last_card_click_at: float,
+    ) -> tuple[int, int, float, NavigationResult | None, bool]:
+        if frame is not None and network_spinner_visible(frame):
+            return 0, card_menu_retries, max(last_card_click_at, monotonic()), None, False
+        if saw_loading or frame is None:
+            return card_menu_hits, card_menu_retries, last_card_click_at, None, False
+        card_menu_hits += 1
+        can_retry = (
+            card_menu_retries < STORY_CARD_MAX_RETRIES
+            and card_menu_hits >= STORY_CARD_RETRY_CONSECUTIVE_FRAMES
+            and monotonic() - last_card_click_at >= STORY_CARD_RETRY_WAIT_SECONDS
+        )
+        if not can_retry:
+            return card_menu_hits, card_menu_retries, last_card_click_at, None, False
+        retried = retry_card_menu(frame)
+        if retried is None:
+            return card_menu_hits, card_menu_retries, last_card_click_at, NavigationResult(
+                False,
+                ScreenState.CARD_MENU,
+                f"{failure_message}；卡带补点前角标未确认，停止补点",
+            ), False
+        if retried:
+            return 0, card_menu_retries + 1, monotonic(), None, True
+        return card_menu_hits, card_menu_retries, last_card_click_at, None, False
+
+    def _handle_field_hud_special_pages(
+        self, *, last_state: ScreenState, remaining: float,
+    ) -> tuple[NavigationResult | None, bool]:
+        if remaining <= 0:
+            return None, False
+        reward = self.task._handle_recent_cartridge_special_pages(
+            timeout=min(RECENT_CARTRIDGE_SPECIAL_PAGE_SECONDS, remaining / 4),
+            allow_pvp_pages=False,
+        )
+        if reward is CartridgeSpecialPageResult.BLOCKED:
+            return NavigationResult(False, last_state, "卡带奖励弹窗关闭未确认"), False
+        if reward in (
+            CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
+            CartridgeSpecialPageResult.BLOCKED_BG_RUNNING,
+        ):
+            return NavigationResult(False, last_state, "后台 PVP 仍在进行，停止本次卡带入场"), False
+        if reward is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
+            self._wait_for_cartridge_home()
+            return NavigationResult(False, last_state, "已转交主页收取战报，请重试卡带入场"), False
+        return None, reward is CartridgeSpecialPageResult.HANDLED
 
     def _wait_for_field_hud(
         self,
@@ -2504,11 +2625,7 @@ class SandboxNavigationMixin:
                     return NavigationResult(False, ScreenState.UNKNOWN, f"{failure_message}；{exc}")
                 return NavigationResult(True, ScreenState.SANDBOX, success_message)
             # 黑屏加载帧直接分类，省去主页和箱庭识别开销。
-            last_state = (
-                ScreenState.LOADING
-                if loading
-                else self.classify(frame)
-            )
+            last_state = ScreenState.LOADING if loading else self.classify(frame)
             if loading or last_state == ScreenState.LOADING:
                 saw_loading = True
                 card_menu_hits = 0
@@ -2525,83 +2642,64 @@ class SandboxNavigationMixin:
                 hits += 1
                 if hits >= TRADE_CARD_SANDBOX_HITS:
                     return NavigationResult(True, last_state, success_message)
-            else:
-                hits = 0
-                interrupted = None
-                if last_state == ScreenState.UNKNOWN and not loading and frame is not None:
-                    detector = getattr(self, "_detect_game_session_interruption", None)
-                    if callable(detector):
-                        interrupted = detector(frame)
-                if interrupted is not None:
-                    kind, reason = interrupted
-                    interrupted_hits = (
-                        interrupted_hits + 1 if kind == last_interrupted_kind else 1
+                if interval > 0:
+                    self.task.sleep(interval)
+                continue
+            hits = 0
+            if last_state == ScreenState.UNKNOWN and not loading and frame is not None:
+                interrupted_hits, last_interrupted_kind, result, should_sleep = (
+                    self._check_field_hud_interruption(
+                        frame,
+                        failure_message=failure_message,
+                        interrupted_hits=interrupted_hits,
+                        last_interrupted_kind=last_interrupted_kind,
                     )
-                    last_interrupted_kind = kind
-                    if interrupted_hits >= GAME_SESSION_INTERRUPTED_STABLE_HITS:
-                        report_user_action(self.task, reason)
-                        return NavigationResult(
-                            False,
-                            ScreenState.UNKNOWN,
-                            f"{failure_message}；{reason}",
-                            retryable=False,
-                        )
+                )
+                if result is not None:
+                    return result
+                if should_sleep:
                     if interval > 0:
                         self.task.sleep(interval)
                     continue
+            else:
                 interrupted_hits = 0
                 last_interrupted_kind = ""
-                if (
-                    last_state != ScreenState.LOADING
-                    and frame is not None
-                    and self._auto_moving(frame)
-                ):
-                    end_at = min(max(end_at, monotonic() + stall), walk_cap)
-                if handle_intermediate and last_state != ScreenState.LOADING:
-                    if retry_card_menu is not None and last_state == ScreenState.CARD_MENU:
-                        if frame is not None and network_spinner_visible(frame):
-                            card_menu_hits = 0
-                            last_card_click_at = max(last_card_click_at, monotonic())
-                        elif not saw_loading and frame is not None:
-                            card_menu_hits += 1
-                            if (
-                                card_menu_retries < STORY_CARD_MAX_RETRIES
-                                and card_menu_hits >= STORY_CARD_RETRY_CONSECUTIVE_FRAMES
-                                and monotonic() - last_card_click_at
-                                >= STORY_CARD_RETRY_WAIT_SECONDS
-                            ):
-                                retried = retry_card_menu(frame)
-                                if retried is None:
-                                    return NavigationResult(
-                                        False,
-                                        ScreenState.CARD_MENU,
-                                        f"{failure_message}；卡带补点前角标未确认，停止补点",
-                                    )
-                                if retried:
-                                    card_menu_retries += 1
-                                    last_card_click_at = monotonic()
-                                    card_menu_hits = 0
-                                    continue
-                    if self._handle_story_card_intermediate(frame):
+            if (
+                last_state != ScreenState.LOADING
+                and frame is not None
+                and self._auto_moving(frame)
+            ):
+                end_at = min(max(end_at, monotonic() + stall), walk_cap)
+            if handle_intermediate and last_state != ScreenState.LOADING:
+                if retry_card_menu is not None and last_state == ScreenState.CARD_MENU:
+                    (
+                        card_menu_hits,
+                        card_menu_retries,
+                        last_card_click_at,
+                        result,
+                        should_continue,
+                    ) = self._retry_card_menu_in_hud_wait(
+                        frame,
+                        failure_message=failure_message,
+                        retry_card_menu=retry_card_menu,
+                        saw_loading=saw_loading,
+                        card_menu_hits=card_menu_hits,
+                        card_menu_retries=card_menu_retries,
+                        last_card_click_at=last_card_click_at,
+                    )
+                    if result is not None:
+                        return result
+                    if should_continue:
                         continue
-                    remaining = max(0.0, end_at - monotonic())
-                    if remaining > 0:
-                        reward = self.task._handle_recent_cartridge_special_pages(
-                            timeout=min(RECENT_CARTRIDGE_SPECIAL_PAGE_SECONDS, remaining / 4),
-                            allow_pvp_pages=False,
-                        )
-                        if reward is CartridgeSpecialPageResult.BLOCKED:
-                            return NavigationResult(False, last_state, "卡带奖励弹窗关闭未确认")
-                        if reward in (CartridgeSpecialPageResult.STOP_DIALOG_CANCELLED,
-                                      CartridgeSpecialPageResult.BLOCKED_BG_RUNNING):
-                            return NavigationResult(False, last_state,
-                                                    "后台 PVP 仍在进行，停止本次卡带入场")
-                        if reward is CartridgeSpecialPageResult.REPEAT_RESULT_SEEN:
-                            self._wait_for_cartridge_home()
-                            return NavigationResult(False, last_state,
-                                                    "已转交主页收取战报，请重试卡带入场")
-                        if reward is CartridgeSpecialPageResult.HANDLED:
-                            continue
+                if self._handle_story_card_intermediate(frame):
+                    continue
+                result, handled = self._handle_field_hud_special_pages(
+                    last_state=last_state, remaining=max(0.0, end_at - monotonic()),
+                )
+                if result is not None:
+                    return result
+                if handled:
+                    continue
             if interval > 0:
                 self.task.sleep(interval)
         return NavigationResult(
@@ -2970,6 +3068,89 @@ class SandboxNavigationMixin:
         ))
         return "离开" in text and any(word in text for word in ("自动狩猎", "更改"))
 
+    def _open_nav_menu_for_entries(
+        self, entries: tuple[str, ...],
+    ) -> tuple[str, tuple[int, int], tuple[int, ...]] | None:
+        for attempt in range(NAV_MENU_OPEN_ATTEMPTS):
+            if not self.vision.click_template(
+                MERCHANT_NAV_GUIDE_TEMPLATE, timeout=MERCHANT_NAV_GUIDE_TIMEOUT, after_sleep=0.8
+            ):
+                frame = self.vision.capture()
+                state = self.classify(frame)
+                if state != ScreenState.SANDBOX:
+                    recovered = (
+                        self._recover_navigation_battle(frame)
+                        if state == ScreenState.UNKNOWN and not self._black_frame(frame)
+                        else None
+                    )
+                    if recovered is not None and recovered.success:
+                        self._navigation_menu_open = False
+                        continue
+                    self._navigation_failure = (
+                        recovered.message if recovered is not None
+                        else "未确认箱庭导航入口，未执行点击"
+                    )
+                    return None
+                self.task.operate_click(
+                    FIELD_NAV_MENU_REFERENCE_POINT[0] / FHD_1080.width,
+                    FIELD_NAV_MENU_REFERENCE_POINT[1] / FHD_1080.height,
+                    after_sleep=0.8,
+                )
+            self._navigation_menu_open = True
+            choice = self._nav_menu_choice(entries)
+            if choice is not None:
+                return choice
+            # 菜单按钮是开关；列表文字仍在时不能再次点击入口。
+            frame = self.vision.capture()
+            _, menu_text = self._nav_menu_entries(frame, entries, ocr_scale=2.0)
+            if menu_text:
+                return None
+            guide = self.vision.match(frame, MERCHANT_NAV_GUIDE_TEMPLATE)
+            if not self.vision.passes(guide, MERCHANT_NAV_GUIDE_TEMPLATE):
+                return None
+            self._status(
+                "导航状态", f"导航列表未打开（{attempt + 1}/{NAV_MENU_OPEN_ATTEMPTS}）",
+            )
+        return None
+
+    def _click_nav_menu_destination(
+        self, entry: str, point: tuple[int, int], shape: tuple[int, ...],
+    ) -> str:
+        outcome = "menu"
+        for attempt in range(NAV_DESTINATION_ATTEMPTS):
+            self.vision.click_client(point, shape, after_sleep=0.8)
+            outcome = self._confirm_travel(entry)
+            if outcome != "menu" or attempt + 1 == NAV_DESTINATION_ATTEMPTS:
+                break
+            choice = self._nav_menu_choice((entry,))
+            if choice is None:
+                break
+            _, point, shape = choice
+        return outcome
+
+    def _can_retry_nav_escape(self, travel_attempt: int) -> bool:
+        if travel_attempt > 0:
+            return False
+        limit = getattr(self, "_collection_navigation_escape_limit", None)
+        return limit is None or getattr(self, "_field_escape_count", 0) < limit
+
+    def _recover_nav_battle_outcome(self, entry: str, *, travel_attempt: int) -> bool:
+        self._navigation_menu_open = False
+        frame = self.vision.capture()
+        recovered = self._recover_navigation_battle(frame)
+        if recovered is None:
+            recovered = self._restore_navigation_field()
+        if not recovered.success:
+            self._navigation_failure = recovered.message
+            return False
+        if self._can_retry_nav_escape(travel_attempt):
+            self._status(
+                "导航状态", f"前往{entry}时遭遇战斗已逃脱，重新尝试前往{entry}",
+            )
+            return True
+        self._navigation_failure = f"前往{entry}途中遭遇战斗并已逃脱"
+        return False
+
     def _travel_via_nav_menu(self, *entries: str, field_confirmed: bool = False) -> str | None:
         """The minimap's ≡ menu -> the first of ``entries`` it lists (狩猎场,
         or a town NPC such as 艾琳) -> 确认, then the field once the trip (and
@@ -2999,83 +3180,17 @@ class SandboxNavigationMixin:
             if HUNTING_GROUND_NAV_ENTRY in entries and self._hunting_ground_field():
                 self._status("导航状态", "已确认狩猎场，直接寻找当前场地的传送阵")
                 return HUNTING_GROUND_NAV_ENTRY
-            choice = None
-            for attempt in range(NAV_MENU_OPEN_ATTEMPTS):
-                if not self.vision.click_template(
-                    MERCHANT_NAV_GUIDE_TEMPLATE, timeout=MERCHANT_NAV_GUIDE_TIMEOUT, after_sleep=0.8
-                ):
-                    frame = self.vision.capture()
-                    state = self.classify(frame)
-                    if state != ScreenState.SANDBOX:
-                        if state == ScreenState.UNKNOWN and not self._black_frame(frame):
-                            recovered = self._recover_navigation_battle(frame)
-                            if recovered is not None:
-                                if recovered.success:
-                                    self._navigation_menu_open = False
-                                    continue
-                                self._navigation_failure = recovered.message
-                                break
-                        self._navigation_failure = "未确认箱庭导航入口，未执行点击"
-                        break
-                    self.task.operate_click(
-                        FIELD_NAV_MENU_REFERENCE_POINT[0] / FHD_1080.width,
-                        FIELD_NAV_MENU_REFERENCE_POINT[1] / FHD_1080.height,
-                        after_sleep=0.8,
-                    )
-                self._navigation_menu_open = True
-                choice = self._nav_menu_choice(entries)
-                if choice is not None:
-                    break
-                # 菜单按钮是开关；列表文字仍在时不能再次点击入口。
-                frame = self.vision.capture()
-                _, menu_text = self._nav_menu_entries(frame, entries, ocr_scale=2.0)
-                if menu_text:
-                    break
-                guide = self.vision.match(frame, MERCHANT_NAV_GUIDE_TEMPLATE)
-                if not self.vision.passes(guide, MERCHANT_NAV_GUIDE_TEMPLATE):
-                    break
-                self._status(
-                    "导航状态", f"导航列表未打开（{attempt + 1}/{NAV_MENU_OPEN_ATTEMPTS}）",
-                )
+            choice = self._open_nav_menu_for_entries(entries)
             if choice is None:
                 self._navigation_failure = self._navigation_failure or f"导航菜单未稳定读到{wanted}"
                 self.task.log_warning(f"跑图：{self._navigation_failure}。")
                 return None
             entry, point, shape = choice
             escapes_before = getattr(self, "_field_escape_count", 0)
-            for attempt in range(NAV_DESTINATION_ATTEMPTS):
-                self.vision.click_client(point, shape, after_sleep=0.8)
-                outcome = self._confirm_travel(entry)
-                if outcome != "menu":
-                    break
-                if attempt + 1 == NAV_DESTINATION_ATTEMPTS:
-                    break
-                choice = self._nav_menu_choice((entry,))
-                if choice is None:
-                    break
-                _, point, shape = choice
-
-            def can_retry_after_escape() -> bool:
-                if travel_attempt > 0:
-                    return False
-                limit = getattr(self, "_collection_navigation_escape_limit", None)
-                return limit is None or getattr(self, "_field_escape_count", 0) < limit
-
+            outcome = self._click_nav_menu_destination(entry, point, shape)
             if outcome == "battle":
-                self._navigation_menu_open = False
-                frame = self.vision.capture()
-                recovered = self._recover_navigation_battle(frame)
-                if recovered is None:
-                    recovered = self._restore_navigation_field()
-                if not recovered.success:
-                    self._navigation_failure = recovered.message
-                    return None
-                if can_retry_after_escape():
-                    self._status(
-                        "导航状态", f"前往{entry}时遭遇战斗已逃脱，重新尝试前往{entry}",
-                    )
+                if self._recover_nav_battle_outcome(entry, travel_attempt=travel_attempt):
                     continue
-                self._navigation_failure = f"前往{entry}途中遭遇战斗并已逃脱"
                 return None
             if outcome != "moving":
                 self._navigation_failure = f"前往{entry}确认失败：{outcome}"
@@ -3094,7 +3209,7 @@ class SandboxNavigationMixin:
             # 点选目的地瞬间黑屏入战会被 _confirm_travel 判为 moving，随后被
             # _wait_for_field_hud 逃脱回原图；须按遭遇战重试而非误判已到达。
             if getattr(self, "_field_escape_count", 0) > escapes_before:
-                if can_retry_after_escape():
+                if self._can_retry_nav_escape(travel_attempt):
                     self._status(
                         "导航状态", f"前往{entry}过图时遭遇战斗已逃脱，重新尝试前往{entry}",
                     )
@@ -3110,7 +3225,7 @@ class SandboxNavigationMixin:
                 )
                 return None
             if getattr(self, "_field_escape_count", 0) > escapes_before:
-                if can_retry_after_escape():
+                if self._can_retry_nav_escape(travel_attempt):
                     self._status(
                         "导航状态", f"前往{entry}自动移动时遭遇战斗已逃脱，重新尝试前往{entry}",
                     )
@@ -3336,9 +3451,9 @@ class SandboxNavigationMixin:
             False, ScreenState.SANDBOX, f"走到后地图不符：{header or '-'}（目标{target.title}）"
         )
 
-    def _click_walk_exit(self, edge, target: CollectionMapTarget, current_title: str) -> bool:
-        """Click the area-map exit and confirm departure before waiting for arrival."""
-
+    def _read_stable_walk_exit_points(
+        self, edge, target: CollectionMapTarget,
+    ) -> tuple[np.ndarray, list[tuple[int, int]]]:
         frame = self.vision.capture()
         end_at = monotonic() + WALK_LABEL_READ_TIMEOUT
         prefix_center = None
@@ -3360,9 +3475,13 @@ class SandboxNavigationMixin:
                 if stable_hits < WALK_LABEL_PREFIX_STABLE_HITS:
                     points = []
             if points or monotonic() >= end_at:
-                break
+                return frame, points
             self.task.sleep(WALK_LABEL_READ_INTERVAL)
             frame = self.vision.capture()
+
+    def _append_fallback_walk_exit_points(
+        self, frame: np.ndarray, edge, target: CollectionMapTarget, points: list[tuple[int, int]],
+    ) -> list[tuple[int, int]]:
         known = WALK_LABEL_EDGES.get(edge)
         if not points and known is not None:
             # 角色站在出口处可能遮挡标签，此时使用路线配置中的标定位置。
@@ -3378,6 +3497,52 @@ class SandboxNavigationMixin:
             )
             if point not in points:
                 points.append(point)
+        return points
+
+    def _retry_activity_exit_picker(
+        self,
+        frame: np.ndarray,
+        point: tuple[int, int],
+        edge,
+        target: CollectionMapTarget,
+        current_title: str,
+    ) -> bool:
+        for attempt in range(ACTIVITY_EXIT_PICKER_ATTEMPTS):
+            started = self._exit_walk_started(current_title, require_movement=True)
+            if started is not None:
+                return started
+            if attempt + 1 >= ACTIVITY_EXIT_PICKER_ATTEMPTS:
+                break
+            self._status(
+                "导航状态",
+                f"活动出口未响应，重新打开地图并识别入口（{attempt + 1}/3）",
+            )
+            if not self._close_field_map():
+                return False
+            header = self._open_field_map()
+            if header is None or current_title not in header:
+                return False
+            fresh = self.vision.capture()
+            refreshed_point = (
+                round(point[0] * fresh.shape[1] / frame.shape[1]),
+                round(point[1] * fresh.shape[0] / frame.shape[0]),
+            )
+            self.vision.click_client(
+                refreshed_point, fresh.shape, after_sleep=WALK_CLICK_SETTLE_SECONDS,
+            )
+            started = self._exit_walk_started(current_title, require_movement=True)
+            if started is not None:
+                return started
+            if not self._click_activity_exit_picker(target, edge=edge):
+                return False
+        self._status("导航状态", "活动出口补点3次后仍未确认自动移动")
+        return False
+
+    def _click_walk_exit(self, edge, target: CollectionMapTarget, current_title: str) -> bool:
+        """Click the area-map exit and confirm departure before waiting for arrival."""
+
+        frame, points = self._read_stable_walk_exit_points(edge, target)
+        points = self._append_fallback_walk_exit_points(frame, edge, target, points)
         for point in points:
             self._status("导航状态", f"区域地图点击{target.title}出口 {point}")
             self.vision.click_client(point, frame.shape, after_sleep=WALK_CLICK_SETTLE_SECONDS)
@@ -3387,35 +3552,7 @@ class SandboxNavigationMixin:
             if started is not None:
                 return started
             if edge in EVENT_WALK_EDGES and self._click_activity_exit_picker(target, edge=edge):
-                for attempt in range(ACTIVITY_EXIT_PICKER_ATTEMPTS):
-                    started = self._exit_walk_started(current_title, require_movement=True)
-                    if started is not None:
-                        return started
-                    if attempt + 1 < ACTIVITY_EXIT_PICKER_ATTEMPTS:
-                        self._status(
-                            "导航状态",
-                            f"活动出口未响应，重新打开地图并识别入口（{attempt + 1}/3）",
-                        )
-                        if not self._close_field_map():
-                            return False
-                        header = self._open_field_map()
-                        if header is None or current_title not in header:
-                            return False
-                        fresh = self.vision.capture()
-                        refreshed_point = (
-                            round(point[0] * fresh.shape[1] / frame.shape[1]),
-                            round(point[1] * fresh.shape[0] / frame.shape[0]),
-                        )
-                        self.vision.click_client(
-                            refreshed_point, fresh.shape, after_sleep=WALK_CLICK_SETTLE_SECONDS,
-                        )
-                        started = self._exit_walk_started(current_title, require_movement=True)
-                        if started is not None:
-                            return started
-                        if not self._click_activity_exit_picker(target, edge=edge):
-                            return False
-                self._status("导航状态", "活动出口补点3次后仍未确认自动移动")
-                return False
+                return self._retry_activity_exit_picker(frame, point, edge, target, current_title)
         return False
 
     def _exit_walk_started(
@@ -3548,11 +3685,8 @@ class SandboxNavigationMixin:
         """由目标名称的 OCR 中心生成出口点击候选，包含标签及其下方出口图标。"""
         return self._read_exit_label(frame, target, allow_prefix=False)[0]
 
-    def _read_exit_label(self, frame, target, *, allow_prefix):
-        wanted = tuple(normalize_text(title) for title in target.titles)
-        scale = frame.shape[0] / FHD_1080.height
-        points = []
-        prefixes = []
+    @staticmethod
+    def _other_collection_titles(wanted: tuple[str, ...]) -> set[str]:
         other_titles = {
             normalize_text(title)
             for card in REGISTERED_COLLECTION_CARDS
@@ -3560,6 +3694,83 @@ class SandboxNavigationMixin:
             for title in item.titles
         } | {normalize_text(title) for title in COLLECTION_TRANSIT_MAP_TITLES}
         other_titles.difference_update(wanted)
+        return other_titles
+
+    def _match_exit_label_box(
+        self,
+        box,
+        frame: np.ndarray,
+        *,
+        ocr_scale: float,
+        wanted: tuple[str, ...],
+        full_title: str,
+        other_titles: set[str],
+        allow_prefix: bool,
+        scale: float,
+    ) -> tuple[list[tuple[int, int]], tuple | None]:
+        raw = str(getattr(box, "name", ""))
+        simplified = re.sub(r"\s+", "", self.vision.simplify(raw))
+        text = normalize_text(simplified)
+        if not text:
+            return [], None
+        center = self._ocr_box_center(box)
+        if center is None:
+            return [], None
+        if any(title in text for title in wanted):
+            return [
+                (center[0], center[1] + round(dy * scale)) for dy in AREA_MAP_EXIT_ICON_OFFSETS
+            ], None
+        is_prefix = (
+            allow_prefix
+            and simplified == text
+            and len(text) >= WALK_LABEL_PREFIX_MIN_LENGTH
+            and len(text) * 2 >= len(full_title)
+            and full_title.startswith(text)
+            and not any(title.startswith(text) for title in other_titles)
+            and box.width > 0
+            and box.height > 0
+        )
+        if not is_prefix:
+            return [], None
+        projected = (
+            round(box.x + box.width / len(text) * len(full_title) / 2),
+            round(box.y + box.height / 2),
+        )
+        if not (0 <= projected[0] < frame.shape[1] and 0 <= projected[1] < frame.shape[0]):
+            return [], None
+        self._status(
+            "区域地图出口前缀",
+            f"{raw!r}; scale={ocr_scale}; "
+            f"box={(box.x, box.y, box.width, box.height)}; center={projected}",
+        )
+        return [], (box, text, projected)
+
+    @staticmethod
+    def _resolve_exit_label_prefix(
+        prefixes: list[tuple], frame_width: int, scale: float,
+    ) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
+        # 两档 OCR 只可复核同一个物理标签，多个出口候选不能互相投票。
+        box, _, center = max(prefixes, key=lambda item: len(item[1]))
+        consistent = all(
+            max(box.x, other.x) < min(box.x + box.width, other.x + other.width)
+            and max(box.y, other.y) < min(box.y + box.height, other.y + other.height)
+            and max(abs(a - b) for a, b in zip(center, candidate, strict=True))
+            <= frame_width * WALK_LABEL_PREFIX_MAX_CENTER_SHIFT_RATIO
+            for other, _, candidate in prefixes
+        )
+        if not consistent:
+            return [], None
+        points = [
+            (center[0], center[1] + round(dy * scale)) for dy in AREA_MAP_EXIT_ICON_OFFSETS
+        ]
+        return points, center
+
+    def _read_exit_label(self, frame, target, *, allow_prefix):
+        wanted = tuple(normalize_text(title) for title in target.titles)
+        scale = frame.shape[0] / FHD_1080.height
+        points: list[tuple[int, int]] = []
+        prefixes: list[tuple] = []
+        other_titles = self._other_collection_titles(wanted)
         full_title = normalize_text(target.title)
         for ocr_scale in (1.0, 2.0):
             boxes = self.vision.ocr_boxes(
@@ -3567,51 +3778,26 @@ class SandboxNavigationMixin:
                 ocr_scale=ocr_scale, target_height=0,
             )
             for box in boxes:
-                raw = str(getattr(box, "name", ""))
-                simplified = re.sub(r"\s+", "", self.vision.simplify(raw))
-                text = normalize_text(simplified)
-                if not text:
-                    continue
-                center = self._ocr_box_center(box)
-                if center is None:
-                    continue
-                if any(title in text for title in wanted):
-                    for dy in AREA_MAP_EXIT_ICON_OFFSETS:
-                        points.append((center[0], center[1] + round(dy * scale)))
-                elif (
-                    allow_prefix and simplified == text
-                    and len(text) >= WALK_LABEL_PREFIX_MIN_LENGTH
-                    and len(text) * 2 >= len(full_title)
-                    and full_title.startswith(text)
-                    and not any(title.startswith(text) for title in other_titles)
-                    and box.width > 0 and box.height > 0
-                ):
-                    center = (round(box.x + box.width / len(text) * len(full_title) / 2),
-                              round(box.y + box.height / 2))
-                    if not (0 <= center[0] < frame.shape[1] and 0 <= center[1] < frame.shape[0]):
-                        continue
-                    prefixes.append((box, text, center))
-                    self._status(
-                        "区域地图出口前缀",
-                        f"{raw!r}; scale={ocr_scale}; "
-                        f"box={(box.x, box.y, box.width, box.height)}; center={center}",
-                    )
+                box_points, prefix = self._match_exit_label_box(
+                    box,
+                    frame,
+                    ocr_scale=ocr_scale,
+                    wanted=wanted,
+                    full_title=full_title,
+                    other_titles=other_titles,
+                    allow_prefix=allow_prefix,
+                    scale=scale,
+                )
+                points.extend(box_points)
+                if prefix is not None:
+                    prefixes.append(prefix)
             if points:
                 break
         prefix_center = None
         if not points and prefixes:
-            # 两档 OCR 只可复核同一个物理标签，多个出口候选不能互相投票。
-            box, _, center = max(prefixes, key=lambda item: len(item[1]))
-            if all(
-                max(box.x, other.x) < min(box.x + box.width, other.x + other.width)
-                and max(box.y, other.y) < min(box.y + box.height, other.y + other.height)
-                and max(abs(a - b) for a, b in zip(center, candidate, strict=True))
-                <= frame.shape[1] * WALK_LABEL_PREFIX_MAX_CENTER_SHIFT_RATIO
-                for other, _, candidate in prefixes
-            ):
-                prefix_center = center
-                points = [(center[0], center[1] + round(dy * scale))
-                          for dy in AREA_MAP_EXIT_ICON_OFFSETS]
+            points, prefix_center = self._resolve_exit_label_prefix(
+                prefixes, frame.shape[1], scale,
+            )
         self._status(
             "区域地图出口",
             f"{target.title}: " + (", ".join(str(p) for p in points) or "未找到标签"),

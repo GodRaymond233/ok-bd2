@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from collections.abc import Iterable
@@ -462,32 +463,31 @@ def _registry_install_values() -> Iterable[str]:
     views = (0, winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY)
 
     values: list[str] = []
-    for hive in hives:
-        for subkey in subkeys:
-            for view in views:
-                try:
-                    with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view) as root_key:
-                        count = winreg.QueryInfoKey(root_key)[0]
-                        for index in range(count):
-                            try:
-                                app_key_name = winreg.EnumKey(root_key, index)
-                                app_values = _read_registry_app_values(
-                                    winreg,
-                                    root_key,
-                                    app_key_name,
-                                )
-                            except (OSError, ValueError):
-                                # 注册表键名是计长字符串，可能内嵌 \x00，
-                                # OpenKey 对此类名称抛 ValueError。
-                                continue
-
-                            searchable = " ".join(app_values.values()).lower()
-                            if not any(token in searchable for token in REGISTRY_MATCH_TOKENS):
-                                continue
-                            values.extend(app_values.get(name, "") for name in REGISTRY_VALUE_NAMES)
-                except OSError:
-                    continue
+    for hive, subkey, view in itertools.product(hives, subkeys, views):
+        values.extend(_scan_registry_uninstall_root(winreg, hive, subkey, view))
     return [value for value in values if value]
+
+
+def _scan_registry_uninstall_root(winreg, hive, subkey: str, view: int) -> list[str]:
+    try:
+        root_context = winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view)
+    except OSError:
+        return []
+
+    matched_values: list[str] = []
+    with root_context as root_key:
+        count = winreg.QueryInfoKey(root_key)[0]
+        for index in range(count):
+            try:
+                app_key_name = winreg.EnumKey(root_key, index)
+                app_values = _read_registry_app_values(winreg, root_key, app_key_name)
+            except (OSError, ValueError):
+                # 注册表键名是计长字符串，可能内嵌 \x00，OpenKey 对此类名称抛 ValueError。
+                continue
+            searchable = " ".join(app_values.values()).lower()
+            if any(token in searchable for token in REGISTRY_MATCH_TOKENS):
+                matched_values.extend(app_values.get(name, "") for name in REGISTRY_VALUE_NAMES)
+    return matched_values
 
 
 def _read_registry_app_values(winreg, root_key, app_key_name: str) -> dict[str, str]:

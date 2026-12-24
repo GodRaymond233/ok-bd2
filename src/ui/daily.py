@@ -554,8 +554,21 @@ class DailyTab(CustomTab):
 
         self.vBoxLayout.setContentsMargins(20, 18, 20, 16)
         self.vBoxLayout.setSpacing(16)
+        self.vBoxLayout.addLayout(self._build_top_bar())
+        self._build_list_card()
+        self._build_detail_card()
 
-        # Top page bar matching TasksPage: display title, live summary, and batch actions.
+        content = QHBoxLayout()
+        content.setSpacing(16)
+        content.addWidget(self.list_card)
+        content.addWidget(self.detail, 1)
+        self.vBoxLayout.addLayout(content, 1)
+
+        self._bind_runtime_signals()
+        self.apply_theme()
+        self.tasks_changed()
+
+    def _build_top_bar(self) -> QHBoxLayout:
         self.page_title = Label(tr("日常"), "display", self.view)
         self.run_dot = StatusDot(parent=self.view)
         self.run_state = ElidedLabel("", "secondary", self.view)
@@ -574,9 +587,9 @@ class DailyTab(CustomTab):
         top_bar.addWidget(self.run_state, 1, Qt.AlignmentFlag.AlignVCenter)
         top_bar.addWidget(self.all, 0, Qt.AlignmentFlag.AlignVCenter)
         top_bar.addWidget(self.remaining, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.vBoxLayout.addLayout(top_bar)
+        return top_bar
 
-        # Left list card matching TaskSection geometry (372px width, 46px header, 58px rows).
+    def _build_list_card(self) -> None:
         self.list_card = Card(self.view)
         self.list_card.setFixedWidth(LIST_WIDTH)
         list_layout = QVBoxLayout(self.list_card)
@@ -601,7 +614,7 @@ class DailyTab(CustomTab):
         self.empty.hide()
         list_layout.addWidget(self.empty)
 
-        # Right detail card matching TaskDetail: fixed header + underline tabs + scrolled pages.
+    def _build_detail_card(self) -> None:
         self.detail = Card(self.view)
         detail_layout = QVBoxLayout(self.detail)
         detail_layout.setContentsMargins(24, 22, 24, 20)
@@ -644,6 +657,10 @@ class DailyTab(CustomTab):
         self.tabs.layout().addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignVCenter)
         detail_layout.addWidget(self.tabs)
 
+        self._build_detail_pages()
+        detail_layout.addWidget(self.pages, 1)
+
+    def _build_detail_pages(self) -> None:
         self.routine_scroll = _scroll_area()
         routine_holder = QWidget()
         routine_holder.setObjectName("scrollContents")
@@ -688,27 +705,23 @@ class DailyTab(CustomTab):
         self.pages.addWidget(self.routine_scroll)
         self.pages.addWidget(self.task_page)
         self.pages.addWidget(self.progress_scroll)
-        detail_layout.addWidget(self.pages, 1)
 
-        content = QHBoxLayout()
-        content.setSpacing(16)
-        content.addWidget(self.list_card)
-        content.addWidget(self.detail, 1)
-        self.vBoxLayout.addLayout(content, 1)
-
+    def _bind_runtime_signals(self) -> None:
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
-        for signal in (communicate.task, communicate.task_done, communicate.executor_paused,
-                       communicate.starting_emulator):
+        for signal in (
+            communicate.task,
+            communicate.task_done,
+            communicate.executor_paused,
+            communicate.starting_emulator,
+        ):
             signal.connect(self.schedule_refresh)
         communicate.task_list_updated.connect(self.tasks_changed)
         theme.changed.connect(self.apply_theme)
         self.destroyed.connect(
             lambda: communicate.disconnect_where(lambda cb: getattr(cb, "__self__", None) is self)
         )
-        self.apply_theme()
-        self.tasks_changed()
 
     def apply_theme(self):
         accent = theme.accent()

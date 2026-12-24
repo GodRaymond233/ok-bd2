@@ -157,6 +157,89 @@ def _remember_supported_target(capture: object) -> None:
         capture._ok_bd2_supported_target_signature = _capture_identity_signature(window)
 
 
+def _validate_and_start_capture(capture, capture_cursor, original_start_or_stop):
+    window = getattr(capture, "hwnd_window", None)
+    if window is None or not getattr(window, "exists", False):
+        return original_start_or_stop(capture, capture_cursor=capture_cursor)
+    size = (getattr(window, "width", 0), getattr(window, "height", 0))
+    target_signature = _capture_identity_signature(window)
+    supported_signature = _supported_target_signature(capture)
+    if supported_signature is not None and supported_signature != target_signature:
+        capture._ok_bd2_supported_target_signature = None
+        supported_signature = None
+    if supported_signature is not None and not _valid_capture_size(size):
+        now = time.monotonic()
+        last_log = float(getattr(capture, "_ok_bd2_last_invalid_size_log", 0.0))
+        if now - last_log >= WGC_INVALID_SIZE_LOG_INTERVAL:
+            logger.info(
+                "WGC closing because the established window is below the "
+                f"supported size: {size[0]}x{size[1]}"
+            )
+            capture._ok_bd2_last_invalid_size_log = now
+        capture.close()
+        return False
+    return original_start_or_stop(capture, capture_cursor=capture_cursor)
+
+
+def _evaluate_frame_resize(capture, gate, observed_size, current_size, now):
+    if not gate.active and observed_size == current_size:
+        return None, False, True
+    if not gate.observe(observed_size, now):
+        return None, False, False
+    if not _valid_capture_size(observed_size) and _supported_target_signature(capture) is not None:
+        return None, True, False
+    if observed_size != current_size:
+        return observed_size, False, False
+    gate.clear()
+    return None, False, False
+
+
+def _reset_framepool_after_stability(capture, gate, reset_size: tuple[int, int]) -> None:
+    try:
+        from ok.rotypes.Windows.Graphics import SizeInt32
+
+        size = SizeInt32(*reset_size)
+        capture.reset_framepool(size)
+        capture.last_size = size
+        gate.clear()
+        if _valid_capture_size(reset_size):
+            _remember_supported_target(capture)
+        logger.info(
+            "WGC frame pool resized once after stability: "
+            f"{reset_size[0]}x{reset_size[1]}"
+        )
+    except Exception as exc:
+        gate.defer(time.monotonic())
+        logger.error(
+            f"WGC stable resize failed for {reset_size}: {exc}",
+            exception=exc,
+        )
+
+
+def _recover_frame_once(capture, frame_deadline, original_do_get_frame):
+    generation = capture._frame_cancel_generation
+    frame = original_do_get_frame(capture, frame_deadline=frame_deadline)
+    if (
+        frame is not None
+        or capture.exit_event.is_set()
+        or generation != capture._frame_cancel_generation
+        or (frame_deadline is not None and time.monotonic() >= frame_deadline)
+    ):
+        return frame
+    window = capture.hwnd_window
+    if (
+        not window.exists
+        or not window.hwnd
+        or not _valid_capture_size((window.width, window.height))
+    ):
+        return frame
+    # TaskExecutor can time out before the upstream ten-second watchdog.
+    logger.warning("WGC frame request timed out; restarting capture once")
+    capture.close()
+    capture.last_frame_time = time.time()
+    return original_do_get_frame(capture, frame_deadline=frame_deadline)
+
+
 def patch_windows_graphics_capture_class(capture_class: type) -> None:
     """Patch ok-script without editing the installed dependency."""
 
@@ -180,37 +263,14 @@ def patch_windows_graphics_capture_class(capture_class: type) -> None:
         if not self.get_frame_lock.acquire(blocking=False):
             raise CaptureBusyException("Windows Graphics Capture is busy")
         try:
-            return validate_and_start(self, capture_cursor)
+            return _validate_and_start_capture(self, capture_cursor, original_start_or_stop)
         finally:
             self.get_frame_lock.release()
-
-    def validate_and_start(self, capture_cursor):
-        window = getattr(self, "hwnd_window", None)
-        if window is not None and getattr(window, "exists", False):
-            size = (getattr(window, "width", 0), getattr(window, "height", 0))
-            target_signature = _capture_identity_signature(window)
-            supported_signature = _supported_target_signature(self)
-            if supported_signature is not None and supported_signature != target_signature:
-                self._ok_bd2_supported_target_signature = None
-                supported_signature = None
-            if supported_signature is not None and not _valid_capture_size(size):
-                now = time.monotonic()
-                last_log = float(
-                    getattr(self, "_ok_bd2_last_invalid_size_log", 0.0)
-                )
-                if now - last_log >= WGC_INVALID_SIZE_LOG_INTERVAL:
-                    logger.info(
-                        "WGC closing because the established window is below the "
-                        f"supported size: {size[0]}x{size[1]}"
-                    )
-                    self._ok_bd2_last_invalid_size_log = now
-                self.close()
-                return False
-        return original_start_or_stop(self, capture_cursor=capture_cursor)
 
     def stable_frame_arrived_callback(self, *args):
         next_frame = None
         frame = None
+        observed_size = None
         reset_size: tuple[int, int] | None = None
         close_for_invalid_size = False
         gate = _resize_gate(self)
@@ -227,26 +287,15 @@ def patch_windows_graphics_capture_class(capture_class: type) -> None:
                 self.last_frame_time = time.time()
                 if self.frame_pool is not None:
                     next_frame = self.frame_pool.TryGetNextFrame()
-
                 if next_frame is not None:
                     observed_size = _capture_size(next_frame.ContentSize)
                     current_size = _capture_size(self.last_size)
-                    now = time.monotonic()
-
-                    if gate.active or observed_size != current_size:
-                        stable = gate.observe(observed_size, now)
-                        if stable:
-                            if (
-                                _valid_capture_size(observed_size)
-                                or _supported_target_signature(self) is None
-                            ):
-                                if observed_size != current_size:
-                                    reset_size = observed_size
-                                else:
-                                    gate.clear()
-                            else:
-                                close_for_invalid_size = True
-                    elif self.frame_requested.is_set():
+                    reset_size, close_for_invalid_size, should_convert = (
+                        _evaluate_frame_resize(
+                            self, gate, observed_size, current_size, time.monotonic()
+                        )
+                    )
+                    if should_convert and self.frame_requested.is_set():
                         if _valid_capture_size(observed_size):
                             _remember_supported_target(self)
                         frame = self.convert_dx_frame(next_frame)
@@ -262,25 +311,7 @@ def patch_windows_graphics_capture_class(capture_class: type) -> None:
             # Recreate after closing the frame, under the resource lock so
             # close() cannot release D3D resources during the resize.
             if reset_size is not None:
-                try:
-                    from ok.rotypes.Windows.Graphics import SizeInt32
-
-                    size = SizeInt32(*reset_size)
-                    self.reset_framepool(size)
-                    self.last_size = size
-                    gate.clear()
-                    if _valid_capture_size(reset_size):
-                        _remember_supported_target(self)
-                    logger.info(
-                        "WGC frame pool resized once after stability: "
-                        f"{reset_size[0]}x{reset_size[1]}"
-                    )
-                except Exception as exc:
-                    gate.defer(time.monotonic())
-                    logger.error(
-                        f"WGC stable resize failed for {reset_size}: {exc}",
-                        exception=exc,
-                    )
+                _reset_framepool_after_stability(self, gate, reset_size)
 
             if frame is not None:
                 self.last_frame = frame
@@ -289,7 +320,7 @@ def patch_windows_graphics_capture_class(capture_class: type) -> None:
         finally:
             self.lock.release()
 
-        if close_for_invalid_size:
+        if close_for_invalid_size and observed_size is not None:
             logger.info(
                 "WGC closing after the established capture shrank below the "
                 f"supported size: {observed_size[0]}x{observed_size[1]}"
@@ -312,32 +343,9 @@ def patch_windows_graphics_capture_class(capture_class: type) -> None:
             return original_do_get_frame(self, frame_deadline=frame_deadline)
         self._ok_bd2_frame_request_active = True
         try:
-            return recover_once(self, frame_deadline)
+            return _recover_frame_once(self, frame_deadline, original_do_get_frame)
         finally:
             self._ok_bd2_frame_request_active = False
-
-    def recover_once(self, frame_deadline):
-        generation = self._frame_cancel_generation
-        frame = original_do_get_frame(self, frame_deadline=frame_deadline)
-        if (
-            frame is not None
-            or self.exit_event.is_set()
-            or generation != self._frame_cancel_generation
-            or (frame_deadline is not None and time.monotonic() >= frame_deadline)
-        ):
-            return frame
-        window = self.hwnd_window
-        if (
-            not window.exists
-            or not window.hwnd
-            or not _valid_capture_size((window.width, window.height))
-        ):
-            return frame
-        # TaskExecutor can time out before the upstream ten-second watchdog.
-        logger.warning("WGC frame request timed out; restarting capture once")
-        self.close()
-        self.last_frame_time = time.time()
-        return original_do_get_frame(self, frame_deadline=frame_deadline)
 
     def read_mapped_bgr_frame(self, mapinfo):
         mapped = np.ctypeslib.as_array(

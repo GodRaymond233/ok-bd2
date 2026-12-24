@@ -215,28 +215,10 @@ class ClientToggleSwitch(QAbstractButton):
         base = _mix_color(theme.color("border_strong"), theme.color("switch_off"), 0.24)
         return base.darker(104) if self._hovered and self.isEnabled() else base
 
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-
-        enabled = self.isEnabled()
-        if not enabled:
-            painter.setOpacity(0.46)
-
-        if self._slide_anim.state() != QPropertyAnimation.State.Running:
-            self._position = 1.0 if self.isChecked() else 0.0
-        p = self._position
-        t = max(0.0, min(1.0, p))
-
-        track = self._track_rect()
-        radius = track.height() / 2.0
-        accent = theme.accent()
-        if self._hovered and enabled:
-            accent = accent.lighter(106) if theme.is_dark() else accent.darker(105)
+    def _paint_track(
+        self, painter: QPainter, track: QRectF, radius: float, accent: QColor, t: float
+    ) -> None:
         track_color = _mix_color(self._off_track_color(), accent, t)
-
-        # Outer alert halo (mismatch = warning, missing/unregistered = danger)
         if self._alert_tone in ("warning", "danger"):
             ring = QColor(theme.color(self._alert_tone))
             ring.setAlphaF(0.55)
@@ -245,8 +227,6 @@ class ClientToggleSwitch(QAbstractButton):
             painter.drawRoundedRect(
                 track.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 1.0, radius + 1.0
             )
-
-        # Track fill & subtle inner bevel
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(track_color)
         painter.drawRoundedRect(track, radius, radius)
@@ -256,7 +236,7 @@ class ClientToggleSwitch(QAbstractButton):
         painter.setPen(QPen(inner_rim, 1.0))
         painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), radius - 0.5, radius - 0.5)
 
-        # In-track text labels ("无和谐" on left when ON, "原版" on right when OFF)
+    def _paint_labels(self, painter: QPainter, track: QRectF, t: float) -> None:
         label_font = QFont(self.font())
         label_font.setPixelSize(12)
         label_font.setWeight(QFont.Weight.DemiBold)
@@ -269,8 +249,7 @@ class ClientToggleSwitch(QAbstractButton):
                 track.width() - self.KNOB_SIZE - self.PAD - 14.0,
                 track.height(),
             )
-            shadow_col = QColor(0, 0, 0, round(42 * t))
-            painter.setPen(shadow_col)
+            painter.setPen(QColor(0, 0, 0, round(42 * t)))
             painter.drawText(on_rect.translated(0.0, 0.7), Qt.AlignmentFlag.AlignCenter, "无和谐")
             on_text = QColor(theme.color("on_accent"))
             on_text.setAlphaF(t)
@@ -290,20 +269,20 @@ class ClientToggleSwitch(QAbstractButton):
             painter.setPen(off_text)
             painter.drawText(off_rect, Qt.AlignmentFlag.AlignCenter, "原版")
 
-        # Tactile Apple-style knob with press horizontal stretch
+    def _paint_thumb(
+        self, painter: QPainter, track: QRectF, accent: QColor, p: float, t: float
+    ) -> None:
         stretch = self.PRESS_STRETCH * self._press
         knob_w = self.KNOB_SIZE + stretch
         knob_h = self.KNOB_SIZE
         min_x = track.left() + self.PAD
         max_x = track.right() - self.PAD - self.KNOB_SIZE
-        base_x = min_x + (max_x - min_x) * p
-        knob_x = base_x - stretch * t
+        knob_x = min_x + (max_x - min_x) * p - stretch * t
         knob_x = max(track.left() + 1.5, min(track.right() - 1.5 - knob_w, knob_x))
         knob_y = track.top() + (track.height() - knob_h) / 2.0
         knob_rect = QRectF(knob_x, knob_y, knob_w, knob_h)
         knob_radius = knob_h / 2.0
 
-        # Soft layered drop shadow beneath the knob
         painter.setPen(Qt.PenStyle.NoPen)
         for dy, expand, alpha in ((2.0, 0.6, 28), (1.0, 0.2, 34)):
             painter.setBrush(QColor(0, 0, 0, alpha if not theme.is_dark() else alpha + 20))
@@ -317,7 +296,6 @@ class ClientToggleSwitch(QAbstractButton):
         painter.setPen(QPen(QColor(0, 0, 0, 18), 0.6))
         painter.drawRoundedRect(knob_rect, knob_radius, knob_radius)
 
-        # Micro code inside the knob ("001" / "002")
         code_font = QFont()
         code_font.setFamilies(["Cascadia Mono", "Consolas"])
         code_font.setStyleHint(QFont.StyleHint.Monospace)
@@ -325,15 +303,37 @@ class ClientToggleSwitch(QAbstractButton):
         code_font.setWeight(QFont.Weight.Bold)
         painter.setFont(code_font)
         off_code_color = QColor("#4A4A55") if theme.is_dark() else theme.color("text_secondary")
-        code_color = _mix_color(off_code_color, accent, t)
-        painter.setPen(code_color)
+        painter.setPen(_mix_color(off_code_color, accent, t))
         painter.drawText(
             knob_rect.translated(0.0, 0.3),
             Qt.AlignmentFlag.AlignCenter,
             "002" if t >= 0.5 else "001",
         )
 
-        # Keyboard focus ring
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        enabled = self.isEnabled()
+        if not enabled:
+            painter.setOpacity(0.46)
+
+        if self._slide_anim.state() != QPropertyAnimation.State.Running:
+            self._position = 1.0 if self.isChecked() else 0.0
+        p = self._position
+        t = max(0.0, min(1.0, p))
+
+        track = self._track_rect()
+        radius = track.height() / 2.0
+        accent = theme.accent()
+        if self._hovered and enabled:
+            accent = accent.lighter(106) if theme.is_dark() else accent.darker(105)
+
+        self._paint_track(painter, track, radius, accent, t)
+        self._paint_labels(painter, track, t)
+        self._paint_thumb(painter, track, accent, p, t)
+
         if self.hasFocus() and self._keyboard_focus:
             painter.setOpacity(1.0)
             painter.setBrush(Qt.BrushStyle.NoBrush)

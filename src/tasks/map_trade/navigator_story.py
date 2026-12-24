@@ -761,6 +761,93 @@ class StoryCardNavigationMixin:
             phase = (phase + median(signed_errors)) % spacing
         return phase, aligned, tolerance
 
+    @staticmethod
+    def _aligned_badge_grid_slot(
+        result: MatchResult,
+        grid: StoryBadgeGrid,
+        *,
+        local_tolerance: float,
+        vertical_tolerance: float,
+    ) -> int | None:
+        center_x, center_y = result.center
+        slot_index = round((center_x - grid.phase) / grid.spacing)
+        predicted_x = grid.phase + slot_index * grid.spacing
+        if abs(center_x - predicted_x) > local_tolerance:
+            return None
+        if abs(center_y - grid.center_y) > vertical_tolerance:
+            return None
+        return slot_index
+
+    def _badge_slot_local_candidates(
+        self,
+        frame: np.ndarray,
+        spec,
+        center: tuple[int, int],
+        *,
+        radius: tuple[int, int],
+        geometry,
+        peak_radius: int,
+        local_tolerance: float,
+        vertical_tolerance: float,
+    ) -> tuple[MatchResult, ...]:
+        radius_x, radius_y = radius
+        grid_spec = replace(
+            spec,
+            relative_roi=self._row(frame).card_region,
+            reference_scale=STORY_BADGE_GRID_REFERENCE_SCALE,
+            candidate_center_roi=None,
+        )
+        slot_matcher = getattr(self.vision, "match_slot_evidence", None)
+        if callable(slot_matcher):
+            try:
+                candidates = tuple(
+                    slot_matcher(
+                        frame,
+                        grid_spec,
+                        center,
+                        radius=(radius_x, radius_y),
+                        geometry=geometry,
+                        minimum_score=0.20,
+                        max_results=4,
+                        purpose="剧情角标槽位编号",
+                    )
+                )
+            except (AttributeError, TypeError, ValueError):
+                candidates = ()
+            if candidates:
+                return tuple(
+                    getattr(candidate, "result", candidate)
+                    for candidate in candidates
+                )
+
+        matcher = getattr(self.vision, "match_all", None)
+        if not callable(matcher):
+            return ()
+        try:
+            candidates = tuple(
+                matcher(
+                    frame,
+                    grid_spec,
+                    minimum_score=0.20,
+                    peak_radius=peak_radius,
+                    max_results=4,
+                    search_roi=(
+                        center[0] - radius_x,
+                        center[1] - radius_y,
+                        radius_x * 2 + 1,
+                        radius_y * 2 + 1,
+                    ),
+                )
+            )
+        except (AttributeError, TypeError, ValueError):
+            return ()
+        return tuple(
+            result
+            for result in candidates
+            if abs(result.center[0] - center[0]) <= local_tolerance
+            and abs(result.center[1] - center[1]) <= vertical_tolerance
+        )
+
     def _story_badge_grid_detections(
         self,
         frame: np.ndarray,
@@ -781,136 +868,69 @@ class StoryCardNavigationMixin:
             else min(width / FHD_1080.width, height / FHD_1080.height)
         )
         peak_radius = max(2, round(5 * client_scale))
-        local_tolerance = max(
-            4.0,
-            grid.spacing * STORY_BADGE_GRID_LOCAL_TOLERANCE_RATIO,
-        )
-        vertical_tolerance = max(
-            3.0,
-            height * STORY_BADGE_GRID_VERTICAL_TOLERANCE_RATIO,
-        )
-
-        def aligned_slot(result: MatchResult) -> int | None:
-            center_x, center_y = result.center
-            slot_index = round((center_x - grid.phase) / grid.spacing)
-            predicted_x = grid.phase + slot_index * grid.spacing
-            if abs(center_x - predicted_x) > local_tolerance:
-                return None
-            if abs(center_y - grid.center_y) > vertical_tolerance:
-                return None
-            return slot_index
-
+        local_tolerance = max(4.0, grid.spacing * STORY_BADGE_GRID_LOCAL_TOLERANCE_RATIO)
+        vertical_tolerance = max(3.0, height * STORY_BADGE_GRID_VERTICAL_TOLERANCE_RATIO)
         anchor_slots = {
             slot_index
             for detection in anchor_detections
-            if (slot_index := aligned_slot(detection.best.result)) is not None
+            if (
+                slot_index := self._aligned_badge_grid_slot(
+                    detection.best.result,
+                    grid,
+                    local_tolerance=local_tolerance,
+                    vertical_tolerance=vertical_tolerance,
+                )
+            ) is not None
         }
         if not anchor_slots:
             return ()
 
         specs_by_number = dict(STORY_BADGE_SPECS)
-        radius_x = max(8, round(min(grid.spacing * 0.38, width * 0.08)))
-        radius_y = max(
-            8,
-            round(
-                min(
-                    max(grid.spacing * 0.30, height * 0.025),
-                    height * 0.08,
-                )
-            ),
+        radius = (
+            max(8, round(min(grid.spacing * 0.38, width * 0.08))),
+            max(8, round(min(max(grid.spacing * 0.30, height * 0.025), height * 0.08))),
         )
-
-        def local_candidates(
-            number: int,
-            slot_index: int,
-        ) -> tuple[MatchResult, ...]:
-            spec = specs_by_number[number]
-            grid_spec = replace(
-                spec,
-                relative_roi=self._row(frame).card_region,
-                reference_scale=STORY_BADGE_GRID_REFERENCE_SCALE,
-                candidate_center_roi=None,
-            )
-            center = (
-                round(grid.phase + slot_index * grid.spacing),
-                round(grid.center_y),
-            )
-            slot_matcher = getattr(self.vision, "match_slot_evidence", None)
-            if callable(slot_matcher):
-                try:
-                    candidates = tuple(
-                        slot_matcher(
-                            frame,
-                            grid_spec,
-                            center,
-                            radius=(radius_x, radius_y),
-                            geometry=geometry,
-                            minimum_score=0.20,
-                            max_results=4,
-                            purpose="剧情角标槽位编号",
-                        )
-                    )
-                except (AttributeError, TypeError, ValueError):
-                    candidates = ()
-                if candidates:
-                    return tuple(
-                        getattr(candidate, "result", candidate)
-                        for candidate in candidates
-                    )
-
-            matcher = getattr(self.vision, "match_all", None)
-            if not callable(matcher):
-                return ()
-            try:
-                candidates = tuple(
-                    matcher(
-                        frame,
-                        grid_spec,
-                        minimum_score=0.20,
-                        peak_radius=peak_radius,
-                        max_results=4,
-                        search_roi=(
-                            center[0] - radius_x,
-                            center[1] - radius_y,
-                            radius_x * 2 + 1,
-                            radius_y * 2 + 1,
-                        ),
-                    )
-                )
-            except (AttributeError, TypeError, ValueError):
-                return ()
-            return tuple(
-                result
-                for result in candidates
-                if abs(result.center[0] - center[0]) <= local_tolerance
-                and abs(result.center[1] - center[1]) <= vertical_tolerance
-            )
-
         candidates_by_slot: dict[int, list[StoryBadgeCandidate]] = {}
         requested_numbers = tuple(
             dict.fromkeys(int(value) for value in target_numbers if int(value) in specs_by_number)
         )
         # The target number is always included, while all numbers are examined
         # for the runner-up margin at that same physical slot.
-        numbers_to_compare = tuple(specs_by_number)
         for slot_index in sorted(anchor_slots):
-            for number in numbers_to_compare:
-                for result in local_candidates(number, slot_index):
-                    if aligned_slot(result) != slot_index:
-                        continue
-                    candidates_by_slot.setdefault(slot_index, []).append(
-                        StoryBadgeCandidate(number, result)
-                    )
-
-        detections: list[tuple[float, StoryBadgeDetection]] = []
-        for slot_index, candidates in candidates_by_slot.items():
-            detections.append(
-                (
-                    grid.phase + slot_index * grid.spacing,
-                    self._rank_badge_candidates(candidates, recovery_mode="slot_grid"),
-                )
+            center = (
+                round(grid.phase + slot_index * grid.spacing),
+                round(grid.center_y),
             )
+            for number, spec in specs_by_number.items():
+                matches = self._badge_slot_local_candidates(
+                    frame,
+                    spec,
+                    center,
+                    radius=radius,
+                    geometry=geometry,
+                    peak_radius=peak_radius,
+                    local_tolerance=local_tolerance,
+                    vertical_tolerance=vertical_tolerance,
+                )
+                for result in matches:
+                    slot = self._aligned_badge_grid_slot(
+                        result,
+                        grid,
+                        local_tolerance=local_tolerance,
+                        vertical_tolerance=vertical_tolerance,
+                    )
+                    if slot == slot_index:
+                        candidates_by_slot.setdefault(slot_index, []).append(
+                            StoryBadgeCandidate(number, result)
+                        )
 
+        detections = [
+            (
+                grid.phase + slot_index * grid.spacing,
+                self._rank_badge_candidates(candidates, recovery_mode="slot_grid"),
+            )
+            for slot_index, candidates in candidates_by_slot.items()
+        ]
         self._status(
             "剧情角标栅格",
             (
@@ -1696,6 +1716,39 @@ class StoryCardNavigationMixin:
             return None
         return origin, spacing
 
+    @staticmethod
+    def _measure_story_bar_step(
+        previous: tuple,
+        origin: float,
+        spacing: float,
+        centers: dict[int, int],
+        *,
+        pixels_per_tick: float | None,
+        reversed_at_edge: bool,
+    ) -> tuple[str, int | None, float | None, bool, str]:
+        """Measure scroll displacement against the previous viewport observation.
+
+        Returns ``(action, amount, pixels_per_tick, reversed_at_edge, reason)``
+        where ``action`` is ``"continue"``, ``"scan_unordered"`` or ``"stop"``.
+        """
+        old_origin, old_spacing, old_centers, last_amount, last_count = previous
+        if abs(spacing - old_spacing) > old_spacing * STORY_BADGE_GRID_LOCAL_TOLERANCE_RATIO:
+            return "stop", None, pixels_per_tick, reversed_at_edge, "滚动前后卡槽间距不一致"
+        common = centers.keys() & old_centers.keys()
+        movement = (
+            median(centers[number] - old_centers[number] for number in common)
+            if len(common) >= 2 else origin - old_origin
+        )
+        if abs(movement) < spacing * 0.05:
+            if pixels_per_tick is not None:
+                return "scan_unordered", -last_amount, pixels_per_tick, reversed_at_edge, ""
+            if reversed_at_edge:
+                return "stop", None, pixels_per_tick, reversed_at_edge, "卡带窗口未继续移动"
+            # The first trial can point out of an endpoint. Try the
+            # opposite direction once, then require measured movement.
+            return "continue", -last_amount, pixels_per_tick, True, ""
+        return "continue", None, movement / (last_amount * last_count), reversed_at_edge, ""
+
     def _locate_story_badge_in_viewport(
         self, target_number: int, scroll_limit: int,
     ) -> tuple[np.ndarray, StoryBadgeDetection] | None:
@@ -1717,11 +1770,10 @@ class StoryCardNavigationMixin:
                 frame, range(1, 21), priority_number=target_number,
             )
             detection, reason = inspected.get(target_number, (None, "目标编号无效"))
-            if detection is not None:
-                if self._story_card_target_visible(frame, detection):
-                    self._status("剧情角标", f"{target_number}: 当前窗口已完整识别")
-                    return frame, detection
-            elif self._story_badge_reason_is_ambiguous(reason):
+            if detection is not None and self._story_card_target_visible(frame, detection):
+                self._status("剧情角标", f"{target_number}: 当前窗口已完整识别")
+                return frame, detection
+            if detection is None and self._story_badge_reason_is_ambiguous(reason):
                 reason = f"目标角标存在歧义：{reason}"
                 break
 
@@ -1756,32 +1808,25 @@ class StoryCardNavigationMixin:
                 if badge is not None
             }
             if previous is not None:
-                old_origin, old_spacing, old_centers, last_amount, last_count = previous
-                if (
-                    abs(spacing - old_spacing)
-                    > old_spacing * STORY_BADGE_GRID_LOCAL_TOLERANCE_RATIO
-                ):
-                    reason = "滚动前后卡槽间距不一致"
-                    break
-                common = centers.keys() & old_centers.keys()
-                movement = (
-                    median(centers[number] - old_centers[number] for number in common)
-                    if len(common) >= 2 else origin - old_origin
+                step, override_amount, pixels_per_tick, reversed_at_edge, stop_reason = (
+                    self._measure_story_bar_step(
+                        previous,
+                        origin,
+                        spacing,
+                        centers,
+                        pixels_per_tick=pixels_per_tick,
+                        reversed_at_edge=reversed_at_edge,
+                    )
                 )
-                if abs(movement) < spacing * 0.05:
-                    if pixels_per_tick is not None:
-                        return self._scan_unordered_story_bar(
-                            frame, inspected, target_number, remaining, amount=-last_amount,
-                        )
-                    if reversed_at_edge:
-                        reason = "卡带窗口未继续移动"
-                        break
-                    # The first trial can point out of an endpoint. Try the
-                    # opposite direction once, then require measured movement.
-                    reversed_at_edge = True
-                    amount = -last_amount
-                else:
-                    pixels_per_tick = movement / (last_amount * last_count)
+                if step == "scan_unordered":
+                    return self._scan_unordered_story_bar(
+                        frame, inspected, target_number, remaining, amount=override_amount,
+                    )
+                if step == "stop":
+                    reason = stop_reason
+                    break
+                if override_amount is not None:
+                    amount = override_amount
 
             if pixels_per_tick is not None:
                 amount = 1 if distance * pixels_per_tick > 0 else -1
@@ -1790,10 +1835,9 @@ class StoryCardNavigationMixin:
             if count <= 0:
                 reason = "已用尽卡带滚动次数"
                 break
-            visible = sorted(centers)
             self._status(
                 "卡带窗口定位",
-                f"可见{visible}；目标{target_number}预计x={target_x:.0f}；"
+                f"可见{sorted(centers)}；目标{target_number}预计x={target_x:.0f}；"
                 f"滚轮{amount:+d}×{count}；剩余{remaining - count}",
             )
             if not self._scroll_cartridge_bar(
