@@ -30,12 +30,31 @@ from src.tasks.MailRewardTask import MAIL_ICON, MailRewardTask
 from src.tasks.mission_rewards import (
     DISABLED_BUTTON_FILE,
     DISABLED_BUTTON_ROI,
+    PASS_BADGE_TO_CARD_CENTER_Y,
+    PASS_CARD_BADGE_ROI,
+    PASS_CARD_CLICK_X,
+    PASS_MISSION_TAB_POINT,
+    PASS_REWARD_TAB_POINT,
     SECTIONS,
     RewardView,
+    find_pass_red_badges,
     mission_reward_view,
+    pass_badged_right_tabs,
+    pass_claim_button_view,
+    pass_list_cards,
+    pass_overflow_slot_indices,
+    pass_right_tab_state,
+    pass_slot_point,
     season_pass_view,
 )
-from src.tasks.MissionRewardTask import MissionRewardTask
+from src.tasks.MissionRewardTask import (
+    PASS_MODE_AUTO,
+    PASS_MODE_KEY,
+    PASS_MODE_SLOTS,
+    PASS_SLOT_COUNT_KEY,
+    MissionRewardTask,
+)
+from src.ui.hide_config_rows import mark_hidden_config_keys
 from src.utils.task_vision import match_template
 from tests.helpers import FakeClock
 
@@ -550,6 +569,39 @@ class MissionRewardFlowTest(unittest.TestCase):
 
 
 
+def stamp_pass_badge(frame, x_rel: float, y_rel: float, asset_name: str = "pass_reward_badge.png"):
+    """Stamp a real 1080p red '!' badge template onto ``frame`` at relative center."""
+    asset = (
+        Path(__file__).resolve().parents[1]
+        / "recognition-assets/template-assets"
+        / asset_name
+    )
+    badge = cv2.imread(str(asset))
+    height, width = frame.shape[:2]
+    scale = width / 1920.0
+    bw = max(4, round(badge.shape[1] * scale))
+    bh = max(4, round(badge.shape[0] * scale))
+    resized = cv2.resize(badge, (bw, bh), interpolation=cv2.INTER_AREA)
+    cx, cy = round(x_rel * width), round(y_rel * height)
+    x0, y0 = max(0, cx - bw // 2), max(0, cy - bh // 2)
+    x1, y1 = min(width, x0 + bw), min(height, y0 + bh)
+    frame[y0:y1, x0:x1] = resized[: y1 - y0, : x1 - x0]
+    return frame
+
+
+def paint_right_tab(frame, tab_point: tuple[float, float], state: str):
+    """Paint the right-edge pass tab region as ``selected`` (crimson) or ``unselected`` (grey)."""
+    height, width = frame.shape[:2]
+    tx, ty = tab_point
+    x0, x1 = round((tx - 0.016) * width), round((tx + 0.018) * width)
+    y0, y1 = round((ty - 0.080) * height), round((ty + 0.080) * height)
+    if state == "selected":
+        frame[y0:y1, x0:x1] = (55, 48, 170)
+    elif state == "unselected":
+        frame[y0:y1, x0:x1] = (145, 145, 148)
+    return frame
+
+
 class SeasonPassViewTest(unittest.TestCase):
     def test_home_pass_only_rescans_missing_entry_and_rechecks_page_after_interruption(self):
         frame = pass_frame(254)
@@ -588,117 +640,449 @@ class SeasonPassViewTest(unittest.TestCase):
         self.assertEqual("unknown", view.state)
         self.assertIsNone(view.point)
 
-    def test_visits_season_and_character_pass_and_confirms_disabled_button(self):
+    def test_five_pass_types_and_task_tab_are_recognized_without_level_headers(self):
+        five_labels = (
+            ("通行证", 0.16, 0.048),
+            ("3.5周年特别赛季通行证", 0.219, 0.326),
+            ("3.5周年精选20+100次抽奖通行证", 0.219, 0.425),
+            ("3.5周年纪念赛季通行证", 0.219, 0.523),
+            ("Honest Clause赛季通行证", 0.219, 0.622),
+            ("草药猎人拉德尔角色通行证", 0.219, 0.721),
+            ("DAY 7", 0.70, 0.32),
+            ("结算格鲁菲餐厅营业额", 0.60, 0.42),
+            ("全部获得", 0.71, 0.708),
+        )
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[round(0.688 * 1080):round(0.732 * 1080), round(0.64 * 1920):round(0.78 * 1920)] = 250
+        ocr_boxes = [
+            SimpleNamespace(
+                name=text, x=x * 1920 - 40, y=y * 1080 - 12, width=80, height=24
+            )
+            for text, x, y in five_labels
+        ]
+        cards = pass_list_cards(ocr_boxes, 1920, 1080)
+        self.assertEqual(5, len(cards))
+        self.assertIn("35周年精选20100次抽奖通行证", [name for name, _, _ in cards])
+        self.assertIn("草药猎人拉德尔角色通行证", [name for name, _, _ in cards])
+        view = season_pass_view(frame, ocr_boxes)
+        self.assertEqual("claim", view.state)
+        self.assertEqual(5, len(view.tabs))
+        btn_view = pass_claim_button_view(frame, ocr_boxes)
+        self.assertEqual("claim", btn_view.state)
+
+        # Purchase / confirmation dialogs still block immediately.
+        blocked = pass_claim_button_view(
+            frame,
+            ocr_boxes + [SimpleNamespace(name="确认", x=900, y=700, width=80, height=30)],
+        )
+        self.assertEqual("unknown", blocked.state)
+        self.assertIsNone(blocked.point)
+
+    def test_red_badge_detector_matches_real_templates_and_rejects_red_art_and_selected_tab(self):
+        for width, height in ((1280, 720), (1920, 1080), (2560, 1440)):
+            with self.subTest(size=(width, height)):
+                frame = np.zeros((height, width, 3), dtype=np.uint8)
+                stamp_pass_badge(frame, 0.270, 0.365, "pass_reward_badge.png")
+                stamp_pass_badge(frame, 0.270, 0.660, "pass_reward_badge.png")
+                # Solid red curtain strip (no '!') and elongated bar inside badge ROI: must reject.
+                frame[
+                    round(0.24 * height):round(0.29 * height),
+                    round(0.262 * width):round(0.270 * width),
+                ] = (20, 20, 210)
+                frame[
+                    round(0.46 * height):round(0.48 * height),
+                    round(0.262 * width):round(0.275 * width),
+                ] = (20, 20, 210)
+                found = find_pass_red_badges(frame, PASS_CARD_BADGE_ROI)
+                self.assertEqual(2, len(found))
+                self.assertAlmostEqual(0.365, found[0], delta=0.012)
+                self.assertAlmostEqual(0.660, found[1], delta=0.012)
+
+                # Right-edge tabs: selected crimson tab background must not false-trigger;
+                # unselected grey tab with red badge must be detected.
+                paint_right_tab(frame, PASS_REWARD_TAB_POINT, "selected")
+                paint_right_tab(frame, PASS_MISSION_TAB_POINT, "unselected")
+                stamp_pass_badge(frame, 0.844, 0.610, "pass_task_badge.png")
+                self.assertEqual("selected", pass_right_tab_state(frame, PASS_REWARD_TAB_POINT))
+                self.assertEqual("unselected", pass_right_tab_state(frame, PASS_MISSION_TAB_POINT))
+                right_badges = pass_badged_right_tabs(frame)
+                self.assertEqual((("任务页", PASS_MISSION_TAB_POINT),), right_badges)
+
+    def test_badge_mode_claims_draw_pass_and_character_pass_dual_tabs(self):
         task = object.__new__(MissionRewardTask)
-        task.config = {"领取每日奖励": False, "领取每周奖励": False, "领取邮件": False}
+        task.config = {
+            "领取每日奖励": False,
+            "领取每周奖励": False,
+            "领取邮件": False,
+            "领奖等待秒数": 10.0,
+            PASS_MODE_KEY: PASS_MODE_AUTO,
+        }
         clock = [0.0]
-        section_one = SPECIAL
-        pass_boxes = boxes([label for label in PASS_LABELS if label[0] != REGULAR])
-        card_one, card_two = (0.219, 0.392), (0.219, 0.590)
-        button, dismiss = (0.749, 0.707), (0.50, 0.91)
-        guide = season_pass_view(pass_frame(183), pass_boxes)
-        tabs = guide.tabs
-        returning = season_pass_view(
-            pass_frame(467), pass_boxes + boxes([("欢迎回归通行证", .213, .719)]),
+        five_cards = (
+            ("3.5周年特别赛季通行证", 0.219, 0.326),
+            ("3.5周年精选20+100次抽奖通行证", 0.219, 0.425),
+            ("3.5周年纪念赛季通行证", 0.219, 0.523),
+            ("Honest Clause赛季通行证", 0.219, 0.622),
+            ("草药猎人拉德尔角色通行证", 0.219, 0.721),
         )
-        self.assertEqual(("list", tabs, None), (returning.state, returning.tabs, returning.point))
-        available = RewardView("claim", section_one, button, tabs)
-        cleared = RewardView("empty", section_one, button, tabs)
-        other = season_pass_view(pass_frame(396, 128), pass_boxes)
-        popup = RewardView("popup", point=dismiss)
-        frames = iter(
-            [
-                returning,
-                returning,
-                returning,
-                available,
-                available,
-                popup,
-                popup,
-                popup,
-                cleared,
-                cleared,
-                cleared,
-                cleared,
-                other,
-                other,
-                other,
-                other,
-                RewardView(),
-            ]
-        )
+        state = {
+            "selected": 0,
+            "tab": "奖励页",
+            "popup": False,
+            "card_badges": {1: 0.365, 4: 0.660},  # draw pass & Lathel character pass
+            "lit": {(1, "奖励页"), (4, "任务页")},
+            "right_badge": {4: "任务页"},
+            "returned": False,
+        }
+
+        def render_frame():
+            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            ocr = [SimpleNamespace(name="通行证", x=290, y=40, width=80, height=30)]
+            if state["returned"]:
+                return frame, []
+            if state["popup"]:
+                ocr.extend([
+                    SimpleNamespace(name="REWARD", x=900, y=280, width=120, height=40),
+                    SimpleNamespace(name="获得3种", x=900, y=380, width=120, height=30),
+                    SimpleNamespace(name="点击画面即可返回", x=860, y=970, width=200, height=30),
+                ])
+                return frame, ocr
+            for text, rx, ry in five_cards:
+                ocr.append(SimpleNamespace(
+                    name=text, x=rx * 1920 - 50, y=ry * 1080 - 12, width=100, height=24
+                ))
+            for badge_y in state["card_badges"].values():
+                stamp_pass_badge(frame, 0.270, badge_y)
+            paint_right_tab(
+                frame, PASS_REWARD_TAB_POINT,
+                "selected" if state["tab"] == "奖励页" else "unselected",
+            )
+            paint_right_tab(
+                frame, PASS_MISSION_TAB_POINT,
+                "selected" if state["tab"] == "任务页" else "unselected",
+            )
+            rb = state["right_badge"].get(state["selected"])
+            if rb == "任务页" and state["tab"] != "任务页":
+                stamp_pass_badge(frame, 0.844, 0.610, "pass_task_badge.png")
+            elif rb == "奖励页" and state["tab"] != "奖励页":
+                stamp_pass_badge(frame, 0.844, 0.375, "pass_reward_badge.png")
+            key = (state["selected"], state["tab"])
+            bright = 250 if key in state["lit"] else 125
+            frame[742:792, 1320:1520] = bright
+            ocr.append(SimpleNamespace(name="全部获得", x=1380, y=755, width=80, height=24))
+            return frame, ocr
+
         events = []
-        task._read_pass_view = lambda: (next(frames), [], None)
-        task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
 
-        def click(x, y, *, after_sleep=0, **_kwargs):
-            events.append((x, y))
+        def click(x, y, *, after_sleep=0, name="", **_kwargs):
+            events.append((round(x, 3), round(y, 3), name))
             task.sleep(after_sleep)
+            if state["popup"]:
+                state["popup"] = False
+                return
+            if abs(x - PASS_CARD_CLICK_X) < 0.03:
+                idx = min(range(5), key=lambda i: abs(pass_slot_point(i)[1] - y))
+                state["selected"] = idx
+                state["tab"] = "奖励页"
+            elif (
+                abs(x - PASS_MISSION_TAB_POINT[0]) < 0.03
+                and abs(y - PASS_MISSION_TAB_POINT[1]) < 0.05
+            ):
+                state["tab"] = "任务页"
+            elif (
+                abs(x - PASS_REWARD_TAB_POINT[0]) < 0.03
+                and abs(y - PASS_REWARD_TAB_POINT[1]) < 0.05
+            ):
+                state["tab"] = "奖励页"
+            elif x > 0.58 and y > 0.64:
+                key = (state["selected"], state["tab"])
+                if key in state["lit"]:
+                    state["lit"].remove(key)
+                    state["popup"] = True
+                    if key == (1, "奖励页"):
+                        state["card_badges"].pop(1, None)
+                    elif key == (4, "任务页"):
+                        # Claiming character missions unlocks level rewards on reward tab!
+                        state["lit"].add((4, "奖励页"))
+                        state["right_badge"][4] = "奖励页"
+                    elif key == (4, "奖励页"):
+                        state["right_badge"].pop(4, None)
+                        state["card_badges"].pop(4, None)
 
+        task._read_reward_frame = render_frame
+        task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
         task.operate_click = click
-        task.info_set = lambda *_args: None
+        task.scroll_client = Mock()
+        task.info = {}
+        task.info_set = lambda k, v: task.info.__setitem__(k, v)
         task.log_completion = lambda *_args: None
         task.auto_return_main_home = Mock()
-        task._click_top_left_back = lambda _frame, _attempt: events.append("pass back") or True
+        task._click_top_left_back = (
+            lambda _f, _a: state.__setitem__("returned", True) or events.append(("back",)) or True
+        )
         task._frame_confirms_home = Mock(return_value=True)
+
         with patch("src.tasks.MissionRewardTask.monotonic", side_effect=lambda: clock[0]):
             self.assertTrue(task.run())
-        self.assertEqual([card_one, button, dismiss, card_two, "pass back"], events)
+
+        self.assertEqual({}, state["card_badges"])
+        self.assertEqual(set(), state["lit"])
+        # Scroll checked once and stopped early because list did not change.
+        self.assertEqual(1, task.scroll_client.call_count)
+        self.assertIn("35周年精选20100次抽奖通行证", task.info["通行证领奖"])
+        self.assertIn("草药猎人拉德尔角色通行证", task.info["通行证领奖"])
+        self.assertEqual(("back",), events[-1])
         task.auto_return_main_home.assert_not_called()
-        task._frame_confirms_home.assert_called_once()
 
-
-    def test_top_three_pass_tabs_are_claimed_in_screen_order(self):
+    def test_badge_mode_scrolls_rechecks_linked_pass_and_skips_persistent_badge(self):
         task = object.__new__(MissionRewardTask)
-        special = "35周年特别赛季通行证"
-        anniversary = "35周年纪念赛季通行证"
-        holiday = "honestclause赛季通行证"
-        tabs = (
-            (holiday, (.22, .59)),
-            ("额外角色通行证", (.22, .69)),
-            (special, (.22, .39)),
-            (anniversary, (.22, .49)),
-        )
-        view = RewardView("claim", special, (.75, .71), tabs)
-        task._read_pass_view = Mock(return_value=(view, [], None))
-        task._wait_pass_page = Mock(return_value=view)
-        task._claim_section = Mock(return_value=True)
-        task.operate_click = Mock()
-        self.assertTrue(task._claim_season_passes())
+        task.config = {"领奖等待秒数": 10.0, PASS_MODE_KEY: PASS_MODE_AUTO}
+        clock = [0.0]
+        state = {
+            "scrolled": False,
+            "selected": 0,
+            "popup": False,
+            "pass1_unlocked": False,
+            "pass1_claimed": False,
+            "pass6_claimed": False,
+            # Badge stays forever; must skip after 2 visits without failing.
+            "persistent_guide": True,
+        }
+
+        def render_frame():
+            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            ocr = [SimpleNamespace(name="通行证", x=290, y=40, width=80, height=30)]
+            if state["popup"]:
+                ocr.extend([
+                    SimpleNamespace(name="REWARD", x=900, y=280, width=120, height=40),
+                    SimpleNamespace(name="获得1种", x=900, y=380, width=120, height=30),
+                    SimpleNamespace(name="点击画面即可返回", x=860, y=970, width=200, height=30),
+                ])
+                return frame, ocr
+            if not state["scrolled"]:
+                frame[300:700, 350:480] = 40
+                ocr.append(SimpleNamespace(name="指南通行证Ⅱ", x=370, y=340, width=100, height=24))
+                ocr.append(
+                    SimpleNamespace(name="联动赛季通行证", x=370, y=446, width=100, height=24)
+                )
+                if state["persistent_guide"]:
+                    stamp_pass_badge(frame, 0.270, 0.265)
+                if not state["pass1_claimed"]:
+                    stamp_pass_badge(frame, 0.270, 0.365)
+            else:
+                frame[300:700, 350:480] = 95
+                # Card 6 has no OCR caption on purpose -> badge fallback key still works!
+                if not state["pass6_claimed"]:
+                    stamp_pass_badge(frame, 0.270, 0.660)
+            bright = 125
+            if state["selected"] == 1 and state["pass1_unlocked"] and not state["pass1_claimed"]:
+                bright = 250
+            elif state["selected"] == 6 and not state["pass6_claimed"]:
+                bright = 250
+            frame[742:792, 1320:1520] = bright
+            ocr.append(SimpleNamespace(name="全部获得", x=1380, y=755, width=80, height=24))
+            return frame, ocr
+
+        def click(x, y, *, after_sleep=0, **_kwargs):
+            task.sleep(after_sleep)
+            if state["popup"]:
+                state["popup"] = False
+                return
+            if abs(x - PASS_CARD_CLICK_X) < 0.03:
+                if state["scrolled"]:
+                    state["selected"] = 6
+                elif y < 0.34:
+                    state["selected"] = 0
+                else:
+                    state["selected"] = 1
+            elif x > 0.58 and y > 0.64:
+                if state["selected"] == 6 and not state["pass6_claimed"]:
+                    state["pass6_claimed"] = True
+                    state["pass1_unlocked"] = True
+                    state["popup"] = True
+                elif (
+                    state["selected"] == 1
+                    and state["pass1_unlocked"]
+                    and not state["pass1_claimed"]
+                ):
+                    state["pass1_claimed"] = True
+                    state["popup"] = True
+
+        def scroll(_point, direction, **_kwargs):
+            state["scrolled"] = direction < 0
+            task.sleep(0.8)
+
+        task._read_reward_frame = render_frame
+        task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        task.operate_click = click
+        task.scroll_client = scroll
+        task.info = {}
+        task.info_set = lambda k, v: task.info.__setitem__(k, v)
+        task._open_pass_page = Mock(return_value=True)
+        task._wait_pass_page = Mock(return_value=RewardView("list"))
+
+        with patch("src.tasks.MissionRewardTask.monotonic", side_effect=lambda: clock[0]):
+            self.assertTrue(task._claim_season_passes())
+
+        self.assertTrue(state["pass6_claimed"])
+        self.assertTrue(state["pass1_claimed"])
+        self.assertIn("有红点但未领完：指南通行证ⅱ", task.info["通行证领奖"])
+
+    def test_slot_count_mode_computes_five_slots_overflow_six_and_avoids_backdrop(self):
         self.assertEqual(
-            [call(section, season_pass=True) for section in (special, anniversary, holiday)],
-            task._claim_section.call_args_list,
+            [0.296, 0.3946, 0.4932, 0.5918, 0.6904],
+            [pass_slot_point(i)[1] for i in range(5)],
         )
+        self.assertEqual((4,), pass_overflow_slot_indices(6))
+        self.assertEqual((3, 4), pass_overflow_slot_indices(7))
+        self.assertEqual((2, 3, 4), pass_overflow_slot_indices(8))
+
+        task = object.__new__(MissionRewardTask)
+        task.config = {
+            "领奖等待秒数": 10.0,
+            PASS_MODE_KEY: PASS_MODE_SLOTS,
+            PASS_SLOT_COUNT_KEY: 6,
+        }
+        clock = [0.0]
+        state = {
+            "scrolled": False,
+            "slot": -1,
+            "tab": "奖励页",
+            "popup": False,
+            "claimed_slots": set(),
+        }
+        card_clicks = []
+        tab_clicks = []
+        scrolls = []
+
+        def render_frame():
+            frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            ocr = [SimpleNamespace(name="通行证", x=290, y=40, width=80, height=30)]
+            if state["popup"]:
+                ocr.extend([
+                    SimpleNamespace(name="REWARD", x=900, y=280, width=120, height=40),
+                    SimpleNamespace(name="获得2种", x=900, y=380, width=120, height=30),
+                    SimpleNamespace(name="点击画面即可返回", x=860, y=970, width=200, height=30),
+                ])
+                return frame, ocr
+            # Slot 4 (5th pass) has two right tabs; others have dark backdrop on lower tab.
+            if state["slot"] == 4:
+                paint_right_tab(
+                    frame, PASS_REWARD_TAB_POINT,
+                    "selected" if state["tab"] == "奖励页" else "unselected",
+                )
+                paint_right_tab(
+                    frame, PASS_MISSION_TAB_POINT,
+                    "selected" if state["tab"] == "任务页" else "unselected",
+                )
+            else:
+                paint_right_tab(frame, PASS_REWARD_TAB_POINT, "selected")
+            bright = 125
+            slot4_ready = (
+                state["slot"] == 4
+                and state["tab"] == "任务页"
+                and 4 not in state["claimed_slots"]
+            )
+            if slot4_ready or (state["slot"] == 5 and 5 not in state["claimed_slots"]):
+                bright = 250
+            frame[742:792, 1320:1520] = bright
+            ocr.append(SimpleNamespace(name="全部获得", x=1380, y=755, width=80, height=24))
+            return frame, ocr
+
+        def click(x, y, *, after_sleep=0, name="", **_kwargs):
+            task.sleep(after_sleep)
+            if state["popup"]:
+                state["popup"] = False
+                return
+            if abs(x - PASS_CARD_CLICK_X) < 0.03:
+                card_clicks.append((round(x, 3), round(y, 4), name))
+                idx = min(range(5), key=lambda i: abs(pass_slot_point(i)[1] - y))
+                state["slot"] = 5 if state["scrolled"] and idx == 4 else idx
+                state["tab"] = "奖励页"
+            elif abs(x - PASS_MISSION_TAB_POINT[0]) < 0.03:
+                tab_clicks.append((state["slot"], name))
+                state["tab"] = "任务页" if y > 0.5 else "奖励页"
+            elif x > 0.58 and y > 0.64:
+                state["claimed_slots"].add(state["slot"])
+                state["popup"] = True
+
+        def scroll(_point, direction, count=1, **_kwargs):
+            scrolls.append((direction, count))
+            state["scrolled"] = direction < 0
+            task.sleep(0.8)
+
+        task._read_reward_frame = render_frame
+        task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        task.operate_click = click
+        task.scroll_client = scroll
+        task.info = {}
+        task.info_set = lambda k, v: task.info.__setitem__(k, v)
+        task._open_pass_page = Mock(return_value=True)
+        task._wait_pass_page = Mock(return_value=RewardView("list"))
+
+        with patch("src.tasks.MissionRewardTask.monotonic", side_effect=lambda: clock[0]):
+            self.assertTrue(task._claim_season_passes())
+
         self.assertEqual(
-            [call(.22, .49, name=anniversary, after_sleep=.6),
-             call(.22, .59, name=holiday, after_sleep=.6)],
-            task.operate_click.call_args_list,
+            [0.296, 0.3946, 0.4932, 0.5918, 0.6904, 0.6904],
+            [item[1] for item in card_clicks],
+        )
+        self.assertEqual([(-1, 6)], scrolls)
+        self.assertEqual({4, 5}, state["claimed_slots"])
+        # Lower tab was ONLY clicked on slot 4 where the tab was present (never on backdrop slots).
+        self.assertTrue(all(slot == 4 for slot, _ in tab_clicks))
+        self.assertEqual(
+            ["第5张通行证-任务页", "第5张通行证-奖励页"],
+            [name for _, name in tab_clicks],
         )
 
-    def test_pass_tab_relocates_only_when_the_click_was_proven_unsent(self):
-        section = "honestclause赛季通行证"
-        status = "35周年纪念赛季通行证"
-        original = RewardView("empty", status, tabs=((section, (.22, .59)),))
-        moved = RewardView("empty", status, tabs=((section, (.22, .62)),))
-        for error, fresh, success, points in (
-            (InputTargetChanged(), moved, True, [(.22, .59), (.22, .62)]),
-            (InputTargetChanged(), RewardView("empty", section), True, [(.22, .59)]),
-            (InputTargetChanged(), None, False, [(.22, .59)]),
-            (RuntimeError("结果未知"), moved, None, [(.22, .59)]),
-        ):
-            with self.subTest(error=type(error).__name__, fresh=fresh):
-                task = object.__new__(MissionRewardTask)
-                task.operate_click = Mock(side_effect=[error, None])
-                task._wait_pass_page = Mock(return_value=fresh)
-                task.info_set = Mock()
-                task.sleep = Mock()
-                if success is None:
-                    with self.assertRaises(RuntimeError):
-                        task._select_pass_tab(section, original)
-                else:
-                    self.assertIs(success, task._select_pass_tab(section, original))
-                self.assertEqual(points, [item.args for item in task.operate_click.call_args_list])
-                self.assertEqual(int(success is not None), task._wait_pass_page.call_count)
+    def test_pass_clicks_relocate_only_when_unsent_and_config_stays_visible(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        stamp_pass_badge(frame, 0.270, 0.460)
+        title_box = [SimpleNamespace(name="通行证", x=290, y=40, width=80, height=30)]
+
+        # _click_badge_card relocates on InputTargetChanged, propagates unknown RuntimeError.
+        task = object.__new__(MissionRewardTask)
+        task.operate_click = Mock(side_effect=[InputTargetChanged(), None])
+        task._read_pass_claim_view = Mock(return_value=(RewardView("list"), title_box, frame))
+        task.info_set = Mock()
+        task.sleep = Mock()
+        self.assertTrue(task._click_badge_card(0.365, "测试通行证", {}))
+        self.assertEqual(2, len(task.operate_click.call_args_list))
+        first_call, second_call = [item.args for item in task.operate_click.call_args_list]
+        expected_first = (PASS_CARD_CLICK_X, round(0.365 + PASS_BADGE_TO_CARD_CENTER_Y, 4))
+        self.assertEqual(expected_first, first_call)
+        self.assertEqual(PASS_CARD_CLICK_X, second_call[0])
+        self.assertIsInstance(second_call[1], float)
+        self.assertAlmostEqual(0.460 + PASS_BADGE_TO_CARD_CENTER_Y, second_call[1], delta=0.003)
+
+        task_err = object.__new__(MissionRewardTask)
+        task_err.operate_click = Mock(side_effect=RuntimeError("结果未知"))
+        task_err._read_pass_claim_view = Mock()
+        task_err.info_set = Mock()
+        task_err.sleep = Mock()
+        with self.assertRaises(RuntimeError):
+            task_err._click_badge_card(0.365, "测试通行证", {})
+        task_err._read_pass_claim_view.assert_not_called()
+
+        # Verify MissionRewardTask config schema exposes pass mode and slot count cleanly.
+        cfg_task = object.__new__(MissionRewardTask)
+        cfg_task.default_config = {}
+        cfg_task.config_description = {}
+        cfg_task.config_type = {}
+        cfg_task.config = {}
+        with patch.object(MissionRewardTask.__mro__[1], "__init__", lambda _s, *_a, **_k: None):
+            MissionRewardTask.__init__(cfg_task)
+        cfg_task.config = dict(cfg_task.default_config)
+        mark_hidden_config_keys(cfg_task)
+        self.assertEqual(PASS_MODE_AUTO, cfg_task.default_config[PASS_MODE_KEY])
+        self.assertEqual(5, cfg_task.default_config[PASS_SLOT_COUNT_KEY])
+        self.assertFalse(cfg_task.config_type[PASS_MODE_KEY].get("hidden", False))
+        self.assertFalse(cfg_task.config_type[PASS_SLOT_COUNT_KEY].get("hidden", False))
+        self.assertEqual(
+            [PASS_SLOT_COUNT_KEY],
+            cfg_task.config_type[PASS_MODE_KEY]["sub_configs"][PASS_MODE_SLOTS],
+        )
 
 
 class GlutalkTest(unittest.TestCase):

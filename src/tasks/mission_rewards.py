@@ -144,6 +144,42 @@ def mission_reward_view(frame, boxes, disabled_template):
                       _point(buttons[0], width, height), tuple(tabs))
 
 
+PASS_CARD_CLICK_X = 0.220
+PASS_VISIBLE_SLOTS = 5
+PASS_SLOT_FIRST_Y = 0.296
+PASS_SLOT_STEP_Y = 0.0986
+PASS_LIST_ROI = (0.160, 0.235, 0.285, 0.765)
+PASS_LIST_SCROLL_POINT = (0.220, 0.450)
+PASS_LIST_SCROLL_ROUNDS = 2
+PASS_MAX_SLOT_COUNT = 8
+
+PASS_CARD_BADGE_ROI = (0.252, 0.205, 0.288, 0.720)
+PASS_BADGE_TO_CARD_CENTER_Y = 0.032
+PASS_TAB_BADGE_ROI = (0.828, 0.220, 0.862, 0.735)
+PASS_REWARD_TAB_POINT = (0.830, 0.390)
+PASS_MISSION_TAB_POINT = (0.830, 0.625)
+PASS_RIGHT_TABS = (
+    ("奖励页", PASS_REWARD_TAB_POINT),
+    ("任务页", PASS_MISSION_TAB_POINT),
+)
+
+PASS_CLAIM_LABELS = ("全部获得", "全部领取")
+PASS_CLAIM_BUTTON_ROI = (0.580, 0.640, 0.840, 0.770)
+PASS_CLAIM_BUTTON_WIDE_ROI = (0.480, 0.520, 0.850, 0.800)
+PASS_BUTTON_LIT_MIN = 180.0
+PASS_BUTTON_GREY_MIN = 65.0
+PASS_BUTTON_GREY_MAX = 160.0
+
+BADGE_REF_WIDTH = 1920.0
+BADGE_MIN_AREA = 75.0
+BADGE_MAX_AREA = 420.0
+BADGE_MIN_SQUARENESS = 0.72
+BADGE_MIN_MARK_SHARE = 0.02
+BADGE_MARK_COLUMN = (0.30, 0.70)
+BADGE_MARK_MAX_SATURATION = 0.60
+BADGE_MARK_MIN_VALUE = 0.85
+
+
 def home_pass_entry(boxes, width, height, *, rescan=None):
     """Find the pass shortcut on a confirmed home frame."""
     region = (.78, .24, .91, .31)
@@ -158,6 +194,184 @@ def home_pass_entry(boxes, width, height, *, rescan=None):
 def pass_title_count(boxes, width, height):
     return sum(1 for box in boxes if _in(box, width, height, (.13, .015, .205, .08))
                and normalize_ocr_text(box.name, alnum_only=True).endswith("通行证"))
+
+
+def pass_slot_point(slot_index: int) -> tuple[float, float]:
+    """Return relative center coordinates for a visible left-column pass slot (0..4)."""
+    clamped = max(0, min(PASS_VISIBLE_SLOTS - 1, int(slot_index)))
+    return (PASS_CARD_CLICK_X, round(PASS_SLOT_FIRST_Y + clamped * PASS_SLOT_STEP_Y, 4))
+
+
+def pass_overflow_slot_indices(total_count: int) -> tuple[int, ...]:
+    """Visible slot indices (bottom-aligned after scrolling to bottom) for passes beyond 5."""
+    extra = max(0, min(PASS_VISIBLE_SLOTS, int(total_count) - PASS_VISIBLE_SLOTS))
+    start = PASS_VISIBLE_SLOTS - extra
+    return tuple(range(start, PASS_VISIBLE_SLOTS))
+
+
+def _is_excluded_pass_label(text: str, y: float) -> bool:
+    return text.endswith("回归通行证") or (text.startswith("指南通行证") and y < .38)
+
+
+def pass_list_cards(boxes, width, height):
+    """Read all non-purchase pass cards in the left column, ordered top to bottom.
+
+    Returns tuples of ``(normalized_text, card_center_point, label_y)``.
+    """
+    cards = []
+    for box in boxes:
+        if not _in(box, width, height, PASS_LIST_ROI):
+            continue
+        text = normalize_ocr_text(box.name, alnum_only=True)
+        if "通行证" not in text or "购买" in text:
+            continue
+        x, y = _point(box, width, height)
+        cards.append((text, (x, y - .03), y))
+    cards.sort(key=lambda item: item[2])
+    return tuple(cards)
+
+
+def pass_card_name_near_badge(cards, badge_y: float) -> str:
+    """Return the nearest card label below a top-right red badge, or empty string."""
+    best_name, best_gap = "", None
+    for text, _point_xy, label_y in cards:
+        gap = label_y - badge_y
+        if 0.0 <= gap <= 0.105 and (best_gap is None or gap < best_gap):
+            best_name, best_gap = text, gap
+    return best_name
+
+
+def pass_card_name_near_slot(cards, slot_y: float) -> str:
+    """Return the nearest card label around a slot center Y, or empty string."""
+    best_name, best_dist = "", None
+    for text, (_x, center_y), _label_y in cards:
+        dist = abs(center_y - slot_y)
+        if dist <= 0.048 and (best_dist is None or dist < best_dist):
+            best_name, best_dist = text, dist
+    return best_name
+
+
+def _badge_has_exclamation_mark(hsv, red, box) -> bool:
+    """True when a red patch is a square-ish diamond with a light '!' in its center."""
+    x, y, w, h = box
+    if w <= 0 or h <= 0 or min(w, h) / max(w, h) < BADGE_MIN_SQUARENESS:
+        return False
+    patch = hsv[y:y + h, x:x + w]
+    is_red = red[y:y + h, x:x + w].astype(bool)
+    if not is_red.any():
+        return False
+    red_s = float(np.median(patch[..., 1][is_red]))
+    red_v = float(np.median(patch[..., 2][is_red]))
+    mark = (
+        ~is_red
+        & (patch[..., 1] <= red_s * BADGE_MARK_MAX_SATURATION)
+        & (patch[..., 2] >= red_v * BADGE_MARK_MIN_VALUE)
+    )
+    left, right = BADGE_MARK_COLUMN
+    column = mark[:, int(w * left):int(w * right) + 1]
+    return float(column.sum()) / float(w * h) >= BADGE_MIN_MARK_SHARE
+
+
+def find_pass_red_badges(
+    frame, relative_roi: tuple[float, float, float, float]
+) -> tuple[float, ...]:
+    """Return sorted relative Y positions of red diamond '!' badges inside ``relative_roi``."""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return ()
+    height, width = frame.shape[:2]
+    if width <= 0 or height <= 0:
+        return ()
+    x1, y1, x2, y2 = relative_roi
+    px1 = max(0, int(x1 * width))
+    py1 = max(0, int(y1 * height))
+    px2 = min(width, int(x2 * width))
+    py2 = min(height, int(y2 * height))
+    if px2 <= px1 or py2 <= py1:
+        return ()
+    crop = frame[py1:py2, px1:px2, :3]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    red = (
+        ((hsv[..., 0] <= 8) | (hsv[..., 0] >= 172))
+        & (hsv[..., 1] >= 150)
+        & (hsv[..., 2] >= 150)
+    ).astype(np.uint8)
+    scale = width / BADGE_REF_WIDTH
+    if scale <= 0:
+        return ()
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(red, 8)
+    raw = []
+    for index in range(1, count):
+        cx, cy, cw, ch, area = stats[index]
+        area_ref = float(area) / (scale * scale)
+        if not (BADGE_MIN_AREA <= area_ref <= BADGE_MAX_AREA):
+            continue
+        if not _badge_has_exclamation_mark(hsv, red, (cx, cy, cw, ch)):
+            continue
+        raw.append(float(py1 + cy + ch / 2.0) / float(height))
+    raw.sort()
+    deduped = []
+    for y_rel in raw:
+        if not deduped or y_rel - deduped[-1] >= 0.025:
+            deduped.append(round(float(y_rel), 4))
+    return tuple(deduped)
+
+
+def pass_badged_right_tabs(frame) -> tuple[tuple[str, tuple[float, float]], ...]:
+    """Return right-edge pass tabs carrying a red '!' badge, ordered top to bottom."""
+    badges = find_pass_red_badges(frame, PASS_TAB_BADGE_ROI)
+    matched = []
+    seen = set()
+    for badge_y in badges:
+        name, point = min(PASS_RIGHT_TABS, key=lambda item: abs(item[1][1] - badge_y))
+        if name not in seen:
+            seen.add(name)
+            matched.append((name, point))
+    return tuple(matched)
+
+
+def pass_right_tab_state(frame, tab_point: tuple[float, float]) -> str:
+    """Classify a right-edge pass tab as ``selected``, ``unselected``, or ``absent``."""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return "absent"
+    height, width = frame.shape[:2]
+    tx, ty = tab_point
+    x1 = max(0, round((tx - 0.015) * width))
+    x2 = min(width, round((tx + 0.018) * width))
+    y1 = max(0, round((ty - 0.060) * height))
+    y2 = min(height, round((ty + 0.060) * height))
+    crop = frame[y1:y2, x1:x2, :3]
+    if crop.size == 0:
+        return "absent"
+    blue, _green, red = cv2.split(crop.astype(np.int16))
+    if float(np.median(red)) >= 120.0 and float(np.median(red - blue)) >= 50.0:
+        return "selected"
+    gray_med = float(np.median(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)))
+    if gray_med >= 70.0:
+        return "unselected"
+    return "absent"
+
+
+def pass_right_tab_present(frame, tab_point: tuple[float, float]) -> bool:
+    """True when the right-edge tab looks interactive rather than dark backdrop."""
+    return pass_right_tab_state(frame, tab_point) != "absent"
+
+
+def pass_list_changed(before, after) -> bool:
+    """True when the left pass list area visually changed after scrolling."""
+    if before is None or after is None:
+        return True
+    if getattr(before, "shape", None) != getattr(after, "shape", None):
+        return True
+    height, width = before.shape[:2]
+    if width <= 0 or height <= 0:
+        return True
+    x1, y1, x2, y2 = PASS_LIST_ROI
+    crop_a = before[int(y1 * height):int(y2 * height), int(x1 * width):int(x2 * width), :3]
+    crop_b = after[int(y1 * height):int(y2 * height), int(x1 * width):int(x2 * width), :3]
+    if crop_a.size == 0 or crop_b.size == 0:
+        return True
+    diff = np.abs(crop_a.astype(np.float32) - crop_b.astype(np.float32))
+    return float(diff.mean()) >= 2.5
 
 
 def _pass_card_selected(frame, label_y):
@@ -179,8 +393,66 @@ def _pass_card_selected(frame, label_y):
             and gold(edge).mean(axis=0).max() > .75)
 
 
+def _pass_button_brightness(frame, box) -> float | None:
+    """Measure the pill fill brightness for a pass '全部获得' button."""
+    height, width = frame.shape[:2]
+    x, y = _point(box, width, height)
+    top_fill = frame[max(0, round((y - .018) * height)):min(height, round((y - .013) * height)),
+                     max(0, round((x - .016) * width)):min(width, round((x + .016) * width)), :3]
+    if top_fill.size > 0:
+        top_med = float(np.median(cv2.cvtColor(top_fill, cv2.COLOR_BGR2GRAY)))
+        if top_med >= PASS_BUTTON_GREY_MIN:
+            return top_med
+    # Fallback when OCR box vertical offset shifts the top strip off the pill border.
+    x0 = max(0, int(box.x))
+    y0 = max(0, int(box.y))
+    x1 = min(width, int(box.x + box.width))
+    y1 = min(height, int(box.y + box.height))
+    if x1 > x0 and y1 > y0:
+        box_crop = frame[y0:y1, x0:x1, :3]
+        if box_crop.size > 0:
+            gray = cv2.cvtColor(box_crop, cv2.COLOR_BGR2GRAY)
+            return float(np.percentile(gray, 75))
+    return None
+
+
+def _find_pass_claim_button(labels, width, height):
+    primary = [box for box, text in labels if text in PASS_CLAIM_LABELS
+               and _in(box, width, height, PASS_CLAIM_BUTTON_ROI)]
+    if len(primary) == 1:
+        return primary[0]
+    if len(primary) > 1:
+        return None
+    wide = [box for box, text in labels if text in PASS_CLAIM_LABELS
+            and _in(box, width, height, PASS_CLAIM_BUTTON_WIDE_ROI)]
+    return wide[0] if len(wide) == 1 else None
+
+
+def pass_claim_button_view(frame, boxes):
+    """Read popup safety guard, pass page title, and claim button state for the opened pass."""
+    height, width = frame.shape[:2]
+    labels = [(box, normalize_ocr_text(box.name, alnum_only=True)) for box in boxes]
+    popup = _reward_popup(labels, width, height)
+    if popup is not None:
+        return popup
+    if pass_title_count(boxes, width, height) != 1:
+        return RewardView(diagnostics="未确认通行证标题")
+    button = _find_pass_claim_button(labels, width, height)
+    if button is None:
+        return RewardView("list", diagnostics="未看到全部获得按钮")
+    point = _point(button, width, height)
+    brightness = _pass_button_brightness(frame, button)
+    if brightness is None:
+        return RewardView("list", diagnostics="按钮区域不可采样")
+    if brightness >= PASS_BUTTON_LIT_MIN:
+        return RewardView("claim", point=point)
+    if PASS_BUTTON_GREY_MIN <= brightness <= PASS_BUTTON_GREY_MAX:
+        return RewardView("empty", point=point)
+    return RewardView("list", diagnostics=f"按钮亮度不确定:{brightness:.0f}")
+
+
 def season_pass_view(frame, boxes):
-    """Read season and character pass cards and the selected pass's reward control."""
+    """Read pass cards and the selected pass's reward control."""
     height, width = frame.shape[:2]
     labels = [(box, normalize_ocr_text(box.name, alnum_only=True)) for box in boxes]
     popup = _reward_popup(labels, width, height)
@@ -189,45 +461,39 @@ def season_pass_view(frame, boxes):
 
     if pass_title_count(boxes, width, height) != 1:
         return RewardView()
-    cards = [(box, text) for box, text in labels if text.endswith(("赛季通行证", "角色通行证"))
-             and "指南" not in text and _in(box, width, height, (.165, .30, .276, .73))]
-    if len({text for _, text in cards}) != len(cards):
+    raw_cards = [
+        (box, text, _point(box, width, height))
+        for box, text in labels
+        if "通行证" in text and "购买" not in text and _in(box, width, height, PASS_LIST_ROI)
+    ]
+    cards = [
+        (box, text, point) for box, text, point in raw_cards
+        if not _is_excluded_pass_label(text, point[1])
+    ]
+    if len({text for _, text, _ in cards}) != len(cards):
         return RewardView()
-    tabs = []
-    for box, text in cards:
-        x, y = _point(box, width, height)
-        tabs.append((text, (x, y - .03)))
-    tabs = tuple(tabs)
-    selected = [text for box, text in cards
-                if _pass_card_selected(frame, _point(box, width, height)[1])]
+    tabs = tuple((text, (x, y - .03)) for _box, text, (x, y) in cards)
+    selected = [text for _box, text, (_x, y) in cards if _pass_card_selected(frame, y)]
     other_selected = [
-        box for box, text in labels if _in(box, width, height, (.165, .30, .276, .73))
-        and (text.endswith("回归通行证") or
-             (text.startswith("指南通行证") and _point(box, width, height)[1] < .38))
-        and _pass_card_selected(frame, _point(box, width, height)[1])
+        box for box, text, (_x, y) in raw_cards
+        if _is_excluded_pass_label(text, y) and _pass_card_selected(frame, y)
     ]
     if not selected and len(other_selected) == 1:
         return RewardView("list", tabs=tabs)
-    if len(selected) != 1 or other_selected:
+    if len(selected) > 1 or other_selected:
         return RewardView()
 
-    section = selected[0]
-    level_labels = {text for box, text in labels
-                    if _in(box, width, height, (.48, .26, .78, .33))}
-    buttons = [box for box, text in labels if text == "全部获得"
-               and _in(box, width, height, (.71, .675, .79, .74))]
-    if not {"level", "基础"}.issubset(level_labels) or len(buttons) != 1:
+    section = selected[0] if len(selected) == 1 else None
+    button = _find_pass_claim_button(labels, width, height)
+    if button is None:
         return RewardView("list", section=section, tabs=tabs)
 
-    point = _point(buttons[0], width, height)
-    x, y = point
-    fill = frame[round((y - .018) * height):round((y - .013) * height),
-                 round((x - .016) * width):round((x + .016) * width)]
-    if fill.size == 0:
+    point = _point(button, width, height)
+    brightness = _pass_button_brightness(frame, button)
+    if brightness is None:
         return RewardView("list", section=section, tabs=tabs)
-    brightness = float(np.median(cv2.cvtColor(fill, cv2.COLOR_BGR2GRAY)))
-    if brightness >= 225:
+    if brightness >= PASS_BUTTON_LIT_MIN:
         return RewardView("claim", section, point, tabs)
-    if 105 <= brightness <= 160:
+    if PASS_BUTTON_GREY_MIN <= brightness <= PASS_BUTTON_GREY_MAX:
         return RewardView("empty", section, point, tabs)
     return RewardView("list", section=section, tabs=tabs)
