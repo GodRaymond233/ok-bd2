@@ -614,7 +614,7 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
 
 
 def login_reward_calendar(text):
-    if "登录活动" not in text:
+    if "登录活动" not in text and "签到" not in text:
         return False
     days = {int(day) for day in re.findall(r"第([0-9]{1,2})天", text)}
     return any(day + 1 in days and day + 2 in days for day in days)
@@ -1326,13 +1326,13 @@ def modal_dismiss_text_point(boxes, frame_w, frame_h, bbox=None):
 
 def modal_backdrop_point(
     frame: np.ndarray,
-    bbox: tuple[int, int, int, int],
+    bbox: tuple[int, int, int, int] | None = None,
 ) -> tuple[float, float] | None:
     """Find an empty spot in the dark margin to the left of a home popup."""
     height, width = frame.shape[:2]
-    if bbox[0] < width * .05:
+    if bbox is not None and bbox[0] < width * .05:
         return None
-    edge = min(bbox[0], round(width * .15))
+    edge = round(width * .15) if bbox is None else min(bbox[0], round(width * .15))
     if edge <= 0 or not modal_overlay_dimmed(frame[:, :edge]):
         return None
     # Exclude the window's outer border while retaining the entire area around the tap.

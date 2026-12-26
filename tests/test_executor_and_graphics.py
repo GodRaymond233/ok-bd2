@@ -271,7 +271,8 @@ class ExecutorCleanupTest(unittest.TestCase):
                    else "任务已成功完成，按设置退出游戏和应用。")
         (alert_error if failed else alert_info).assert_called_once_with(message)
         (alert_info if failed else alert_error).assert_not_called()
-        (logger.warning if failed else logger.info).assert_any_call(message)
+        (logger.error if failed else logger.info).assert_any_call(message)
+        self.assertEqual(failed, task._last_run_failed)
         self.assertEqual([call(5), call(5)], sleep.call_args_list)
         executor.device_manager.stop_hwnd.assert_called_once()
         events.quit.emit.assert_called_once()
@@ -462,6 +463,32 @@ class ExecutorCleanupTest(unittest.TestCase):
                     self.assertTrue(events.screenshot.emit.call_args.args[1].startswith("error/"))
                 else:
                     events.screenshot.emit.assert_not_called()
+
+    def test_headless_mode_suppresses_topmost_failure_messagebox(self):
+        import ok
+
+        for headless in (False, True):
+            with self.subTest(headless=headless):
+                executor, task = self.make_executor()
+                executor.basic_options = {executor_cleanup.FAILURE_PROMPT_OPTION: True}
+                task._start_after_login = False
+
+                def run():
+                    executor.exit_event.set()
+                    raise RuntimeError("boom")
+
+                task.run = run
+                fake_ok = SimpleNamespace(should_init_task_manager_headless=lambda: headless)
+                with (
+                    patch.object(ok.og, "ok", fake_ok),
+                    patch.object(executor_cleanup, "prevent_sleeping"),
+                    patch.object(executor_cleanup, "communicate"),
+                    patch.object(executor_cleanup, "_record_interrupted"),
+                    patch.object(executor_cleanup, "show_task_failure_alert") as alert,
+                ):
+                    executor.execute()
+                self.assertTrue(task._last_run_failed)
+                self.assertEqual(0 if headless else 1, alert.call_count)
 
 
 def pending_read_capture():

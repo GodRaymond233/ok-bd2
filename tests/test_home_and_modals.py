@@ -698,6 +698,42 @@ class HomeModalTest(unittest.TestCase):
             task._save_flow_diagnostic.assert_called_once_with("home_modal_stuck")
             self.assertEqual(2, len(task.clicks))
 
+    def test_dark_calendar_without_bright_panel_uses_left_backdrop_and_ignores_outer_motion(self):
+        dark = _dimmed_frame(30)
+        self.assertIsNone(modal_panel_bbox(dark))
+        self.assertEqual((.01, .5), modal_backdrop_point(dark))
+        signals = (False, 2, 45, "抽抽乐")
+
+        # 非签到卡的暗画面在无亮块 bbox 时不得盲点左侧遮罩
+        unknown = home_task(AutoLoginTask)
+        unknown._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: "未知暗页面")
+        unknown.dismiss_fullscreen_news_page = Mock(return_value=False)
+        self.assertTrue(unknown.dismiss_home_announcement(dark, signals, "自动登录"))
+        self.assertEqual([], unknown.clicks)
+
+        # 暗底成长支援卡 / 通行证签到卡：无亮块 bbox 也能点左侧遮罩，外圈闪电不击穿 2s 等待
+        task = home_task(AutoLoginTask)
+        labels = ["签到成功 第25天 第26天 第27天 购买 NT$125.00"]
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: labels[0])
+        task.ocr = lambda **_: [
+            SimpleNamespace(name="购买 NT$125.00", x=450, y=730, width=220, height=40),
+        ]
+        flash = dark.copy()
+        flash[:round(HEIGHT * .20), round(WIDTH * .20):] = 220
+        flash[:, round(WIDTH * .80):] = 220
+        clock = FakeClock()
+        clock.sleep(10)
+        with (patch("src.tasks.BaseBD2Task.monotonic", clock),
+              patch("src.tasks.BaseBD2Task.time.monotonic_ns", return_value=123)):
+            self.assertTrue(task.dismiss_home_announcement(dark, signals, "自动登录"))
+            self.assertEqual([(.01, .5)], task.clicks)
+            clock.sleep(1.0)
+            self.assertTrue(task.dismiss_home_announcement(flash, signals, "自动登录"))
+            self.assertEqual(1, len(task.clicks))
+            clock.sleep(1.1)
+            self.assertTrue(task.dismiss_home_announcement(flash, signals, "自动登录"))
+            self.assertEqual([(.01, .5), (.01, .5)], task.clicks)
+
     def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
         labels = "7天内不再显示 前往查看"
         for primary, alternate, gacha, margin, recognized, clicks in (

@@ -187,10 +187,14 @@ class _HomeModalClose:
 
     @staticmethod
     def sample_panel(frame, bbox):
-        region = frame
         if bbox:
             x, y, width, height = bbox
             region = frame[y:y + height, x:x + width]
+        else:
+            h, w = frame.shape[:2]
+            region = frame[h // 4:h - h // 4, w // 4:w - w // 4]
+            if region.size == 0:
+                region = frame
         return cv2.resize(to_gray(region), (48, 32), interpolation=cv2.INTER_AREA)
 
 
@@ -1181,7 +1185,8 @@ class BaseBD2Task(BaseTask):
             boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
             point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
             action = "关闭文字"
-        if point is None and (dimmed_home or backdrop_only) and bbox is not None:
+        if (point is None and (dimmed_home or backdrop_only)
+                and (bbox is not None or (calendar and dimmed_home))):
             point = modal_backdrop_point(frame, bbox)
             action = "最左侧空白遮罩"
             if calendar and point is not None:
@@ -2084,7 +2089,7 @@ class BaseBD2Task(BaseTask):
         bbox = modal_panel_bbox(frame)
         if clicked_at is not None:
             before = self._login_calendar_before_click
-            changed = before.panel_changed(before.sample_panel(frame, bbox))
+            changed = before.panel_changed(before.sample_panel(frame, before.bbox))
             if not changed:
                 if now - clicked_at < LOGIN_CALENDAR_RESPONSE_SECONDS:
                     return True

@@ -79,16 +79,17 @@ class StartApplicationTest(unittest.TestCase):
             release.assert_called_once_with(hwnd, 7001)
 
     def test_scheduled_failure_registers_toast_identity_and_survives_registry_denial(self):
+        import subprocess
         import winreg
 
         for denied, has_icon in ((False, True), (False, False), (True, True)):
             with (self.subTest(denied=denied, has_icon=has_icon),
+                  patch.object(startup, "_in_console_session", return_value=True),
                   patch.object(Path, "is_file", return_value=has_icon),
                   patch.object(winreg, "CreateKey", side_effect=OSError("denied") if denied
                                else None) as create_key,
                   patch.object(winreg, "SetValueEx") as write_value,
-                  patch("subprocess.Popen") as launch,
-                  patch("threading.Thread") as worker):
+                  patch("subprocess.Popen") as launch):
                 startup._notify_headless_failure(SimpleNamespace(task="daily"), "test failure")
                 create_key.assert_called_once()
                 expected_writes = 0 if denied else (2 if has_icon else 1)
@@ -105,7 +106,21 @@ class StartApplicationTest(unittest.TestCase):
                 launch.assert_called_once()
                 self.assertEqual(launch.call_args.kwargs["env"]["OKBD2_START_FAILURE"],
                                  "test failure")
-                worker.return_value.start.assert_called_once()
+                launch.return_value.wait.assert_called_once_with(timeout=3)
+
+        with (patch.object(startup, "_in_console_session", return_value=True),
+              patch.object(Path, "is_file", return_value=False),
+              patch.object(winreg, "CreateKey"),
+              patch.object(winreg, "SetValueEx"),
+              patch("subprocess.Popen") as launch):
+            launch.return_value.wait.side_effect = subprocess.TimeoutExpired("powershell", 3)
+            startup._notify_headless_failure(SimpleNamespace(task="daily"), "slow toast")
+            launch.return_value.kill.assert_called_once_with()
+
+        with (patch.object(startup, "_in_console_session", return_value=False),
+              patch("subprocess.Popen") as launch):
+            startup._notify_headless_failure(SimpleNamespace(task="daily"), "child session")
+            launch.assert_not_called()
 
     def test_launch_modes_reuse_windows_and_dispatch_only_the_selected_target(self):
         from src.compat.starter_launch import (
@@ -311,14 +326,25 @@ class StartApplicationTest(unittest.TestCase):
     def test_scheduled_wait_keeps_task_alive_until_login_handoff(self):
         from src.compat.scheduled_tasks import wait_through_login
 
-        for mode in ("login", "already logged in", "timeout", "cancel"):
+        for mode in ("login", "already logged in", "timeout", "timeout_stage",
+                     "modal_stuck", "cancel"):
             with self.subTest(mode=mode):
                 exit_event = Mock(wraps=threading.Event())
                 waiting = mode != "already logged in"
                 task = SimpleNamespace(lock=threading.Lock(), waits_for_login=True,
                                        _start_after_login=waiting, enabled=False)
+                login = None
+                if mode == "modal_stuck":
+                    login = SimpleNamespace(
+                        _state="modal_stuck",
+                        config={},
+                        info={"最后动作": "自动登录：签到卡超过 12 秒未确认关闭位置，请手动检查。"},
+                    )
+                elif mode == "timeout_stage":
+                    login = SimpleNamespace(_state="downloading", config={},
+                                            info={"阶段": "更新下载中"})
                 executor = SimpleNamespace(current_task=None, thread=None,
-                                           get_task_by_class=lambda cls: None)
+                                           get_task_by_class=lambda cls: login)
                 engine = SimpleNamespace(exit_event=exit_event, task_executor=executor)
                 pending = []
 
@@ -335,9 +361,14 @@ class StartApplicationTest(unittest.TestCase):
                 exit_event.wait.side_effect = tick
                 original = Mock()
                 with patch("src.compat.scheduled_tasks.time.monotonic", side_effect=(0, 301)):
-                    if mode in ("timeout", "cancel"):
-                        with self.assertRaises(RuntimeError):
+                    if mode in ("timeout", "timeout_stage", "modal_stuck", "cancel"):
+                        with self.assertRaises(RuntimeError) as error:
                             wait_through_login(engine, original, task)
+                        if mode == "modal_stuck":
+                            self.assertIn("签到卡超过 12 秒", str(error.exception))
+                            self.assertEqual(pending, [])
+                        elif mode == "timeout_stage":
+                            self.assertIn("当前阶段：更新下载中", str(error.exception))
                     else:
                         wait_through_login(engine, original, task)
                 original.assert_not_called()
@@ -346,6 +377,66 @@ class StartApplicationTest(unittest.TestCase):
                     self.assertEqual(pending, [(True, False), (False, True)])
                 if mode == "already logged in":
                     self.assertEqual(pending, [])
+
+    def test_scheduled_onetime_task_propagates_failure_exit_code_and_error_log(self):
+        for failed, info, expect_stop in (
+            (False, {"状态": "任务完成。"}, False),
+            (True, {"状态": "跑商部分流程未完成。"}, False),
+            (True, {"Error": "连接中断", "需要你处理": "请检查游戏窗口"}, True),
+        ):
+            with self.subTest(failed=failed, info=info):
+                events = []
+                self.guarded_startup(events, argv=("main.py", "-t", "1", "-e"))
+                onetime = SimpleNamespace(
+                    name="一键完成日常", _last_run_failed=failed, info=dict(info),
+                )
+                stop_hwnd = Mock()
+                logged_errors = []
+
+                class OutcomeOk:
+                    def __init__(self, _config):
+                        self.args = {"task": 1, "exit": True}
+                        self.device_manager = SimpleNamespace(stop_hwnd=stop_hwnd)
+
+                    def start_mcp_server(self):
+                        pass
+
+                    def get_task(self, _target):
+                        return onetime, False
+
+                    def run_task(self, _target, exit_after=False):
+                        events.append(("run", exit_after))
+
+                    def wait_task(self, task=None):
+                        pass
+
+                    def quit(self):
+                        events.append("quit")
+
+                fake_logger = SimpleNamespace(
+                    get_logger=lambda _name: SimpleNamespace(error=logged_errors.append),
+                )
+                fake_module = SimpleNamespace(OK=OutcomeOk, Logger=fake_logger)
+                cfg = lambda: {"debug": False, "onetime_tasks": [  # noqa: E731
+                    ["src.tasks.DailyBatchTask", "DailyBatchTask"],
+                ]}
+                with patch.dict(sys.modules, {"ok": fake_module}):
+                    if failed:
+                        with self.assertRaises(SystemExit) as exc:
+                            startup.start_application(cfg)
+                        self.assertEqual(startup.EXIT_STARTUP_FAILED, exc.exception.code)
+                        self.assertEqual(1, len(logged_errors))
+                        expected_text = info.get("需要你处理") or info.get("状态")
+                        self.assertIn(expected_text, logged_errors[0])
+                        self.assertEqual(int(expect_stop), stop_hwnd.call_count)
+                        self.assertEqual(
+                            str(startup.EXIT_STARTUP_FAILED),
+                            startup.scheduled_start_failures()[0]["details"]["退出码"],
+                        )
+                    else:
+                        startup.start_application(cfg)
+                        self.assertEqual([], logged_errors)
+                        stop_hwnd.assert_not_called()
 
 
 def make_window() -> starter_guard.StarterWindow:

@@ -245,6 +245,7 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
             self._state = "modal_stuck"
             self._login_retry_not_before = monotonic() + 60
             self._set_stage("等待手动关闭主页弹窗")
+            self._set_action(str(error))
             self.log_warning(str(error), notify=True)
             return False
 

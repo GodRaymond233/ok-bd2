@@ -105,7 +105,7 @@ def _handle_exit_after_task(executor, task, result) -> None:
         return
     message, failed = _exit_after_task_message(task, result)
     if failed:
-        logger.warning(message)
+        logger.error(message)
         alert_error(message)
     else:
         logger.info(message)
@@ -123,6 +123,8 @@ def _handle_task_disabled(executor, task, is_trigger_task, returned, error) -> N
         # finished, otherwise the executor would pick it again; trigger tasks
         # keep their enabled setting.
         task.disable()
+    if not is_trigger_task:
+        task._last_run_failed = True
     uncertain_input = isinstance(error, ChildSessionInputStopped)
     if uncertain_input:
         task.info_set("Error", str(error))
@@ -139,6 +141,8 @@ def _handle_task_exception(executor, task, is_trigger_task, returned, error) -> 
     if isinstance(error, CaptureException):
         communicate.capture_error.emit()
     name = task.name
+    if not is_trigger_task:
+        task._last_run_failed = True
     task.running = False
     task.disable()
     params = None
@@ -157,7 +161,15 @@ def _handle_task_exception(executor, task, is_trigger_task, returned, error) -> 
         communicate.screenshot.emit(
             frame, f"error/error_{type(task).__name__}_{type(error).__name__}", True, None
         )
-    if not is_trigger_task and executor.basic_options.get(FAILURE_PROMPT_OPTION, True):
+    from ok import og
+
+    headless = bool(
+        getattr(og, "ok", None) is not None
+        and callable(getattr(og.ok, "should_init_task_manager_headless", None))
+        and og.ok.should_init_task_manager_headless()
+    )
+    if (not is_trigger_task and not headless
+            and executor.basic_options.get(FAILURE_PROMPT_OPTION, True)):
         # The app's own failure dialog stays behind the game window;
         # raise an always-on-top box so a crash is actually noticed.
         show_task_failure_alert(name, message)
@@ -194,6 +206,8 @@ def _execute(self):
                 communicate.task.emit(task)
                 continue
             task.start_time = time.time()
+            if not is_trigger_task:
+                task._last_run_failed = False
             task.running = True
             self.current_task = task
             if not is_trigger_task:
@@ -209,6 +223,7 @@ def _execute(self):
                     continue
             else:
                 result = _run_onetime_task(task, record_finished_task, run_state)
+                _, task._last_run_failed = _exit_after_task_message(task, result)
                 _handle_exit_after_task(self, task, result)
         except TaskDisabledException as error:
             _handle_task_disabled(self, task, is_trigger_task, run_state["returned"], error)

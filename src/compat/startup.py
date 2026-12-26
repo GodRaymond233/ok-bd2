@@ -38,7 +38,11 @@ def scheduled_start_failures() -> list[dict]:
 
 
 def _report_headless_failure(arguments, message: str, code: int, *, notify=True) -> None:
-    print(message, file=sys.stderr)
+    logger_cls = getattr(sys.modules.get("ok"), "Logger", None)
+    if logger_cls is not None:
+        logger_cls.get_logger(__name__).error(message)
+    else:
+        print(f"ERROR {message}", file=sys.stderr)
     if arguments.task is not None:
         # A refused process must not overwrite the active executor's task/stage ledger.
         temporary = None
@@ -70,9 +74,29 @@ def _report_headless_failure(arguments, message: str, code: int, *, notify=True)
         _notify_headless_failure(arguments, message)
 
 
+def _in_console_session() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        get_console = kernel32.WTSGetActiveConsoleSessionId
+        get_console.restype = ctypes.c_ulong
+        console_id = get_console()
+        if console_id == 0xFFFFFFFF:
+            return True
+        session_id = ctypes.c_ulong()
+        if not kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session_id)):
+            return True
+        return session_id.value == console_id
+    except Exception:
+        return True
+
+
 def _notify_headless_failure(arguments, message):
     if arguments.task is not None:
-        if os.name == "nt":
+        if os.name == "nt" and _in_console_session():
             try:
                 import base64
                 import subprocess
@@ -114,9 +138,10 @@ $manager::CreateToastNotifier('io.github.godraymond233.okbd2.desktop').Show($toa
                     creationflags=subprocess.CREATE_NO_WINDOW,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
-                import threading
-
-                threading.Thread(target=notice.wait, daemon=True).start()
+                try:
+                    notice.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    notice.kill()
             except Exception as error:
                 print(f"计划任务通知失败：{error}", file=sys.stderr)
     elif not arguments.headless:
@@ -296,7 +321,31 @@ def _run_application(arguments, config_loader, configure) -> None:
             engine.wait_task = partial(wait_through_login, engine, engine.wait_task)
             engine.start_mcp_server()
             target = int(selector) if selector.isdecimal() else selector
-            engine.run_task(target, exit_after=engine.args.get("exit", False))
+            exit_after = engine.args.get("exit", False)
+            resolved = (
+                engine.get_task(target)
+                if callable(getattr(engine, "get_task", None))
+                else None
+            )
+            engine.run_task(target, exit_after=exit_after)
+            if (resolved is not None and not resolved[1]
+                    and getattr(resolved[0], "_last_run_failed", False)):
+                from src.tasks.BaseBD2Task import task_info_snapshot
+                from src.utils.user_action_hint import read_user_action
+
+                onetime = resolved[0]
+                info = task_info_snapshot(onetime)
+                if (exit_after and info.get("Error")
+                        and getattr(engine, "device_manager", None) is not None):
+                    engine.device_manager.stop_hwnd()
+                detail = (
+                    read_user_action(info)
+                    or info.get("Error")
+                    or info.get("状态")
+                    or "任务未成功完成"
+                )
+                failure = f"任务「{onetime.name}」未成功完成：{detail}"
+                _report_headless_failure(arguments, failure, EXIT_STARTUP_FAILED, notify=False)
     except Exception as error:
         failure = f"任务启动失败：{error}"
         _report_headless_failure(arguments, failure, EXIT_STARTUP_FAILED, notify=False)

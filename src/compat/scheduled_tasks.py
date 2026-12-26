@@ -113,6 +113,7 @@ def wait_through_login(engine, original, task=None):
     if task is None or not getattr(task, "waits_for_login", False):
         return original(task)
 
+    from src.tasks.BaseBD2Task import task_info_snapshot
     from src.tasks.trigger.AutoLoginTask import AutoLoginTask
 
     executor = engine.task_executor
@@ -127,6 +128,18 @@ def wait_through_login(engine, original, task=None):
                 if not waiting and not task.enabled and executor.current_task is not task:
                     return
             if waiting:
+                if getattr(login, "_state", None) == "modal_stuck":
+                    with task.lock:
+                        if not task._start_after_login:
+                            continue
+                        task._start_after_login = False
+                    info = task_info_snapshot(login)
+                    reason = str(
+                        info.get("最后动作")
+                        or info.get("主页弹窗")
+                        or "自动登录主页弹窗无法自动关闭"
+                    ).strip()
+                    raise RuntimeError(reason)
                 now = time.monotonic()
                 if login_deadline is None:
                     login_deadline = now + timeout
@@ -135,7 +148,9 @@ def wait_through_login(engine, original, task=None):
                         if not task._start_after_login:
                             continue
                         task._start_after_login = False
-                    raise RuntimeError("计划任务等待自动登录确认主页超时")
+                    stage = str(task_info_snapshot(login).get("阶段") or "").strip()
+                    suffix = f"（当前阶段：{stage}）" if stage else ""
+                    raise RuntimeError(f"计划任务等待自动登录确认主页超时{suffix}")
             engine.exit_event.wait(0.2)
         if waiting:
             raise RuntimeError("计划任务等待自动登录时已取消")
