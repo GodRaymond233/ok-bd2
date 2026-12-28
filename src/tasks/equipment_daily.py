@@ -1,8 +1,11 @@
 """Recognition and daily completion evidence for the equipment tasks."""
 
+import math
 import re
+from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -10,6 +13,7 @@ import numpy as np
 from src.tasks import run_history
 from src.utils.calibration import FHD_1080
 from src.utils.normalized_ocr_screen import NormalizedOcrScreen
+from src.utils.ocr_utils import normalize_ocr_text
 
 EQUIPMENT_DAILY_NAME = "装备分解与精炼"
 EQUIPMENT_DAILY_OWNER = "EquipmentDailyTask"
@@ -88,6 +92,198 @@ DISMANTLE_CHECK_MIN_HEIGHT = 7
 FILTER_BUTTON_POINT = (0.8915, 0.0930)
 FILTER_ENHANCE_9_POINT = (0.7136, 0.3270)
 FILTER_SCORE_17_POINT = (0.6328, 0.4357)
+# 一键分解选择页右下角三个圆钮：绿色 [✓] 与它左侧的红色 [×]、批量筛选 [•••]。
+DISMANTLE_BULK_BUTTON_OFFSET = 0.0837
+DISMANTLE_CANCEL_BUTTON_OFFSET = 0.0418
+DISMANTLE_BULK_BUTTON_SIZE = (0.0241, 0.0427)
+DISMANTLE_CANCEL_MIN_PIXELS = 16
+# 批量筛选面板核心 OCR 锚点（只在这些位置匹配，避免把弹窗右侧残留文字当面板）。
+DISMANTLE_BULK_PANEL_ANCHORS = (
+    (r"级别", (0.562, 0.420, 0.638, 0.490)),
+    (r"强化", (0.566, 0.502, 0.634, 0.572)),
+    (r"魔兽装备", (0.562, 0.578, 0.658, 0.646)),
+    (r"通用装备", (0.562, 0.674, 0.660, 0.742)),
+    (r"专用装备", (0.562, 0.780, 0.660, 0.850)),
+)
+DISMANTLE_BULK_LEVEL_SIZE = (0.0607, 0.0566)
+DISMANTLE_BULK_LEVEL_CENTERS = (
+    ("N", (0.7055, 0.4550)),
+    ("R", (0.7720, 0.4550)),
+    ("SR", (0.8385, 0.4550)),
+    ("UR", (0.9050, 0.4550)),
+)
+DISMANTLE_BULK_SWITCH_CENTERS = (
+    ("enhanced", (0.9205, 0.5394)),
+    ("fiend", (0.9205, 0.6136)),
+)
+DISMANTLE_BULK_SWITCH_OFF_MAX = 0.9200
+DISMANTLE_BULK_SWITCH_ON_MIN = 0.9210
+DISMANTLE_BULK_CHECKBOX_TEXT_DX = 0.0136
+DISMANTLE_BULK_CHECKBOXES = (
+    {
+        "key": "common_normal",
+        "pattern": r"普通",
+        "bounds": (0.674, 0.662, 0.730, 0.705),
+        "text_left": 0.6904,
+        "text_y": 0.6837,
+        "point": (0.6768, 0.6837),
+    },
+    {
+        "key": "common_high",
+        "pattern": r"高级",
+        "bounds": (0.802, 0.662, 0.872, 0.705),
+        "text_left": 0.8227,
+        "text_y": 0.6837,
+        "point": (0.8091, 0.6837),
+    },
+    {
+        "key": "common_top",
+        "pattern": r"顶级",
+        "bounds": (0.672, 0.711, 0.732, 0.755),
+        "text_left": 0.6872,
+        "text_y": 0.7328,
+        "point": (0.6736, 0.7328),
+    },
+    {
+        "key": "common_legend",
+        "pattern": r"传说",
+        "bounds": (0.808, 0.711, 0.882, 0.755),
+        "text_left": 0.8321,
+        "text_y": 0.7328,
+        "point": (0.8185, 0.7328),
+    },
+    {
+        "key": "exclusive_3",
+        "pattern": r"3[★*]",
+        "bounds": (0.670, 0.792, 0.732, 0.836),
+        "text_left": 0.6883,
+        "text_y": 0.8135,
+        "point": (0.6747, 0.8135),
+    },
+    {
+        "key": "exclusive_4",
+        "pattern": r"4[★*]",
+        "bounds": (0.762, 0.792, 0.826, 0.837),
+        "text_left": 0.7845,
+        "text_y": 0.8145,
+        "point": (0.7709, 0.8145),
+    },
+    {
+        "key": "exclusive_5",
+        "pattern": r"5[★*]",
+        "bounds": (0.856, 0.792, 0.920, 0.837),
+        "text_left": 0.8792,
+        "text_y": 0.8145,
+        "point": (0.8656, 0.8145),
+    },
+)
+BULK_TARGET_STATE = {
+    "N": True,
+    "R": False,
+    "SR": False,
+    "UR": False,
+    "enhanced": False,
+    "fiend": False,
+    "common_normal": True,
+    "common_high": True,
+    "common_top": True,
+    "common_legend": True,
+    "exclusive_3": False,
+    "exclusive_4": False,
+    "exclusive_5": False,
+}
+BULK_ADJUST_ORDER = (
+    "R", "SR", "UR", "enhanced", "fiend",
+    "exclusive_3", "exclusive_4", "exclusive_5",
+    "N", "common_normal", "common_high", "common_top", "common_legend",
+)
+BULK_CONTROL_NAMES = {
+    "N": "N级",
+    "R": "R级",
+    "SR": "SR级",
+    "UR": "UR级",
+    "enhanced": "存在已强化装备",
+    "fiend": "存在魔兽装备",
+    "common_normal": "普通",
+    "common_high": "高级",
+    "common_top": "顶级",
+    "common_legend": "传说",
+    "exclusive_3": "3★",
+    "exclusive_4": "4★",
+    "exclusive_5": "5★",
+}
+BULK_EMPTY_TOAST_BOUNDS = (0.32, 0.17, 0.68, 0.27)
+BULK_EMPTY_TOAST_PATTERN = r"请选择装备后重新尝试"
+
+
+class BulkControl(NamedTuple):
+    """One bulk-filter control state (True/False/None) and its click point."""
+
+    enabled: bool | None
+    point: tuple[float, float]
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            if key in ("enabled", "point"):
+                return getattr(self, key)
+            raise KeyError(key)
+        return tuple.__getitem__(self, key)
+
+
+def bulk_control_enabled(control):
+    """Return only an explicit bool state for a BulkControl-compatible value."""
+    if control is None:
+        return None
+    if hasattr(control, "enabled"):
+        value = control.enabled
+    elif isinstance(control, Mapping):
+        value = control.get("enabled")
+    elif isinstance(control, (tuple, list)) and control:
+        value = control[0]
+    else:
+        return None
+    return value if type(value) is bool else None
+
+
+def bulk_control_point(control):
+    """Return a validated normalized click point for a control, or None."""
+    if control is None:
+        return None
+    point = getattr(control, "point", None)
+    if point is None and isinstance(control, Mapping):
+        point = control.get("point")
+    if point is None and isinstance(control, (tuple, list)) and len(control) >= 2:
+        point = control[1]
+    if not isinstance(point, (tuple, list)) or len(point) != 2:
+        return None
+    try:
+        x, y = float(point[0]), float(point[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y) and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        return None
+    return x, y
+
+
+def dismantle_bulk_n_only_ready(state):
+    """Require all 13 controls to be explicit bools matching the N-only recipe."""
+    if state is None:
+        return False
+    try:
+        keys = set(state.keys())
+    except AttributeError:
+        return False
+    if not set(BULK_TARGET_STATE).issubset(keys):
+        return False
+    for key, expected in BULK_TARGET_STATE.items():
+        try:
+            control = state[key]
+        except (KeyError, IndexError, TypeError):
+            return False
+        value = bulk_control_enabled(control)
+        if value is None or value is not expected:
+            return False
+    return True
 
 
 def equipment_daily_cycle():
@@ -159,6 +355,28 @@ class EquipmentScreen(NormalizedOcrScreen):
         return point if point and self._light_button(point) else None
 
     @property
+    def craft_entry(self):
+        if (
+            self.inventory is None
+            or self.selection_page is not None
+            or self.selected_items is not None
+            or self.dismantle_result_visible
+            or self.filter_overlay
+            or self.refinement_page
+            or self.detail_close is not None
+            or self.dismantle_reward is not None
+            or self.find(r"设置自定义标记", (0.25, 0.40, 0.42, 0.49))[0] is not None
+            or any(
+                text in ("取消", "强化设置", "强化结果", "金额上限", "自动分解", "确认")
+                or "请选择需要" in text or "已选择装备" in text
+                for text, _, _ in self.labels
+            )
+        ):
+            return None
+        _, point = self.find(r"装备制作", (0.58, 0.89, 0.72, 0.98))
+        return point if point and self._light_button(point) else None
+
+    @property
     def selection_page(self):
         """「请选择需要…的装备」选择页（分解/强化/制作共用同一套布局）。"""
         for text, x, y in self.labels:
@@ -181,6 +399,111 @@ class EquipmentScreen(NormalizedOcrScreen):
             return None
         prompt, _ = self.find(r"请选择需要分解的装备[。.]?", (0.34, 0.89, 0.55, 0.945))
         return self.selected_items if prompt else None
+
+    @property
+    def dismantle_bulk_panel(self):
+        """是否打开了选择页右下角 [•••] 的批量筛选面板。"""
+        if self.selection_page is None or self.dismantle_reward is not None:
+            return False
+        return all(
+            self.find(pattern, bounds)[0] is not None
+            for pattern, bounds in DISMANTLE_BULK_PANEL_ANCHORS
+        )
+
+    @property
+    def dismantle_bulk_button(self):
+        """选择页右下角的 [•••] 批量筛选按钮位置。"""
+        if self.selection_page is None or self.dismantle_reward is not None:
+            return None
+        return dismantle_bulk_button_point(self.frame)
+
+    @property
+    def dismantle_cancel_button(self):
+        """选择页右下角的红色 [×] 退出批量选择按钮位置。"""
+        if self.selection_page is None or self.dismantle_reward is not None:
+            return None
+        return dismantle_cancel_button_point(self.frame)
+
+    def _bulk_checkbox_point(self, spec):
+        """优先锚定 OCR 文字左侧；文字漏检或框宽异常时用标定坐标兜底。"""
+        fixed = spec["point"]
+        bounds = spec["bounds"]
+        found = []
+        for box in self.boxes:
+            name = normalize_ocr_text(getattr(box, "name", "") or "")
+            if not name or re.fullmatch(spec["pattern"], name) is None:
+                continue
+            try:
+                bx = float(box.x)
+                by = float(box.y)
+                bw = float(box.width)
+                bh = float(box.height)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if bw <= 0 or bh <= 0:
+                continue
+            cx = (bx + bw / 2.0) / self.width
+            cy = (by + bh / 2.0) / self.height
+            if not (bounds[0] < cx < bounds[2] and bounds[1] < cy < bounds[3]):
+                continue
+            found.append((bx / self.width, cy))
+        if len(found) == 1:
+            left, cy = found[0]
+            candidate = (left - DISMANTLE_BULK_CHECKBOX_TEXT_DX, cy)
+            if (
+                abs(candidate[0] - fixed[0]) <= 0.015
+                and abs(candidate[1] - fixed[1]) <= 0.015
+            ):
+                return candidate
+        return fixed
+
+    def dismantle_bulk_state(self):
+        """Read all 13 bulk-filter controls; None when the panel is not open."""
+        if not self.dismantle_bulk_panel:
+            return None
+        frame = self.frame
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+            return None
+        if frame.shape[0] == FHD_1080.height and frame.shape[1] == FHD_1080.width:
+            scaled = frame
+        else:
+            scaled = cv2.resize(
+                frame, (FHD_1080.width, FHD_1080.height), interpolation=cv2.INTER_AREA
+            )
+        gray = cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY)
+        hsv = cv2.cvtColor(scaled, cv2.COLOR_BGR2HSV)
+        native_hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        state = {}
+        for key, point in DISMANTLE_BULK_LEVEL_CENTERS:
+            state[key] = BulkControl(_dismantle_level_state(gray, *point), point)
+        for key, point in DISMANTLE_BULK_SWITCH_CENTERS:
+            state[key] = BulkControl(_dismantle_switch_state(native_hsv, point[1]), point)
+        for spec in DISMANTLE_BULK_CHECKBOXES:
+            point = self._bulk_checkbox_point(spec)
+            state[spec["key"]] = BulkControl(_dismantle_checkbox_state(hsv, point), point)
+        return state
+
+    @property
+    def dismantle_empty_toast(self):
+        """点击 [✓] 后是否出现「请选择装备后重新尝试」提示横幅。"""
+        left, top, right, bottom = BULK_EMPTY_TOAST_BOUNDS
+        entries = [
+            (x, y, text)
+            for text, x, y in self.labels
+            if left < x < right and top < y < bottom
+        ]
+        if not entries:
+            return False
+        for _, anchor_y, _ in entries:
+            row = [
+                (x, text)
+                for x, y, text in entries
+                if abs(y - anchor_y) <= 0.025
+            ]
+            joined = "".join(text for _, text in sorted(row, key=lambda item: item[0]))
+            if re.search(BULK_EMPTY_TOAST_PATTERN, joined):
+                return True
+        return False
 
     @property
     def enhance_entry(self):
@@ -629,46 +952,48 @@ def grid_blank_rows(frame):
 
 
 def unprotected_gear(frame, point):
-    """Require an equipment-type icon in the portrait slot and a clear lock slot."""
+    """Accept only an unlocked, unequipped card from the selection grid.
+
+    A normal card has a small bright neutral equipment-type glyph on a dark
+    square in the top-left slot. An equipped card replaces that square with a
+    filled/coloured character portrait, while a locked card shows a white lock
+    icon on the left edge. Checking these pixel traits directly avoids relying
+    on the category tabs, which are absent from cropped/synthetic frames.
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return False
     height, width = frame.shape[:2]
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if height < 2 or width < 2:
+        return False
     cell_w, cell_h = GRID_CELL_SIZE
     x, y = point
 
     def crop(cx, cy, rx, ry):
-        return gray[
-            round((cy - ry) * height) : round((cy + ry) * height) + 1,
-            round((cx - rx) * width) : round((cx + rx) * width) + 1,
-        ]
-
-    def icon(tile):
-        if not tile.size:
+        left = max(0, round((cx - rx) * width))
+        right = min(width, round((cx + rx) * width) + 1)
+        top = max(0, round((cy - ry) * height))
+        bottom = min(height, round((cy + ry) * height) + 1)
+        if right <= left or bottom <= top:
             return None
-        mask = (tile > np.median(tile) + 35).astype(np.uint8)
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-        if n < 2:
-            return None
-        i = 1 + int(np.argmax(stats[1:, 4]))
-        left, top, w, h, _ = stats[i]
-        if not (0.26 < w / tile.shape[1] < 0.93 and 0.26 < h / tile.shape[0] < 0.93):
-            return None
-        return cv2.resize(
-            (labels[top : top + h, left : left + w] == i).astype(np.float32), (20, 20)
-        )
+        return frame[top:bottom, left:right, :3]
 
     lock = crop(x - 0.35 * cell_w, y - 0.08 * cell_h, 0.072 * cell_w, 0.095 * cell_h)
-    if not lock.size or np.percentile(lock, 90) >= 100:
+    if lock is None or np.percentile(cv2.cvtColor(lock, cv2.COLOR_BGR2GRAY), 90) >= 100:
         return False
-    badge = icon(crop(x - 0.34 * cell_w, y - 0.345 * cell_h, 0.117 * cell_w, 0.112 * cell_h))
+    badge = crop(x - 0.34 * cell_w, y - 0.345 * cell_h, 0.117 * cell_w, 0.112 * cell_h)
     if badge is None:
         return False
-    for cx, cy in CATEGORY_TAB_POINTS:
-        reference = icon(crop(cx, cy, 0.21 * cell_w, 0.185 * cell_h))
-        if reference is not None:
-            overlap = np.minimum(reference, badge).sum() / np.maximum(reference, badge).sum()
-            if overlap >= 0.70:
-                return True
-    return False
+    gray = cv2.cvtColor(badge, cv2.COLOR_BGR2GRAY)
+    # Measured on the 1920x1080 failure capture: normal type icons put 5-14%
+    # of the slot at >=135 gray (max ~160), while equipped portraits peak <=132.
+    bright = gray >= 135
+    bright_ratio = np.count_nonzero(bright) / gray.size
+    if not 0.02 <= bright_ratio <= 0.40:
+        return False
+    # The normal glyph is white/grey; a coloured portrait is not neutral.
+    bright_colors = badge[bright].astype(np.int16)
+    neutral_ratio = np.mean(np.ptp(bright_colors, axis=1) <= 45)
+    return bool(neutral_ratio >= 0.60)
 
 
 def _grade_mask(frame, grade):
@@ -707,24 +1032,35 @@ def dismantle_grade_points(frame, grade_templates, grades=None):
             continue
         template = _grade_mask(source, grade)
         height, width = template.shape
+        # 卡片上的 N 徽章明显比素材暗，直接按素材阈值会漏检；同时匹配一份提亮帧。
+        variants = (scaled, cv2.convertScaleAbs(scaled, alpha=1.6)) if grade == "N" else (scaled,)
+        grade_points = []
         for center in range(*DISMANTLE_GRADE_COLUMN_RANGE):
             left = center - DISMANTLE_GRADE_COLUMN_LEFT_OFFSET
             right = center + DISMANTLE_GRADE_COLUMN_RIGHT_OFFSET
-            rank_strip = _grade_mask(scaled[strip_top:strip_bottom, left:right], grade)
-            scores = cv2.matchTemplate(rank_strip, template, cv2.TM_CCORR_NORMED)
-            while True:
-                _, score, _, (x, y) = cv2.minMaxLoc(scores)
-                if score < _DISMANTLE_GRADE_THRESHOLDS[grade]:
-                    break
-                badge_x = left + x + width / 2
-                badge_y = strip_top + y + height / 2
-                points.append(
-                    (
+            for variant in variants:
+                rank_strip = _grade_mask(variant[strip_top:strip_bottom, left:right], grade)
+                if not rank_strip.any():
+                    continue
+                scores = cv2.matchTemplate(rank_strip, template, cv2.TM_CCORR_NORMED)
+                while True:
+                    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                    if score < _DISMANTLE_GRADE_THRESHOLDS[grade]:
+                        break
+                    badge_x = left + x + width / 2
+                    badge_y = strip_top + y + height / 2
+                    point = (
                         (badge_x - offset_x) / FHD_1080.width,
                         (badge_y + offset_y) / FHD_1080.height,
                     )
-                )
-                scores[max(0, y - height) : y + height, :] = 0
+                    if not any(
+                        abs(point[0] - seen[0]) * FHD_1080.width < 4
+                        and abs(point[1] - seen[1]) * FHD_1080.height < 4
+                        for seen in grade_points
+                    ):
+                        grade_points.append(point)
+                    scores[max(0, y - height) : y + height, :] = 0
+        points.extend(grade_points)
     return sorted(
         points, key=lambda point: (-round(point[1] / DISMANTLE_GRADE_ROW_SNAP), -point[0])
     )
@@ -745,3 +1081,208 @@ def dismantle_check_point(frame):
     ):
         return None
     return (left + float(x.mean())) / FHD_1080.width, (top + float(y.mean())) / FHD_1080.height
+
+
+def dismantle_bulk_button_point(frame):
+    """Locate the highlighted white [•••] button left of the green check mark."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    height, width = frame.shape[:2]
+    if height < 2 or width < 2:
+        return None
+    check = dismantle_check_point(frame)
+    if check is None:
+        return None
+    scaled = cv2.resize(frame, (FHD_1080.width, FHD_1080.height), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    guess_x = (check[0] - DISMANTLE_BULK_BUTTON_OFFSET) * w
+    guess_y = check[1] * h
+    half_w = max(4, round(0.014 * w))
+    half_h = max(4, round(0.030 * h))
+    left = max(0, round(guess_x) - half_w)
+    right = min(w, round(guess_x) + half_w)
+    top = max(0, round(guess_y) - half_h)
+    bottom = min(h, round(guess_y) + half_h)
+    roi = gray[top:bottom, left:right]
+    if roi.size == 0:
+        return None
+    bright = (roi >= 150).astype(np.uint8)
+    count, _, stats, centers = cv2.connectedComponentsWithStats(bright)
+    nominal_w = DISMANTLE_BULK_BUTTON_SIZE[0] * w
+    nominal_h = DISMANTLE_BULK_BUTTON_SIZE[1] * h
+    matches = []
+    for index in range(1, count):
+        bw, bh, area = stats[index, 2], stats[index, 3], stats[index, 4]
+        if not (
+            0.55 * nominal_w <= bw <= 1.35 * nominal_w
+            and 0.55 * nominal_h <= bh <= 1.35 * nominal_h
+        ):
+            continue
+        if area < 0.25 * bw * bh:
+            continue
+        cx = left + float(centers[index][0])
+        cy = top + float(centers[index][1])
+        if abs(cx - guess_x) > 0.016 * w or abs(cy - guess_y) > 0.020 * h:
+            continue
+        bbox_left = max(0, int(round(centers[index][0] - 0.26 * bw)))
+        bbox_right = min(roi.shape[1], int(round(centers[index][0] + 0.26 * bw)) + 1)
+        bbox_top = max(0, int(round(centers[index][1] - 0.24 * bh)))
+        bbox_bottom = min(roi.shape[0], int(round(centers[index][1] + 0.24 * bh)) + 1)
+        inner = roi[bbox_top:bbox_bottom, bbox_left:bbox_right]
+        if inner.size == 0:
+            continue
+        dark = int(np.count_nonzero(inner <= 125))
+        if dark < max(6, round(0.006 * bw * bh)):
+            continue
+        matches.append((cx / w, cy / h))
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def dismantle_cancel_button_point(frame):
+    """Locate the highlighted white [×] button left of the green check mark."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None
+    height, width = frame.shape[:2]
+    if height < 2 or width < 2:
+        return None
+    check = dismantle_check_point(frame)
+    if check is None:
+        return None
+    scaled = cv2.resize(frame, (FHD_1080.width, FHD_1080.height), interpolation=cv2.INTER_AREA)
+    h, w = scaled.shape[:2]
+    guess_x = (check[0] - DISMANTLE_CANCEL_BUTTON_OFFSET) * w
+    guess_y = check[1] * h
+    half_w = max(4, round(0.014 * w))
+    half_h = max(4, round(0.030 * h))
+    left = max(0, round(guess_x) - half_w)
+    right = min(w, round(guess_x) + half_w)
+    top = max(0, round(guess_y) - half_h)
+    bottom = min(h, round(guess_y) + half_h)
+    roi = scaled[top:bottom, left:right]
+    if roi.size == 0:
+        return None
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    blue, green, red = roi.astype(np.int16).transpose(2, 0, 1)
+    mark = (red > 140) & (red - green > 40) & (red - blue > 40)
+    white = (gray >= 150) & ~mark
+    combined = (white | mark).astype(np.uint8)
+    count, _, stats, centers = cv2.connectedComponentsWithStats(combined)
+    nominal_w = DISMANTLE_BULK_BUTTON_SIZE[0] * w
+    nominal_h = DISMANTLE_BULK_BUTTON_SIZE[1] * h
+    matches = []
+    for index in range(1, count):
+        bw, bh, area = stats[index, 2], stats[index, 3], stats[index, 4]
+        if not (
+            0.55 * nominal_w <= bw <= 1.35 * nominal_w
+            and 0.55 * nominal_h <= bh <= 1.35 * nominal_h
+        ):
+            continue
+        if area < 0.25 * bw * bh:
+            continue
+        cx = left + float(centers[index][0])
+        cy = top + float(centers[index][1])
+        if abs(cx - guess_x) > 0.016 * w or abs(cy - guess_y) > 0.020 * h:
+            continue
+        bbox_left = max(0, int(round(centers[index][0] - 0.26 * bw)))
+        bbox_right = min(roi.shape[1], int(round(centers[index][0] + 0.26 * bw)) + 1)
+        bbox_top = max(0, int(round(centers[index][1] - 0.24 * bh)))
+        bbox_bottom = min(roi.shape[0], int(round(centers[index][1] + 0.24 * bh)) + 1)
+        inner_white = white[bbox_top:bbox_bottom, bbox_left:bbox_right]
+        inner_red = mark[bbox_top:bbox_bottom, bbox_left:bbox_right]
+        if inner_white.size == 0 or inner_red.size == 0:
+            continue
+        if int(np.count_nonzero(inner_white)) < max(12, round(0.04 * bw * bh)):
+            continue
+        if int(np.count_nonzero(inner_red)) < DISMANTLE_CANCEL_MIN_PIXELS:
+            continue
+        matches.append((cx / w, cy / h))
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _dismantle_level_state(gray, cx, cy):
+    """Classify one grade pill by its bright border / interior pixels."""
+    h, w = gray.shape[:2]
+    bw, bh = DISMANTLE_BULK_LEVEL_SIZE
+    left = max(0, round((cx - bw / 2.0) * w))
+    right = min(w, round((cx + bw / 2.0) * w))
+    top = max(0, round((cy - bh / 2.0) * h))
+    bottom = min(h, round((cy + bh / 2.0) * h))
+    if right - left < 4 or bottom - top < 4:
+        return None
+    band_top = max(0, round((cy - bh / 2.0 - 0.006) * h))
+    band_bottom = min(h, round((cy - bh / 2.0 + 0.010) * h))
+    if band_bottom <= band_top:
+        return None
+    margin_x = max(1, round((right - left) * 0.12))
+    top_band = gray[band_top:band_bottom, left + margin_x : right - margin_x]
+    if top_band.size == 0:
+        return None
+    top_max = int(top_band.max())
+    interior = gray[top:bottom, left:right]
+    bright_count = int(np.count_nonzero(interior >= 150))
+    if top_max >= 140 or bright_count >= 80:
+        return True
+    if top_max <= 110 and bright_count <= 16:
+        return False
+    return None
+
+
+def _dismantle_switch_state(hsv, cy):
+    """Classify a toggle switch by the horizontal center of its white knob."""
+    h, w = hsv.shape[:2]
+    top = max(0, round((cy - 0.024) * h))
+    bottom = min(h, round((cy + 0.024) * h))
+    left = max(0, round(0.900 * w))
+    right = min(w, round(0.944 * w))
+    strip = hsv[top:bottom, left:right]
+    if strip.size == 0:
+        return None
+    white = (strip[:, :, 1] < 65) & (strip[:, :, 2] >= 162)
+    count, _, stats, centers = cv2.connectedComponentsWithStats(white.astype(np.uint8))
+    knobs = []
+    for index in range(1, count):
+        bw, bh, area = stats[index, 2], stats[index, 3], stats[index, 4]
+        if not (
+            0.010 * h <= bw <= 0.032 * h
+            and 0.010 * h <= bh <= 0.032 * h
+        ):
+            continue
+        if area < 0.45 * bw * bh:
+            continue
+        knobs.append((left + float(centers[index][0])) / w)
+    if len(knobs) != 1:
+        return None
+    x = knobs[0]
+    if x < DISMANTLE_BULK_SWITCH_OFF_MAX:
+        return False
+    if x > DISMANTLE_BULK_SWITCH_ON_MIN:
+        return True
+    return None
+
+
+def _dismantle_checkbox_state(hsv, point):
+    """Classify a checkbox by the gold-pixel ratio inside its calibrated box."""
+    if not point:
+        return None
+    h, w = hsv.shape[:2]
+    x, y = point
+    left = max(0, round((x - 0.0085) * w))
+    right = min(w, round((x + 0.0085) * w))
+    top = max(0, round((y - 0.0135) * h))
+    bottom = min(h, round((y + 0.0135) * h))
+    patch = hsv[top:bottom, left:right]
+    if patch.size == 0:
+        return None
+    hue, sat, val = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    gold = (hue >= 12) & (hue <= 35) & (sat >= 80) & (val >= 100)
+    ratio = float(np.count_nonzero(gold)) / gold.size
+    if ratio >= 0.08:
+        return True
+    if ratio <= 0.02:
+        return False
+    return None

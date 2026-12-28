@@ -231,6 +231,7 @@ config = {
         ["src.tasks.PVPTask", "PVPTask"],
         ["src.tasks.ActivityDailyTask", "ActivityDailyTask"],
         ["src.tasks.EquipmentDailyTask", "EquipmentDailyTask"],
+        ["src.tasks.GearCraftFarmTask", "GearCraftFarmTask"],
         ["src.tasks.MapCollectionTask", "MapCollectionTask"],
         ["src.tasks.MapTradeTask", "MapTradeTask"],
         ["src.tasks.MissionRewardTask", "MissionRewardTask"],

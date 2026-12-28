@@ -232,6 +232,7 @@ class DebugRegistryTest(unittest.TestCase):
                 "每日结算",
                 "每日活动",
                 "装备分解与精炼",
+                "制作N装刷精炼粉末",
                 "每周跑图",
                 "每日跑商",
                 "每日及每周奖励",

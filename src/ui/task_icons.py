@@ -12,6 +12,7 @@ GROUPS = {
         "DailyBatchTask": "daily-batch", "DailyTask": "guild-tavern",
         "DailySettlementTask": "mission-reward", "PVPTask": "mirror-war",
         "ActivityDailyTask": "activity-daily", "EquipmentDailyTask": "equipment-refine",
+        "GearCraftFarmTask": "equipment-refine",
         "MapCollectionTask": "map-collection", "MapTradeTask": "map-trade",
         "MissionRewardTask": "mission-reward",
     }),
