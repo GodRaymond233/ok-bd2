@@ -568,15 +568,45 @@ class BaseBD2Task(BaseTask):
         """Confirm the safe boundary before continuing an independent daily task."""
         token = _BACKGROUND_HOME_TASK.set(self)
         try:
-            # Read-only confirmation is allowed even during the click-recovery cooldown.
-            if self._frame_confirms_home(self.capture_frame(), "日常主页"):
-                return True
-            return self.auto_return_main_home(notify_failure=False)
-        except (TaskDisabledException, FinishedException):
-            raise
-        except Exception as exc:
-            self.log_warning(f"日常恢复主页失败：{exc}")
-            return False
+            # 上一次失败仍在冷却期内：沿用原语义，只做只读确认，不绕过冷却。
+            if self.auto_return_home_cooldown_remaining() > 0:
+                return (
+                    self._frame_confirms_home(self.capture_frame(), "日常主页")
+                    or self.auto_return_main_home(notify_failure=False)
+                )
+
+            retries_made = 0
+
+            def confirm_home() -> bool:
+                # 每次重试都是一次新的返回主页动作，不能沿用上一次失败留下的冷却。
+                self._auto_return_home_cooldown_until = 0.0
+                return (
+                    self._frame_confirms_home(self.capture_frame(), "日常主页")
+                    or self.auto_return_main_home(notify_failure=False)
+                )
+
+            def report_retry(used: int, limit: int) -> None:
+                nonlocal retries_made
+                retries_made = used
+                self.info_set("自动返回主页", f"未确认主页，正在重试（{used}/{limit}）。")
+                self.log_info(f"日常恢复主页：未确认主页，第 {used}/{limit} 次重试。")
+
+            try:
+                confirmed = retry_unsent_step(
+                    self,
+                    confirm_home,
+                    retry_on_result=lambda ok: not ok,
+                    on_retry=report_retry,
+                )
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as exc:
+                self.log_warning(f"日常恢复主页失败：{exc}")
+                return False
+            if confirmed and retries_made:
+                self.info_set("自动返回主页", f"重试 {retries_made} 次后已回到主页。")
+                self.log_info(f"日常恢复主页：重试 {retries_made} 次后已确认回到主页。")
+            return confirmed
         finally:
             _BACKGROUND_HOME_TASK.reset(token)
 

@@ -73,17 +73,37 @@ class UnsentInputRetry:
         self.used += 1
         return True
 
+    def allow_failed_result(self):
+        """Spend one retry on a result the caller judged unsuccessful."""
+        if self.used >= MAX_UNSENT_RETRIES:
+            return False
+        self.used += 1
+        return True
 
-def retry_unsent_step(task, observe_and_act, *args, **kwargs):
-    """Retry only steps that reacquire their target from the current screen."""
+
+def retry_unsent_step(task, observe_and_act, *args, on_retry=None, retry_on_result=None, **kwargs):
+    """Retry only steps that reacquire their target from the current screen.
+
+    By default only InputTargetChanged (nothing was dispatched) is retried. A
+    caller may pass retry_on_result(result) to also retry a step that returned
+    an unconfirmed/failed result; both kinds share the same retry budget.
+    """
     retry = UnsentInputRetry()
     while True:
         try:
-            return retry.call(observe_and_act, *args, **kwargs)
+            result = retry.call(observe_and_act, *args, **kwargs)
         except InputTargetChanged as error:
             if not retry.allow(error):
                 raise
-        task.info_set("输入恢复", f"原地重新识别（{retry.used}/{MAX_UNSENT_RETRIES}）")
+        else:
+            if retry_on_result is None or not retry_on_result(result):
+                return result
+            if not retry.allow_failed_result():
+                return result
+        if on_retry is not None:
+            on_retry(retry.used, MAX_UNSENT_RETRIES)
+        else:
+            task.info_set("输入恢复", f"原地重新识别（{retry.used}/{MAX_UNSENT_RETRIES}）")
         task.sleep(UNSENT_RETRY_PAUSE_SECONDS)
 
 

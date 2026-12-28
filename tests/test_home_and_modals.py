@@ -371,6 +371,83 @@ class ReturnHomeTest(unittest.TestCase):
                     task.log_warning.assert_not_called()
                     self.assertEqual(0.0, task._auto_return_home_cooldown_until)
 
+    def test_daily_recovery_retries_unconfirmed_returns_with_a_fresh_cooldown_each_time(self):
+        task = home_task()
+        frame = object()
+        task.capture_frame = Mock(return_value=frame)
+        task._frame_confirms_home = Mock(return_value=False)
+        task._auto_return_home_cooldown_until = 0.0
+        observations = []
+
+        def leave(*, notify_failure):
+            observations.append((notify_failure, task._auto_return_home_cooldown_until))
+            outcome = (False, True)[len(observations) - 1]
+            if not outcome:
+                task._auto_return_home_cooldown_until = float("inf")
+            return outcome
+
+        task.auto_return_main_home = Mock(side_effect=leave)
+        self.assertTrue(task.recover_daily_home())
+        self.assertEqual([(False, 0.0), (False, 0.0)], observations)
+        self.assertEqual(2, task.capture_frame.call_count)
+        task._frame_confirms_home.assert_called_with(frame, "日常主页")
+        self.assertEqual(1, task.sleep.call_count)
+        self.assertEqual("重试 1 次后已回到主页。", task.info["自动返回主页"])
+        self.assertEqual(2, task.log_info.call_count)
+        task.log_warning.assert_not_called()
+
+        # 重试期间观察到主页已出现，就不再发出新的返回主页动作。
+        task = home_task()
+        task.capture_frame = Mock(return_value=frame)
+        task._frame_confirms_home = Mock(side_effect=[False, True])
+        task._auto_return_home_cooldown_until = 0.0
+
+        def leave_again(*, notify_failure):
+            self.assertFalse(notify_failure)
+            task._auto_return_home_cooldown_until = float("inf")
+            return False
+
+        task.auto_return_main_home = Mock(side_effect=leave_again)
+        self.assertTrue(task.recover_daily_home())
+        task.auto_return_main_home.assert_called_once_with(notify_failure=False)
+        self.assertEqual(0.0, task._auto_return_home_cooldown_until)
+        self.assertEqual(1, task.sleep.call_count)
+
+    def test_daily_recovery_stops_after_shared_budget_and_keeps_failure_cooldown(self):
+        task = home_task()
+        task.capture_frame = Mock(return_value=object())
+        task._frame_confirms_home = Mock(return_value=False)
+        task._auto_return_home_cooldown_until = 0.0
+
+        def leave(*, notify_failure):
+            self.assertFalse(notify_failure)
+            task._auto_return_home_cooldown_until = float("inf")
+            return False
+
+        task.auto_return_main_home = Mock(side_effect=leave)
+        self.assertFalse(task.recover_daily_home())
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, task.auto_return_main_home.call_count)
+        self.assertEqual(MAX_UNSENT_RETRIES, task.sleep.call_count)
+        self.assertEqual(
+            f"未确认主页，正在重试（{MAX_UNSENT_RETRIES}/{MAX_UNSENT_RETRIES}）。",
+            task.info["自动返回主页"],
+        )
+        self.assertEqual(float("inf"), task._auto_return_home_cooldown_until)
+        self.assertEqual(MAX_UNSENT_RETRIES, task.log_info.call_count)
+        task.log_warning.assert_not_called()
+
+    def test_daily_recovery_cooldown_never_starts_an_attempt_or_clears_the_deadline(self):
+        task = home_task()
+        task.capture_frame = Mock(return_value=object())
+        task._frame_confirms_home = Mock(return_value=False)
+        task._auto_return_home_cooldown_until = float("inf")
+        task.auto_return_main_home = Mock(return_value=False)
+        self.assertFalse(task.recover_daily_home())
+        task._frame_confirms_home.assert_called_once()
+        task.auto_return_main_home.assert_called_once_with(notify_failure=False)
+        self.assertEqual(float("inf"), task._auto_return_home_cooldown_until)
+        task.sleep.assert_not_called()
+
     def test_dimmed_home_cleanup_requires_fresh_bright_confirmation(self):
         for clears in (True, False):
             with self.subTest(clears=clears):

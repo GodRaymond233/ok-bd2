@@ -211,6 +211,74 @@ class InputTest(unittest.TestCase):
         click.assert_called_once_with()
         task.sleep.assert_not_called()
 
+    def test_failed_result_retry_is_opt_in_bounded_and_reports_each_retry(self):
+        task = SimpleNamespace(info_set=Mock(), sleep=Mock())
+        failed = Mock(return_value=False)
+        self.assertIs(False, retry_unsent_step(task, failed))
+        failed.assert_called_once_with()
+        task.sleep.assert_not_called()
+
+        task.sleep.reset_mock()
+        action = Mock(side_effect=[False, False, True])
+        on_retry = Mock()
+        self.assertTrue(retry_unsent_step(
+            task, action, on_retry=on_retry, retry_on_result=lambda confirmed: not confirmed,
+        ))
+        self.assertEqual(3, action.call_count)
+        self.assertEqual([call(1, MAX_UNSENT_RETRIES), call(2, MAX_UNSENT_RETRIES)],
+                         on_retry.call_args_list)
+        self.assertEqual(2, task.sleep.call_count)
+
+        task.sleep.reset_mock()
+        action = Mock(return_value=False)
+        on_retry.reset_mock()
+        self.assertFalse(retry_unsent_step(
+            task, action, on_retry=on_retry, retry_on_result=lambda confirmed: not confirmed,
+        ))
+        self.assertEqual(MAX_UNSENT_RETRIES + 1, action.call_count)
+        self.assertEqual(
+            [call(used, MAX_UNSENT_RETRIES) for used in range(1, MAX_UNSENT_RETRIES + 1)],
+            on_retry.call_args_list,
+        )
+        self.assertEqual(MAX_UNSENT_RETRIES, task.sleep.call_count)
+
+    def test_failed_result_and_unsent_input_share_the_same_retry_budget(self):
+        task = SimpleNamespace(info_set=Mock(), sleep=Mock())
+        outcomes = [False, InputTargetChanged("未发送"), False, True]
+        attempts = []
+
+        def observe_and_act():
+            attempts.append(len(attempts) + 1)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        on_retry = Mock()
+        self.assertTrue(retry_unsent_step(
+            task,
+            observe_and_act,
+            on_retry=on_retry,
+            retry_on_result=lambda confirmed: not confirmed,
+        ))
+        self.assertEqual([1, 2, 3, 4], attempts)
+        self.assertEqual(
+            [call(used, MAX_UNSENT_RETRIES) for used in range(1, 4)],
+            on_retry.call_args_list,
+        )
+        self.assertEqual(3, task.sleep.call_count)
+
+        uncertain = InputTargetChanged("已发送但结果未知")
+        uncertain.input_not_dispatched = False
+        action = Mock(side_effect=uncertain)
+        task.sleep.reset_mock()
+        with self.assertRaises(InputTargetChanged):
+            retry_unsent_step(
+                task, action, on_retry=on_retry, retry_on_result=lambda _: True,
+            )
+        action.assert_called_once_with()
+        task.sleep.assert_not_called()
+
     def setUp(self):
         self.enterContext(patch.object(win_input.logger, "error"))
         self.get_cursor = self.enterContext(
