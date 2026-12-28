@@ -937,6 +937,95 @@ class HomeModalTest(unittest.TestCase):
         ))
         self.assertEqual([], task.clicks)
 
+    def test_backdrop_prefers_verified_left_then_tries_right(self):
+        dark = _dimmed_frame(30)
+        self.assertEqual((.01, .5), modal_backdrop_point(dark))
+        blocked_left = dark.copy()
+        blocked_left[:, :round(WIDTH * .03)] = 90
+        self.assertEqual((.99, .5), modal_backdrop_point(blocked_left))
+        panel = _popup_frame(with_glyph=False)
+        panel[:, -round(WIDTH * .03):] = 30
+        self.assertEqual((.99, .5), modal_backdrop_point(panel, REAL_PANEL))
+
+    def test_backdrop_requires_an_in_bounds_margin_with_a_dimmed_outer_overlay(self):
+        dark = _dimmed_frame(30)
+        self.assertEqual((.99, .5), modal_backdrop_point(dark, (90, 178, 700, 641)))
+        self.assertEqual((.01, .5), modal_backdrop_point(dark, (1400, 178, 500, 641)))
+        self.assertIsNone(modal_backdrop_point(dark, (50, 178, 1850, 641)))
+        self.assertIsNone(modal_backdrop_point(_dimmed_frame(0)))
+        blocked = dark.copy()
+        blocked[:, :round(WIDTH * .03)] = 90
+        blocked[:, 1700:1862] = 240
+        self.assertIsNone(modal_backdrop_point(blocked))
+
+    def test_backdrop_margin_thresholds_apply_to_both_sides(self):
+        rows = slice(round(HEIGHT * .30), round(HEIGHT * .70))
+        left_cols = slice(round(WIDTH * .002), round(WIDTH * .03))
+        right_cols = slice(round(WIDTH * .97), round(WIDTH * .998))
+
+        def candidate(side):
+            frame = _dimmed_frame(30)
+            if side == "left":
+                frame[rows, right_cols] = 90
+                point = (.01, .5)
+            else:
+                frame[:, :round(WIDTH * .03)] = 90
+                point = (.99, .5)
+            margin = frame[rows, left_cols if side == "left" else right_cols]
+            return frame, margin, point
+
+        for side in ("left", "right"):
+            for value, allowed in ((64, True), (65, False)):
+                frame, margin, point = candidate(side)
+                margin[:] = value
+                self.assertEqual(
+                    point if allowed else None, modal_backdrop_point(frame),
+                    f"{side}: uniform gray {value}",
+                )
+            frame, margin, point = candidate(side)
+            margin[:] = 30
+            margin[0, 0] = 96
+            self.assertEqual(point, modal_backdrop_point(frame), f"{side}: max 96")
+            margin[0, 0] = 97
+            self.assertIsNone(modal_backdrop_point(frame), f"{side}: max 97")
+            frame, margin, point = candidate(side)
+            margin[:] = 30
+            margin[:, ::2] = 62
+            self.assertEqual(point, modal_backdrop_point(frame), f"{side}: std 16")
+            margin[:, ::2] = 64
+            self.assertIsNone(modal_backdrop_point(frame), f"{side}: std 17")
+
+    def test_right_backdrop_is_dispatched_and_shares_the_edge_click_budget(self):
+        frame = _popup_frame(with_glyph=False)
+        frame[:, -round(WIDTH * .03):] = 30
+        task = home_task()
+        with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
+            for _ in range(2):
+                self.assertTrue(task.dismiss_home_modal_popup(frame, backdrop_only=True))
+                self.assertIn("最右侧空白遮罩", task.info["主页弹窗"])
+            with self.assertRaisesRegex(RuntimeError, "2 次.*手动"):
+                task.dismiss_home_modal_popup(frame, backdrop_only=True)
+        self.assertEqual([(.99, .5)] * 2, task.clicks)
+        self.assertEqual(2, task._home_modal_edge_clicks)
+        task._save_flow_diagnostic.assert_called_once_with("home_modal_stuck")
+
+    def test_right_backdrop_for_calendar_still_vetoes_nearby_purchase(self):
+        frame = _popup_frame(with_glyph=False)
+        frame[:, -round(WIDTH * .03):] = 30
+        task = home_task()
+        target = task._home_modal_close_target(
+            frame, REAL_PANEL, dimmed_home=True, backdrop_only=False, calendar=True,
+        )
+        self.assertIsNotNone(target)
+        self.assertEqual("最右侧空白遮罩", target.action)
+        self.assertEqual((.99, .5), target.point)
+        task.ocr = Mock(return_value=[SimpleNamespace(
+            name="购买 NT$125.00", x=1800, y=500, width=121, height=61,
+        )])
+        self.assertIsNone(task._home_modal_close_target(
+            frame, REAL_PANEL, dimmed_home=True, backdrop_only=False, calendar=True,
+        ))
+
     def test_close_glyph_geometry_in_board_and_dark_headers(self):
         point = modal_close_point(
             BOARD_PANEL,

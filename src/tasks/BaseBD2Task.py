@@ -1185,10 +1185,10 @@ class BaseBD2Task(BaseTask):
             boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
             point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
             action = "关闭文字"
-        if (point is None and (dimmed_home or backdrop_only)
-                and (bbox is not None or (calendar and dimmed_home))):
+        if point is None and (dimmed_home or backdrop_only) and (bbox is not None or calendar):
             point = modal_backdrop_point(frame, bbox)
-            action = "最左侧空白遮罩"
+            if point is not None:
+                action = "最左侧空白遮罩" if point[0] < .5 else "最右侧空白遮罩"
             if calendar and point is not None:
                 boxes = self.ocr(frame=frame, threshold=.2, log=False, name="签到卡支付区域")
                 if near_home_purchase(point, boxes, frame_w, frame_h):
@@ -1212,7 +1212,7 @@ class BaseBD2Task(BaseTask):
         key = close.key(frame_h)
         total = getattr(self, "_home_modal_clicks", 0)
         edges = getattr(self, "_home_modal_edge_clicks", 0)
-        backdrop = action == "最左侧空白遮罩"
+        backdrop = "空白遮罩" in action
         if retry.observe(key) or total >= 6 or (backdrop and edges >= 2):
             message = f"{context}：已尝试关闭 {total} 次，请手动关闭主页弹窗。"
             self.info_set("主页弹窗", message)

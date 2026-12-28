@@ -1328,19 +1328,40 @@ def modal_backdrop_point(
     frame: np.ndarray,
     bbox: tuple[int, int, int, int] | None = None,
 ) -> tuple[float, float] | None:
-    """Find an empty spot in the dark margin to the left of a home popup."""
+    """Find an empty spot in the dark margin to the left or right of a home popup."""
     height, width = frame.shape[:2]
-    if bbox is not None and bbox[0] < width * .05:
-        return None
-    edge = round(width * .15) if bbox is None else min(bbox[0], round(width * .15))
-    if edge <= 0 or not modal_overlay_dimmed(frame[:, :edge]):
-        return None
-    # Exclude the window's outer border while retaining the entire area around the tap.
-    margin = frame[round(height * .30):round(height * .70), round(width * .002):round(width * .03)]
-    if margin.size == 0:
-        return None
-    gray = to_gray(margin)
-    # Dim background artwork can be textured; bright controls still veto this point.
-    if np.max(gray) <= 64 and np.std(gray) <= 12:
-        return HOME_MODAL_BACKDROP_POINT
+    if bbox is None or bbox[0] >= width * .05:
+        edge = (
+            min(bbox[0], round(width * .15))
+            if bbox is not None else round(width * .15)
+        )
+        if edge > 0 and modal_overlay_dimmed(frame[:, :edge]):
+            # Exclude the window's outer border while retaining the entire area around the tap.
+            margin = frame[
+                round(height * .30):round(height * .70),
+                round(width * .002):round(width * .03),
+            ]
+            if margin.size:
+                gray = to_gray(margin)
+                # Dim background artwork can be textured; bright controls still veto this point.
+                if (float(np.percentile(gray, 95)) <= 64
+                        and float(np.max(gray)) <= 96
+                        and float(np.std(gray)) <= 16):
+                    return HOME_MODAL_BACKDROP_POINT
+    if bbox is None or bbox[0] + bbox[2] <= width * .95:
+        edge = (
+            min(width - (bbox[0] + bbox[2]), round(width * .15))
+            if bbox is not None else round(width * .15)
+        )
+        if edge > 0 and modal_overlay_dimmed(frame[:, width - edge:]):
+            margin = frame[
+                round(height * .30):round(height * .70),
+                round(width * .97):round(width * .998),
+            ]
+            if margin.size:
+                gray = to_gray(margin)
+                if (float(np.percentile(gray, 95)) <= 64
+                        and float(np.max(gray)) <= 96
+                        and float(np.std(gray)) <= 16):
+                    return (.99, .5)
     return None
