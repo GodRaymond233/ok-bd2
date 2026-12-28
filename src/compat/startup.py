@@ -266,6 +266,7 @@ def _run_application(arguments, config_loader, configure) -> None:
     engine = None
     failure = None
     restore_result = None
+    hot_restart = False
     try:
         ensure_core_dependencies(interactive=not headless)
         import ok
@@ -352,12 +353,27 @@ def _run_application(arguments, config_loader, configure) -> None:
     finally:
         try:
             if engine is not None:
-                engine.quit()
+                try:
+                    engine.quit()
+                except Exception as error:
+                    print(f"关闭应用失败：{error}", file=sys.stderr)
+                hot_restart = bool(getattr(getattr(engine, "_app", None), "bd2_hot_restart", False))
+                if hot_restart and failure is None:
+                    worker = getattr(getattr(engine, "task_executor", None), "thread", None)
+                    if worker is not None:
+                        worker.join(timeout=5)
                 restore = getattr(getattr(engine, "_app", None), "bd2_config_restore", None)
                 if restore:
                     restore_result = _restore_after_shutdown(engine, config, restore)
         finally:
             release_executor_lock()
+        if hot_restart and failure is None:
+            try:
+                from src.ui.hot_restart import finish_hot_restart
+
+                finish_hot_restart(executor=getattr(engine, "task_executor", None))
+            except Exception as error:
+                print(f"热重启失败：{error}", file=sys.stderr)
     if restore_result:
         from PySide6.QtWidgets import QMessageBox
 

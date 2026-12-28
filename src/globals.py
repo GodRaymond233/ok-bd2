@@ -27,6 +27,7 @@ class Globals:
         from src.compat.starter_wait_ui import StarterWaitDialog
         from src.compat.update_card_ui import bind_updater
         from src.ui.failure_alert import FailureBanner, FailureState
+        from src.ui.hot_restart import install_hot_restart
         from src.ui.launch_client_switch import install_client_switch
         from src.ui.task_dialogs import install_task_actions
         from src.ui.task_filter_wrap import install_task_filter_wrap
@@ -47,6 +48,7 @@ class Globals:
                 flow.session_active.connect(page.setDisabled)
         bind_updater(window)
         install_client_switch(window)
+        install_hot_restart(window)
 
     def stop(self):
         self.diagnostic_evidence.stop()
