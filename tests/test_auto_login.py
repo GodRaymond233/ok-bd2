@@ -26,7 +26,6 @@ from src.tasks.trigger.AutoLoginTask import (
     MatchResult,
     title_boot_screen,
 )
-from tests.helpers.modal_glyph import draw_close_glyph
 
 
 class AutoLoginTest(unittest.TestCase):
@@ -377,7 +376,7 @@ class AutoLoginTest(unittest.TestCase):
         task.capture_frame.assert_not_called()
         task.operate_click.assert_not_called()
 
-    def test_check_in_card_covering_the_left_hud_interrupts_home_confirmation(self):
+    def test_check_in_card_waits_then_clicks_left_without_home_confirmation(self):
         def ocr_text(_frame, name, **_):
             return "我的小屋 格鲁TALK" if "左列" in name else "抽抽乐"
 
@@ -399,19 +398,9 @@ class AutoLoginTest(unittest.TestCase):
                     round(0.90 * height) : round(0.98 * height),
                     round(0.05 * width) : round(0.12 * width),
                 ] = 230
-                no_cross = popup.copy()
-                # A cross-shaped HUD icon remains visible beyond the card's right edge.
-                draw_close_glyph(
-                    no_cross,
-                    (round(0.816 * width), round(0.26 * height)),
-                    size=round(0.02 * height),
-                    value=120,
-                )
-                cross = (round(0.76 * width), round(0.26 * height))
-                draw_close_glyph(popup, cross, size=round(0.025 * height))
                 bright_hud = popup.copy()
                 bright_hud[height // 6 : height // 4, width // 12 : width // 6] = 255
-                frames = iter((home, popup, bright_hud, no_cross, home, home))
+                frames = iter((home, popup, bright_hud, popup, home, home))
                 task.capture_frame = lambda: next(frames)
                 with (
                     patch("src.tasks.trigger.AutoLoginTask.monotonic") as clock,
@@ -425,13 +414,10 @@ class AutoLoginTest(unittest.TestCase):
                     task.run()
                 task.mark_logged_in.assert_called_once()
                 self.assertTrue(task._finished)
-                self.assertEqual(3, task.operate_click.call_count)
-                for click in task.operate_click.call_args_list[:2]:
-                    x, y = click.args
-                    self.assertAlmostEqual(cross[0], x * width, delta=2)
-                    self.assertAlmostEqual(cross[1], y * height, delta=2)
+                self.assertEqual(2, task.operate_click.call_count)
+                for click in task.operate_click.call_args_list:
+                    self.assertEqual((.01, .5), click.args)
                     self.assertTrue(click.kwargs["require_fresh_target"])
-                self.assertEqual((.01, .5), task.operate_click.call_args_list[2].args)
 
     def test_stable_home_releases_live_requests_in_order_after_executor_is_free(self):
         login = self._task()

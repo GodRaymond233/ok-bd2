@@ -34,6 +34,7 @@ RETURN_HOME_ANNOUNCEMENT_OCR_REGION = (
 )
 RETURN_HOME_AD_RIGHT_OCR_REGION = (0.58, 0.18, 0.81, 0.80)
 HOME_MODAL_BACKDROP_POINT = (.01, .50)
+HOME_AD_OPT_OUT_LABEL = "7天内不再显示"
 
 # 左上图标列整列大 ROI（我的小屋/格鲁TALK/街机游戏）。检测模型需要上下文，
 # 禁止单独拆出单标签小 ROI（实测丢字/返回空）。来源：BUG-20260829-01 实测标定。
@@ -750,7 +751,8 @@ def read_home_announcement(frame, vision, gacha, notice=None):
     if notice is None:
         notice, _ = read_home_center(frame, vision)
     update_notice = "更新" in notice and "抢先看" in notice
-    ad_labels = ("7天内不再显示", "前往查看")
+    ad_labels = (HOME_AD_OPT_OUT_LABEL, "前往查看")
+    opt_out_label = ad_labels[0]
     advertisement = all(label in notice for label in ad_labels)
     if not update_notice and not advertisement and (
         "7天" in notice or home_gacha_ocr_matches(gacha)
@@ -758,7 +760,9 @@ def read_home_announcement(frame, vision, gacha, notice=None):
         right_text = normalize_ocr_text(vision.ocr_text(
             frame, "主页广告右侧", relative_roi=RETURN_HOME_AD_RIGHT_OCR_REGION, target_height=0,
         ))
-        advertisement = all(label in right_text for label in ad_labels)
+        # 右侧的“前往查看”会被动画、裁切或 OCR 漏读；退出选项本身已能
+        # 表明这是主页广告。识别到遮挡后统一点左侧空白区域，不定位退出选项。
+        advertisement = opt_out_label in right_text
     return notice, update_notice, advertisement
 
 

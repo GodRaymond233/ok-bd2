@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -64,20 +64,18 @@ class HomePopupRecoveryTest(unittest.TestCase):
         self.frame[130:420, 240:750] = 210
         self.assertIsNotNone(modal_panel_bbox(self.frame))
 
-    def test_cancelled_click_leaves_room_to_retry_using_a_fresh_frame(self):
+    def test_keeps_retrying_fixed_left_point_with_a_fresh_frame_after_interruption(self):
         self.task.operate_click.side_effect = [InputTargetChanged(), None]
-        with patch(
-            "src.tasks.BaseBD2Task.modal_close_point", side_effect=[(0.75, 0.25), (0.76, 0.26)]
-        ):
-            self.assertTrue(self.task.dismiss_home_modal_popup(self.frame))
-            self.assertTrue(self.task.dismiss_home_modal_popup(self.frame.copy()))
-        self.assertEqual(
-            [
-                call(0.75, 0.25, name="主页弹窗关闭", after_sleep=0.6, require_fresh_target=True),
-                call(0.76, 0.26, name="主页弹窗关闭", after_sleep=0.6, require_fresh_target=True),
-            ],
-            self.task.operate_click.call_args_list,
-        )
+        changed = self.frame.copy()
+        changed[130:420, 240:750] = 180
+        self.assertTrue(self.task.dismiss_home_modal_popup(self.frame))
+        self.assertTrue(self.task.dismiss_home_modal_popup(changed))
+        self.assertEqual(2, self.task.operate_click.call_count)
+        for click in self.task.operate_click.call_args_list:
+            self.assertEqual((.01, .5), click.args)
+            self.assertEqual("主页弹窗关闭", click.kwargs["name"])
+            self.assertEqual(.6, click.kwargs["after_sleep"])
+            self.assertTrue(click.kwargs["require_fresh_target"])
         self.assertEqual(0, self.task._home_modal_retry.unchanged)
         self.assertIsNotNone(self.task._home_modal_retry.pending)
 

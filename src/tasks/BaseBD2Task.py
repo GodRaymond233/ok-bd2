@@ -48,6 +48,7 @@ from src.utils.home_confirmation import (
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
     HOME_LEFT_COLUMN_OCR_RELATIVE_ROI,
     HOME_LEFT_COLUMN_REQUIRED_HITS,
+    HOME_MODAL_BACKDROP_POINT,
     RETURN_HOME_ANNOUNCEMENT_MAX_CLICKS,
     SCENE_HOME_BUTTON_STABILITY_RATIO,
     home_gacha_ocr_matches,
@@ -60,7 +61,6 @@ from src.utils.home_confirmation import (
     modal_backdrop_point,
     modal_cancel_point,
     modal_close_point,
-    modal_dismiss_text_point,
     modal_overlay_dimmed,
     modal_overlay_p95,
     modal_panel_bbox,
@@ -125,6 +125,7 @@ SCENE_HOME_MAX_CLICKS = 3
 # 签到卡点击后等待画面变化的时间；超过后最多补点一次。
 LOGIN_CALENDAR_RESPONSE_SECONDS = 2.0
 NEWS_PAGE_BACK_MAX_CLICKS = 3
+HOME_MODAL_MAX_CLICKS = 5
 
 # back_return_bar_arrow.png 是整条左上古返回条（218x76 @1080p），
 # 可点的 ‹ 箭头在模板内 (0.79, 0.49)，不是几何中心。
@@ -1156,20 +1157,19 @@ class BaseBD2Task(BaseTask):
         *,
         context: str = "自动返回主页",
         dimmed_home: bool = False,
-        backdrop_only: bool = False,
     ) -> bool:
-        """Dismiss a verified home overlay and reconcile each dispatched click."""
+        """Click the left margin of a detected home overlay, without locating its controls."""
         if frame is None:
             return False
         bbox = modal_panel_bbox(frame)
         close = self._home_modal_close_target(
-            frame, bbox, dimmed_home=dimmed_home, backdrop_only=backdrop_only,
+            frame, bbox, dimmed_home=dimmed_home, backdrop_only=False,
         )
         if close is None:
             self._home_modal_unlocated = bbox is not None
             self.info_set("主页弹窗", f"{context}：面板 {bbox}，未定位到关闭叉号或安全关闭位置。")
             return False
-        return self._dismiss_home_modal_close(close, frame.shape[0], context)
+        return self._dismiss_home_modal_close(close, frame.shape[0], context, direct=True)
 
     def _home_modal_close_target(
         self, frame, bbox, *, dimmed_home, backdrop_only, calendar=False,
@@ -1178,14 +1178,17 @@ class BaseBD2Task(BaseTask):
         if calendar and bbox is not None:
             x, y, w, h = bbox
             backdrop_only = x <= 0 or y <= 0 or x + w >= frame_w or y + h >= frame_h
-        point = None if backdrop_only else modal_close_point(bbox, frame_w, frame_h, frame=frame)
+        if not calendar:
+            # 主页广告和临时遮挡不必找 × 或验证遮罩像素，直接点左侧空白区域。
+            sample = _HomeModalClose.sample_panel(frame, bbox)
+            return _HomeModalClose(bbox, HOME_MODAL_BACKDROP_POINT, "最左侧空白遮罩", sample)
+        point = None
         action = "右上角关闭"
-        if (not calendar and not backdrop_only and point is None
-                and (bbox is not None or dimmed_home)):
-            boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
-            point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
-            action = "关闭文字"
-        if point is None and (dimmed_home or backdrop_only) and (bbox is not None or calendar):
+        if point is None and not backdrop_only:
+            point = modal_close_point(bbox, frame_w, frame_h, frame=frame)
+        if point is None and (dimmed_home or backdrop_only) and (
+            bbox is not None or calendar or backdrop_only
+        ):
             point = modal_backdrop_point(frame, bbox)
             if point is not None:
                 action = "最左侧空白遮罩" if point[0] < .5 else "最右侧空白遮罩"
@@ -1199,7 +1202,7 @@ class BaseBD2Task(BaseTask):
         sample = _HomeModalClose.sample_panel(frame, bbox)
         return _HomeModalClose(bbox, point, action, sample)
 
-    def _dismiss_home_modal_close(self, close, frame_h, context):
+    def _dismiss_home_modal_close(self, close, frame_h, context, *, direct=False):
         bbox, point, action = close.bbox, close.point, close.action
         self._home_modal_unlocated = False
         now = monotonic()
@@ -1213,7 +1216,11 @@ class BaseBD2Task(BaseTask):
         total = getattr(self, "_home_modal_clicks", 0)
         edges = getattr(self, "_home_modal_edge_clicks", 0)
         backdrop = "空白遮罩" in action
-        if retry.observe(key) or total >= 6 or (backdrop and edges >= 2):
+        if (
+            retry.observe(key)
+            or total >= HOME_MODAL_MAX_CLICKS
+            or (backdrop and not direct and edges >= 2)
+        ):
             message = f"{context}：已尝试关闭 {total} 次，请手动关闭主页弹窗。"
             self.info_set("主页弹窗", message)
             self._save_flow_diagnostic("home_modal_stuck")
@@ -1994,7 +2001,7 @@ class BaseBD2Task(BaseTask):
 
         notice, update_notice, advertisement = read_home_announcement(frame, vision, gacha, notice)
         if advertisement and not update_notice:
-            self.dismiss_home_modal_popup(frame, context=context, backdrop_only=True)
+            self.dismiss_home_modal_popup(frame, context=context)
             return True
 
         dimmed_home = home_temporary_announcement_detected(
@@ -2038,7 +2045,7 @@ class BaseBD2Task(BaseTask):
         if "7天内不再显示" in full_notice and any(
             word in full_notice for word in ("事前预约", "事前預約")
         ):
-            self.info_set("主页临时公告", f"{context}：发现预约公告，等待可识别的关闭控件。")
+            self.dismiss_home_modal_popup(frame, context=context)
             return True
         return False
 

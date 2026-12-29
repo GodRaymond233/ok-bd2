@@ -20,9 +20,9 @@ from src.tasks.BaseBD2Task import (
 )
 from src.tasks.trigger.AutoLoginTask import AutoLoginTask
 from src.utils.home_confirmation import (
-    HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT,
     HOME_DIMMED_P95_THRESHOLD_DEFAULT,
     HOME_LEFT_COLUMN_OCR_RELATIVE_ROI,
+    HOME_MODAL_BACKDROP_POINT,
     home_confirmation_passes,
     home_gacha_ocr_with_fallback,
     home_left_column_hits,
@@ -393,7 +393,7 @@ class ReturnHomeTest(unittest.TestCase):
                 task._bd2_ocr_boxes = lambda *_args, **_kwargs: []
                 task._sleep_after_recognition = lambda: None
                 self.assertEqual(clears, task.auto_return_main_home())
-                self.assertEqual([HOME_ANNOUNCEMENT_CLEAR_RELATIVE_POINT], clicks)
+                self.assertEqual([HOME_MODAL_BACKDROP_POINT], clicks)
                 self.assertEqual(2, task.capture_frame.call_count)
 
 
@@ -709,7 +709,7 @@ class HomeModalTest(unittest.TestCase):
         unknown._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: "未知暗页面")
         unknown.dismiss_fullscreen_news_page = Mock(return_value=False)
         self.assertTrue(unknown.dismiss_home_announcement(dark, signals, "自动登录"))
-        self.assertEqual([], unknown.clicks)
+        self.assertEqual([(.01, .5)], unknown.clicks)
 
         # 暗底成长支援卡 / 通行证签到卡：无亮块 bbox 也能点左侧遮罩，外圈闪电不击穿 2s 等待
         task = home_task(AutoLoginTask)
@@ -734,13 +734,13 @@ class HomeModalTest(unittest.TestCase):
             self.assertTrue(task.dismiss_home_announcement(flash, signals, "自动登录"))
             self.assertEqual([(.01, .5), (.01, .5)], task.clicks)
 
-    def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
+    def test_dimmed_advertisement_clicks_left_regardless_of_margin_pixels(self):
         labels = "7天内不再显示 前往查看"
         for primary, alternate, gacha, margin, recognized, clicks in (
             (labels, "", "", 30, True, [(.01, .5)]),
             ("7天", labels, "", 30, True, [(.01, .5)]),
             ("", labels, "抽抽乐", 30, True, [(.01, .5)]),
-            (labels, "", "", 200, True, []),
+            (labels, "", "", 200, True, [(.01, .5)]),
             ("7天内不再显示", "前往查看", "", 30, False, []),
         ):
             with self.subTest(primary=primary, alternate=alternate, margin=margin):
@@ -756,7 +756,43 @@ class HomeModalTest(unittest.TestCase):
                 self.assertEqual(recognized, result)
                 self.assertEqual(clicks, task.clicks)
 
-    def test_return_deadline_reconciles_one_verified_announcement_close(self):
+    def test_panel_less_ad_clicks_left_regardless_of_margin_pixels(self):
+        for kind in (BaseBD2Task, AutoLoginTask):
+            for margin in (30, 200):
+                with self.subTest(task=kind.__name__, margin=margin):
+                    task = home_task(kind)
+                    frame = _dimmed_frame(margin)
+                    self.assertIsNone(modal_panel_bbox(frame))
+
+                    def read_text(_frame, name, **_):
+                        return (
+                            "7天内不再显示 战才 D 人气"
+                            if name == "主页广告右侧" else ""
+                        )
+
+                    task._shared_vision = lambda: SimpleNamespace(
+                        ocr_text=read_text,
+                    )
+                    with (
+                        patch(
+                            "src.tasks.BaseBD2Task.monotonic",
+                            side_effect=range(10, 80, 2),
+                        ),
+                        patch(
+                            "src.tasks.BaseBD2Task.time.monotonic_ns", return_value=123,
+                        ),
+                    ):
+                        for _ in range(5):
+                            self.assertTrue(task.dismiss_home_announcement(
+                                frame, (False, 2, 56.0, "抽抽乐"), "自动登录",
+                            ))
+                        with self.assertRaisesRegex(RuntimeError, "5 次.*手动"):
+                            task.dismiss_home_announcement(
+                                frame, (False, 2, 56.0, "抽抽乐"), "自动登录",
+                            )
+                    self.assertEqual([(.01, .5)] * 5, task.clicks)
+
+    def test_return_deadline_reconciles_one_announcement_close(self):
         panel = _popup_frame(with_glyph=False)
         panel[:, :round(WIDTH * .03)] = 30
         changed = panel.copy()
@@ -772,10 +808,11 @@ class HomeModalTest(unittest.TestCase):
             ("unchanged after close", [panel] * 4, 0, True, False, 1),
             ("already dispatched", [panel, panel, home], .25, True, True, 1),
             ("clears on its own", [panel, home], 0, True, True, 0),
-            ("changed artwork", [panel, changed], 0, True, False, 0),
-            ("moved panel", [panel, moved], 0, True, False, 0),
-            ("lost backdrop", [panel, unsafe], 0, True, False, 0),
-            ("no panel", [_dimmed_frame()], 0, True, False, 0),
+            ("changed artwork after dispatch", [panel, changed], 0, True, False, 0),
+            ("moved panel after dispatch", [panel, moved], 0, True, False, 0),
+            ("changed left margin after dispatch",
+             [panel, unsafe, unsafe, unsafe], 0, True, False, 1),
+            ("no panel after dispatch", [_dimmed_frame()], 0, True, False, 0),
             ("loading", [loading], 0, True, False, 0),
             ("interval rejected", [panel, panel], 0, False, False, 1),
             ("stale input", [panel, panel], 0, InputTargetChanged("stale"), False, 1),
@@ -809,11 +846,11 @@ class HomeModalTest(unittest.TestCase):
                         .01, .5, name="主页弹窗关闭", after_sleep=.6, require_fresh_target=True,
                     )
 
-    def test_late_advertisement_uses_only_the_verified_backdrop(self):
+    def test_late_advertisement_clicks_left_regardless_of_margin_pixels(self):
         panel = _popup_frame(with_glyph=True)
         for text, margin, expected in (
             ("7天内不再显示 前往查看", 30, [(.01, .5)]),
-            ("7天内不再显示 前往查看", 200, []),
+            ("7天内不再显示 前往查看", 200, [(.01, .5)]),
             ("其他内容", 30, []),
         ):
             with self.subTest(text=text, margin=margin):
@@ -849,26 +886,28 @@ class HomeModalTest(unittest.TestCase):
             panel = _popup_frame(with_glyph=False)
             panel[:, :round(WIDTH * .03)] = 30
             with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
-                for _ in range(2):
+                for _ in range(5):
                     self.assertTrue(task.dismiss_home_announcement(
                         panel, (False, 2, 50.0, "抽抽乐"), "测试",
                     ))
-                with self.assertRaisesRegex(RuntimeError, "2 次.*手动"):
+                with self.assertRaisesRegex(RuntimeError, "5 次.*手动"):
                     task.dismiss_home_announcement(panel, (False, 2, 50.0, "抽抽乐"), "测试")
-            self.assertEqual([(.01, .5)] * 2, task.clicks)
+            self.assertEqual([(.01, .5)] * 5, task.clicks)
             task._save_flow_diagnostic.assert_called_once_with("home_modal_stuck")
 
-    def test_home_modal_progress_resets_unchanged_clicks(self):
+    def test_fixed_left_keeps_retrying_until_five_attempts_even_when_panel_pixels_change(self):
         task = home_task()
         panel = _popup_frame()
         with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
-            for i in range(6):
+            for i in range(5):
                 changed = panel.copy()
                 changed[400:600, 600:1000] = 30 if i % 2 else 200
                 self.assertTrue(task.dismiss_home_modal_popup(changed))
-            with self.assertRaisesRegex(RuntimeError, "6 次"):
-                task.dismiss_home_modal_popup(panel)
-        self.assertEqual(6, len(task.clicks))
+            changed = panel.copy()
+            changed[400:600, 600:1000] = 30
+            with self.assertRaisesRegex(RuntimeError, "5 次"):
+                task.dismiss_home_modal_popup(changed)
+        self.assertEqual([(.01, .5)] * 5, task.clicks)
 
     def test_unsent_home_click_does_not_count_as_stuck(self):
         for interrupted in (False, True):
@@ -885,47 +924,45 @@ class HomeModalTest(unittest.TestCase):
                     self.assertEqual(6, task.operate_click.call_count)
             task._save_flow_diagnostic.assert_not_called()
 
-    def test_panel_less_return_prompt_is_supported_but_not_other_buttons(self):
-        for label, expected in (("点击画面即可返回", True), ("返回", False),
-                                ("7天内不再显示", False)):
+    def test_detected_panel_less_overlay_clicks_left_regardless_of_labels(self):
+        for label in ("点击画面即可返回", "返回", "7天内不再显示"):
             task = home_task(boxes=[SimpleNamespace(
                 name=label, x=800, y=900, width=320, height=40, confidence=.99,
             )])
             with patch("src.tasks.BaseBD2Task.monotonic", return_value=10):
-                self.assertEqual(expected, task.dismiss_home_modal_popup(
+                self.assertTrue(task.dismiss_home_modal_popup(
                     _dimmed_frame(), dimmed_home=True,
                 ))
-            self.assertEqual(int(expected), len(task.clicks))
+            self.assertEqual([(.01, .5)], task.clicks)
 
-    def test_missing_panel_preserves_fullscreen_news_recovery(self):
+    def test_dark_overlay_without_panel_clicks_left_instead_of_starting_news_recovery(self):
         task = home_task()
         task.dismiss_fullscreen_news_page = Mock(return_value=True)
         self.assertTrue(task.dismiss_home_announcement(
             _dimmed_frame(), (False, 2, 126., "抽抽乐"), "测试",
         ))
-        task.dismiss_fullscreen_news_page.assert_called_once()
+        self.assertEqual([(.01, .5)], task.clicks)
+        task.dismiss_fullscreen_news_page.assert_not_called()
 
-    def test_home_modal_text_close_uses_only_explicit_close_labels(self):
-        for label, expected in (("关闭", True), ("点击画面即可返回", True),
-                                ("7天内不再显示", False), ("前往查看", False),
-                                ("购买", False), ("确认", False)):
+    def test_home_modal_close_ignores_button_labels_and_clicks_left(self):
+        for label in ("关闭", "点击画面即可返回", "7天内不再显示", "前往查看", "购买", "确认"):
             with self.subTest(label=label):
                 box = SimpleNamespace(name=label, x=850, y=740, width=200,
                                       height=40, confidence=.99)
                 task = home_task(boxes=[box])
                 with patch("src.tasks.BaseBD2Task.monotonic", return_value=10):
-                    self.assertEqual(expected, task.dismiss_home_modal_popup(
+                    self.assertTrue(task.dismiss_home_modal_popup(
                         _popup_frame(with_glyph=False),
                     ))
-                self.assertEqual([(950 / WIDTH, 760 / HEIGHT)] if expected else [], task.clicks)
+                self.assertEqual([(.01, .5)], task.clicks)
 
-    def test_edge_fallback_rejects_content_and_normal_home(self):
+    def test_fixed_left_click_ignores_pixels_while_confirmed_home_is_still_skipped(self):
         frame = _popup_frame(with_glyph=False)
         self.assertIsNone(modal_backdrop_point(frame, REAL_PANEL))
         frame[:, :round(WIDTH * .03)] = 30
         task = home_task()
         task.dismiss_home_announcement(frame, (False, 2, 250., "抽抽乐"), "测试")
-        self.assertEqual([], task.clicks)
+        self.assertEqual([(.01, .5)], task.clicks)
         self.assertEqual((.01, .5), modal_backdrop_point(frame, REAL_PANEL))
         frame[520:550, :20] = 55
         self.assertEqual((.01, .5), modal_backdrop_point(frame, REAL_PANEL))
@@ -936,95 +973,6 @@ class HomeModalTest(unittest.TestCase):
             frame, (True, 2, 255., "抽抽乐"), "测试",
         ))
         self.assertEqual([], task.clicks)
-
-    def test_backdrop_prefers_verified_left_then_tries_right(self):
-        dark = _dimmed_frame(30)
-        self.assertEqual((.01, .5), modal_backdrop_point(dark))
-        blocked_left = dark.copy()
-        blocked_left[:, :round(WIDTH * .03)] = 90
-        self.assertEqual((.99, .5), modal_backdrop_point(blocked_left))
-        panel = _popup_frame(with_glyph=False)
-        panel[:, -round(WIDTH * .03):] = 30
-        self.assertEqual((.99, .5), modal_backdrop_point(panel, REAL_PANEL))
-
-    def test_backdrop_requires_an_in_bounds_margin_with_a_dimmed_outer_overlay(self):
-        dark = _dimmed_frame(30)
-        self.assertEqual((.99, .5), modal_backdrop_point(dark, (90, 178, 700, 641)))
-        self.assertEqual((.01, .5), modal_backdrop_point(dark, (1400, 178, 500, 641)))
-        self.assertIsNone(modal_backdrop_point(dark, (50, 178, 1850, 641)))
-        self.assertIsNone(modal_backdrop_point(_dimmed_frame(0)))
-        blocked = dark.copy()
-        blocked[:, :round(WIDTH * .03)] = 90
-        blocked[:, 1700:1862] = 240
-        self.assertIsNone(modal_backdrop_point(blocked))
-
-    def test_backdrop_margin_thresholds_apply_to_both_sides(self):
-        rows = slice(round(HEIGHT * .30), round(HEIGHT * .70))
-        left_cols = slice(round(WIDTH * .002), round(WIDTH * .03))
-        right_cols = slice(round(WIDTH * .97), round(WIDTH * .998))
-
-        def candidate(side):
-            frame = _dimmed_frame(30)
-            if side == "left":
-                frame[rows, right_cols] = 90
-                point = (.01, .5)
-            else:
-                frame[:, :round(WIDTH * .03)] = 90
-                point = (.99, .5)
-            margin = frame[rows, left_cols if side == "left" else right_cols]
-            return frame, margin, point
-
-        for side in ("left", "right"):
-            for value, allowed in ((64, True), (65, False)):
-                frame, margin, point = candidate(side)
-                margin[:] = value
-                self.assertEqual(
-                    point if allowed else None, modal_backdrop_point(frame),
-                    f"{side}: uniform gray {value}",
-                )
-            frame, margin, point = candidate(side)
-            margin[:] = 30
-            margin[0, 0] = 96
-            self.assertEqual(point, modal_backdrop_point(frame), f"{side}: max 96")
-            margin[0, 0] = 97
-            self.assertIsNone(modal_backdrop_point(frame), f"{side}: max 97")
-            frame, margin, point = candidate(side)
-            margin[:] = 30
-            margin[:, ::2] = 62
-            self.assertEqual(point, modal_backdrop_point(frame), f"{side}: std 16")
-            margin[:, ::2] = 64
-            self.assertIsNone(modal_backdrop_point(frame), f"{side}: std 17")
-
-    def test_right_backdrop_is_dispatched_and_shares_the_edge_click_budget(self):
-        frame = _popup_frame(with_glyph=False)
-        frame[:, -round(WIDTH * .03):] = 30
-        task = home_task()
-        with patch("src.tasks.BaseBD2Task.monotonic", side_effect=range(10, 80, 2)):
-            for _ in range(2):
-                self.assertTrue(task.dismiss_home_modal_popup(frame, backdrop_only=True))
-                self.assertIn("最右侧空白遮罩", task.info["主页弹窗"])
-            with self.assertRaisesRegex(RuntimeError, "2 次.*手动"):
-                task.dismiss_home_modal_popup(frame, backdrop_only=True)
-        self.assertEqual([(.99, .5)] * 2, task.clicks)
-        self.assertEqual(2, task._home_modal_edge_clicks)
-        task._save_flow_diagnostic.assert_called_once_with("home_modal_stuck")
-
-    def test_right_backdrop_for_calendar_still_vetoes_nearby_purchase(self):
-        frame = _popup_frame(with_glyph=False)
-        frame[:, -round(WIDTH * .03):] = 30
-        task = home_task()
-        target = task._home_modal_close_target(
-            frame, REAL_PANEL, dimmed_home=True, backdrop_only=False, calendar=True,
-        )
-        self.assertIsNotNone(target)
-        self.assertEqual("最右侧空白遮罩", target.action)
-        self.assertEqual((.99, .5), target.point)
-        task.ocr = Mock(return_value=[SimpleNamespace(
-            name="购买 NT$125.00", x=1800, y=500, width=121, height=61,
-        )])
-        self.assertIsNone(task._home_modal_close_target(
-            frame, REAL_PANEL, dimmed_home=True, backdrop_only=False, calendar=True,
-        ))
 
     def test_close_glyph_geometry_in_board_and_dark_headers(self):
         point = modal_close_point(
@@ -1062,18 +1010,20 @@ class HomeModalTest(unittest.TestCase):
         self.assertAlmostEqual(1480 / WIDTH, x, delta=0.002)
         self.assertAlmostEqual(288 / HEIGHT, y, delta=0.002)
 
-    def test_panel_prefers_close_glyph_and_rejects_unsafe_missing_control(self):
+    def test_home_panel_ignores_glyphs_and_backdrop_without_locating_controls(self):
         for present in (True, False):
             task = home_task()
-            with patch("src.tasks.BaseBD2Task.monotonic", return_value=10):
-                self.assertEqual(present, task.dismiss_home_modal_popup(
+            with (
+                patch("src.tasks.BaseBD2Task.monotonic", return_value=10),
+                patch("src.tasks.BaseBD2Task.modal_close_point",
+                      side_effect=AssertionError("不应查找关闭按钮")),
+                patch("src.tasks.BaseBD2Task.modal_backdrop_point",
+                      side_effect=AssertionError("不应校验遮罩像素")),
+            ):
+                self.assertTrue(task.dismiss_home_modal_popup(
                     _popup_frame(with_glyph=present),
                 ))
-            self.assertEqual(int(present), len(task.clicks))
-            if present:
-                x, y = task.clicks[0]
-                self.assertAlmostEqual(1480 / WIDTH, x, delta=.004)
-                self.assertAlmostEqual(285 / HEIGHT, y, delta=.004)
+            self.assertEqual([(.01, .5)], task.clicks)
 
     def test_dark_centered_panel_on_dimmed_backdrop_uses_fallback_and_hits_close_glyph(self):
         frame = _dimmed_frame(45)
@@ -1097,7 +1047,7 @@ class HomeModalTest(unittest.TestCase):
         self.assertIsNone(modal_panel_bbox(mid_backdrop))
         self.assertIsNone(modal_panel_bbox(_dimmed_frame(70)))
 
-    def test_dimmed_prereg_popup_full_frame_ocr_waits_without_a_close_control(self):
+    def test_dimmed_prereg_popup_clicks_left_without_locating_a_close_control(self):
         task = home_task()
         frame = _dimmed_frame(52)
 
@@ -1113,9 +1063,9 @@ class HomeModalTest(unittest.TestCase):
             self.assertTrue(
                 task.dismiss_home_announcement(frame, (False, 0, 52.0, ""), "自动登录")
             )
-        self.assertEqual([], task.clicks)
+        self.assertEqual([(.01, .5)], task.clicks)
 
-    def test_announcement_waits_for_a_recognized_control(self):
+    def test_detected_announcements_click_left_without_waiting_for_a_control(self):
         for kind, frame in (
             (BaseBD2Task, _popup_frame(with_glyph=False)),
             (AutoLoginTask, _popup_frame(with_glyph=False)),
@@ -1132,7 +1082,7 @@ class HomeModalTest(unittest.TestCase):
                         kind.__name__,
                     )
                 )
-                self.assertEqual([], task.clicks)
+                self.assertEqual([(.01, .5)], task.clicks)
 
     def test_dimmed_dialog_accepts_only_cancel_and_limits_retries(self):
         for brightness, labels, results in (
