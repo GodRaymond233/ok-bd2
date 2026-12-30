@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import itertools
 import json
 import os
@@ -428,6 +429,13 @@ def _common_install_candidates(
     return candidates
 
 
+DRIVE_REMOTE = 4
+
+
+def _drive_type(root: Path) -> int:
+    return ctypes.windll.kernel32.GetDriveTypeW(str(root))
+
+
 def _windows_drive_roots() -> list[Path]:
     roots: list[Path] = []
     if os.name != "nt":
@@ -435,8 +443,13 @@ def _windows_drive_roots() -> list[Path]:
 
     for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         drive = Path(f"{letter}:\\")
-        if drive.exists():
-            roots.append(drive)
+        if _drive_type(drive) == DRIVE_REMOTE:
+            continue
+        try:
+            if drive.exists():
+                roots.append(drive)
+        except OSError:
+            continue
     return roots
 
 
