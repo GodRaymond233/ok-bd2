@@ -350,14 +350,26 @@ def _run_application(arguments, config_loader, configure) -> None:
         failure = f"任务启动失败：{error}"
         _report_headless_failure(arguments, failure, EXIT_STARTUP_FAILED, notify=False)
     finally:
+        restart = False
         try:
             if engine is not None:
                 engine.quit()
-                restore = getattr(getattr(engine, "_app", None), "bd2_config_restore", None)
+                app = getattr(engine, "_app", None)
+                restore = getattr(app, "bd2_config_restore", None)
                 if restore:
                     restore_result = _restore_after_shutdown(engine, config, restore)
+                elif (not headless and failure is None and config.get("debug")
+                      and getattr(app, "bd2_hot_restart", False)):
+                    from src.ui.hot_restart import finish_hot_restart
+
+                    restart = True
+                    if not finish_hot_restart(
+                        executor=engine.task_executor, release_lock=release_executor_lock,
+                    ):
+                        raise SystemExit(EXIT_STARTUP_FAILED)
         finally:
-            release_executor_lock()
+            if not restart:
+                release_executor_lock()
     if restore_result:
         from PySide6.QtWidgets import QMessageBox
 

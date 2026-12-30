@@ -47,6 +47,10 @@ class Globals:
                 flow.session_active.connect(page.setDisabled)
         bind_updater(window)
         install_client_switch(window)
+        if og.config.get("debug"):
+            from src.ui.hot_restart import install_hot_restart
+
+            install_hot_restart(window)
 
     def stop(self):
         self.diagnostic_evidence.stop()
