@@ -746,19 +746,22 @@ def read_home_center(frame, vision):
     return normalize_ocr_text(" ".join(box.name for box in boxes)), boxes
 
 
-def read_home_announcement(frame, vision, gacha, notice=None):
+def read_home_announcement(frame, vision, gacha, notice=None, *, dimmed_home=False):
     if notice is None:
         notice, _ = read_home_center(frame, vision)
     update_notice = "更新" in notice and "抢先看" in notice
     ad_labels = ("7天内不再显示", "前往查看")
-    advertisement = all(label in notice for label in ad_labels)
+    advertisement = "paired" if all(label in notice for label in ad_labels) else None
     if not update_notice and not advertisement and (
         "7天" in notice or home_gacha_ocr_matches(gacha)
     ):
         right_text = normalize_ocr_text(vision.ocr_text(
             frame, "主页广告右侧", relative_roi=RETURN_HOME_AD_RIGHT_OCR_REGION, target_height=0,
         ))
-        advertisement = all(label in right_text for label in ad_labels)
+        if all(label in right_text for label in ad_labels):
+            advertisement = "paired"
+        elif dimmed_home and ad_labels[0] in right_text and not login_reward_calendar(notice):
+            advertisement = "right"
     return notice, update_notice, advertisement
 
 
@@ -1327,6 +1330,7 @@ def modal_dismiss_text_point(boxes, frame_w, frame_h, bbox=None):
 def modal_backdrop_point(
     frame: np.ndarray,
     bbox: tuple[int, int, int, int] | None = None,
+    *, advertisement=False,
 ) -> tuple[float, float] | None:
     """Find an empty spot in the dark margin to the left of a home popup."""
     height, width = frame.shape[:2]
@@ -1341,6 +1345,7 @@ def modal_backdrop_point(
         return None
     gray = to_gray(margin)
     # Dim background artwork can be textured; bright controls still veto this point.
-    if np.max(gray) <= 64 and np.std(gray) <= 12:
+    peak, texture = (96, 24) if advertisement else (64, 12)
+    if np.max(gray) <= peak and np.std(gray) <= texture:
         return HOME_MODAL_BACKDROP_POINT
     return None

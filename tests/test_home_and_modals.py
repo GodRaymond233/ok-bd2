@@ -353,6 +353,21 @@ class ReturnHomeTest(unittest.TestCase):
         self.assertEqual(2, len(attempts))
         self.assertEqual(attempts[0], attempts[1])
 
+    def test_daily_recovery_waits_through_transition_with_one_click_budget(self):
+        away, home = (False, False), (True, False)
+        task, _ = self._task([away] * 4 + [home])
+        task.config["自动返回主页最大步数"] = 6
+        task._click_top_left_back = Mock(side_effect=[False, True])
+        self.assertTrue(task.recover_daily_home())
+        self.assertEqual(task._click_top_left_back.call_count, 2)
+
+        task, _ = self._task([away] * 20)
+        task.config["自动返回主页最大步数"] = 6
+        task._click_top_left_back = Mock(return_value=True)
+        self.assertFalse(task.recover_daily_home())
+        self.assertFalse(task.recover_daily_home())
+        task._click_top_left_back.assert_called_once()
+
     def test_daily_recovery_observes_home_in_cooldown_and_propagates_stop(self):
         task, clicks = self._task([(True, False)])
         task._auto_return_home_cooldown_until = float("inf")
@@ -755,6 +770,42 @@ class HomeModalTest(unittest.TestCase):
                 result = task.dismiss_home_announcement(frame, (False, 0, 22.0, gacha), "测试")
                 self.assertEqual(recognized, result)
                 self.assertEqual(clicks, task.clicks)
+
+    def test_right_ad_label_needs_dim_home_and_prefers_a_visible_close(self):
+        task = home_task()
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *_a, **_kw: "7天内不再显示")
+        panel = _popup_frame()
+        panel[:, :round(WIDTH * .03)] = 75
+        self.assertFalse(task.dismiss_home_announcement(panel, (False, 1, 72., "抽抽乐"), "登录"))
+        self.assertTrue(task.dismiss_home_announcement(panel, (False, 2, 72., "抽抽乐"), "登录"))
+        self.assertAlmostEqual(task.clicks[0][0], 1480 / WIDTH, delta=.004)
+
+    def test_late_ad_preserves_calendar_budget_and_vetoes_unsafe_edges(self):
+        panel = _popup_frame(with_glyph=False)
+        panel[:, :round(WIDTH * .03)] = 75
+        task = home_task()
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *_a, **_kw: "7天内不再显示")
+        signals = (False, 2, 72., "抽抽乐")
+        task.ocr = Mock(side_effect=RuntimeError("ocr"))
+        self.assertIsNone(task._late_home_announcement(panel, signals))
+        task.ocr = Mock(side_effect=TaskDisabledException)
+        with self.assertRaises(TaskDisabledException):
+            task._late_home_announcement(panel, signals)
+        task.ocr = lambda **_: [SimpleNamespace(name="购买", x=1, y=515, width=80, height=50)]
+        self.assertIsNone(task._late_home_announcement(panel, signals))
+        task.ocr = lambda **_: []
+        task.capture_frame = Mock(return_value=panel)
+        task.config["返回主页动作确认秒数"] = 0
+        task._read_home_confirmation_signals = lambda *_: signals
+        clock = FakeClock()
+        with patch("src.tasks.BaseBD2Task.monotonic", clock):
+            for _ in range(5):
+                clock.sleep(2)
+                self.assertFalse(task._confirm_home_after_return_action())
+            self.assertEqual(task.clicks, [(.01, .5)] * 5)
+            clock.sleep(2)
+            self.assertTrue(task._dismiss_login_calendar(_dimmed_frame(30), "登录"))
+            self.assertEqual(len(task.clicks), 6)
 
     def test_return_deadline_reconciles_one_verified_announcement_close(self):
         panel = _popup_frame(with_glyph=False)

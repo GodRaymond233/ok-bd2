@@ -176,10 +176,11 @@ class _HomeModalClose:
     point: tuple[float, float]
     action: str
     sample: np.ndarray
+    advertisement: bool = False
 
     def key(self, frame_height):
         panel = tuple(round(v / frame_height, 2) for v in self.bbox) if self.bbox else None
-        return self.action, round(self.point[0], 2), round(self.point[1], 2), panel
+        return self.action, self.advertisement, tuple(round(v, 2) for v in self.point), panel
 
     def panel_changed(self, previous: np.ndarray) -> bool:
         difference = cv2.absdiff(self.sample, previous)
@@ -761,6 +762,9 @@ class BaseBD2Task(BaseTask):
         trace = getattr(self, "_activity_exit_trace", None)
         input_retry = UnsentInputRetry()
         failure_reason = "未能确认主页或返回控件。"
+        daily = _BACKGROUND_HOME_TASK.get() is self
+        transition_reads = 2 if daily else 0
+        back_screen = None
 
         step = 0
         while step < step_limit:
@@ -787,6 +791,18 @@ class BaseBD2Task(BaseTask):
                 if acted:
                     self.log_info("自动返回主页：已回到主页。")
                 return True
+
+            # 同一返回条可能跨页存在。页面还在原地时只复读，共用本轮的步数。
+            if back_screen is not None:
+                current = _HomeModalClose.sample_panel(frame, None)
+                if np.mean(cv2.absdiff(current, back_screen)) < 3:
+                    if not transition_reads:
+                        failure_reason = "点击左上返回后画面仍未变化。"
+                        break
+                    transition_reads -= 1
+                    self.sleep(.5)
+                    continue
+                back_screen = None
 
             activity = self._activity_return_control(frame)
             if last_activity_action is not None:
@@ -837,7 +853,17 @@ class BaseBD2Task(BaseTask):
                     acted = True
                 continue
 
-            if self._click_top_left_back(frame, step):
+            try:
+                clicked_back = self._click_top_left_back(frame, step)
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as exc:
+                return self._finish_auto_return_failure(
+                    f"左上返回失败：{exc}", notify=notify_failure,
+                )
+            if clicked_back:
+                if daily:
+                    back_screen = _HomeModalClose.sample_panel(frame, None)
                 self.sleep(settle)
                 acted = True
                 continue
@@ -853,6 +879,10 @@ class BaseBD2Task(BaseTask):
                     "新闻/公告页返回次数已用尽。", notify=notify_failure,
                 )
 
+            if transition_reads and step < step_limit:
+                transition_reads -= 1
+                self.sleep(.5)
+                continue
             failure_reason = (
                 "未确认到主页，也未正面识别到房子按钮或左上角返回控件。"
             )
@@ -961,16 +991,16 @@ class BaseBD2Task(BaseTask):
         if bbox is None or home_left_column_p95_brightness(frame, bbox) >= threshold:
             return None
         _, update_notice, advertisement = read_home_announcement(
-            frame, self._shared_vision(), gacha
+            frame, self._shared_vision(), gacha, dimmed_home=True,
         )
         if not (update_notice or advertisement):
             return None
         close = self._home_modal_close_target(
-            frame, bbox, dimmed_home=True, backdrop_only=not update_notice,
+            frame, bbox, dimmed_home=True, advertisement=None if update_notice else advertisement,
         )
         if close is None:
             return None
-        identity = (frame.shape[:2], update_notice, close.key(frame.shape[0]))
+        identity = (frame.shape[:2], update_notice, advertisement, close.key(frame.shape[0]))
         return identity, close
 
     def _finish_auto_return_failure(self, reason: str, *, notify: bool) -> bool:
@@ -1156,14 +1186,14 @@ class BaseBD2Task(BaseTask):
         *,
         context: str = "自动返回主页",
         dimmed_home: bool = False,
-        backdrop_only: bool = False,
+        advertisement: str | None = None,
     ) -> bool:
         """Dismiss a verified home overlay and reconcile each dispatched click."""
         if frame is None:
             return False
         bbox = modal_panel_bbox(frame)
         close = self._home_modal_close_target(
-            frame, bbox, dimmed_home=dimmed_home, backdrop_only=backdrop_only,
+            frame, bbox, dimmed_home=dimmed_home, advertisement=advertisement,
         )
         if close is None:
             self._home_modal_unlocated = bbox is not None
@@ -1172,9 +1202,11 @@ class BaseBD2Task(BaseTask):
         return self._dismiss_home_modal_close(close, frame.shape[0], context)
 
     def _home_modal_close_target(
-        self, frame, bbox, *, dimmed_home, backdrop_only, calendar=False,
+        self, frame, bbox, *, dimmed_home, advertisement=None, calendar=False,
     ) -> _HomeModalClose | None:
         frame_h, frame_w = frame.shape[:2]
+        # 双标签整图广告沿用遮罩出口；单标签仍优先找叉号和关闭文字。
+        backdrop_only = advertisement == "paired"
         if calendar and bbox is not None:
             x, y, w, h = bbox
             backdrop_only = x <= 0 or y <= 0 or x + w >= frame_w or y + h >= frame_h
@@ -1187,17 +1219,23 @@ class BaseBD2Task(BaseTask):
             action = "关闭文字"
         if (point is None and (dimmed_home or backdrop_only)
                 and (bbox is not None or (calendar and dimmed_home))):
-            point = modal_backdrop_point(frame, bbox)
+            point = modal_backdrop_point(frame, bbox, advertisement=bool(advertisement))
             action = "最左侧空白遮罩"
-            if calendar and point is not None:
-                boxes = self.ocr(frame=frame, threshold=.2, log=False, name="签到卡支付区域")
-                if near_home_purchase(point, boxes, frame_w, frame_h):
-                    return None
         if point is None:
             return None
+        if action == "最左侧空白遮罩":
+            try:
+                boxes = self.ocr(frame=frame, threshold=.2, log=False, name="弹窗支付区域")
+                if near_home_purchase(point, boxes, frame_w, frame_h):
+                    return None
+            except (TaskDisabledException, FinishedException):
+                raise
+            except Exception as error:
+                self.log_info(f"弹窗支付区域识别失败：{error}")
+                return None
 
         sample = _HomeModalClose.sample_panel(frame, bbox)
-        return _HomeModalClose(bbox, point, action, sample)
+        return _HomeModalClose(bbox, point, action, sample, bool(advertisement))
 
     def _dismiss_home_modal_close(self, close, frame_h, context):
         bbox, point, action = close.bbox, close.point, close.action
@@ -1212,8 +1250,10 @@ class BaseBD2Task(BaseTask):
         key = close.key(frame_h)
         total = getattr(self, "_home_modal_clicks", 0)
         edges = getattr(self, "_home_modal_edge_clicks", 0)
+        ads = getattr(self, "_home_modal_ad_clicks", 0)
         backdrop = action == "最左侧空白遮罩"
-        if retry.observe(key) or total >= 6 or (backdrop and edges >= 2):
+        exhausted = ads >= 5 if close.advertisement else edges >= 2
+        if retry.observe(key) or total >= 6 or (backdrop and exhausted):
             message = f"{context}：已尝试关闭 {total} 次，请手动关闭主页弹窗。"
             self.info_set("主页弹窗", message)
             self._save_flow_diagnostic("home_modal_stuck")
@@ -1241,7 +1281,8 @@ class BaseBD2Task(BaseTask):
         self._last_home_overlay_click_ns = time.monotonic_ns()
         self._home_modal_before_click = close.sample
         self._home_modal_clicks = total + 1
-        self._home_modal_edge_clicks = edges + int(backdrop)
+        self._home_modal_edge_clicks = edges + int(backdrop and not close.advertisement)
+        self._home_modal_ad_clicks = ads + int(backdrop and close.advertisement)
         self._home_modal_input_retry = None
         retry.dispatched(key)
         return True
@@ -1516,6 +1557,7 @@ class BaseBD2Task(BaseTask):
         self._home_modal_before_click = None
         self._home_modal_clicks = 0
         self._home_modal_edge_clicks = 0
+        self._home_modal_ad_clicks = 0
 
     def _home_p95_threshold(self) -> float:
         return float(self.config.get("主页压暗阈值", HOME_DIMMED_P95_THRESHOLD_DEFAULT))
@@ -1564,6 +1606,8 @@ class BaseBD2Task(BaseTask):
         except (TaskDisabledException, FinishedException):
             raise
         except Exception as exc:
+            if _BACKGROUND_HOME_TASK.get() is self:
+                raise
             self.log_warning(f"自动返回主页：左上角返回点击失败：{exc}")
             return False
 
@@ -1992,15 +2036,18 @@ class BaseBD2Task(BaseTask):
                 return True
             return False
 
-        notice, update_notice, advertisement = read_home_announcement(frame, vision, gacha, notice)
-        if advertisement and not update_notice:
-            self.dismiss_home_modal_popup(frame, context=context, backdrop_only=True)
-            return True
-
         dimmed_home = home_temporary_announcement_detected(
             left_hits=hits, required_left_hits=HOME_LEFT_COLUMN_REQUIRED_HITS,
             brightness=brightness, brightness_threshold=threshold, gacha_ocr_text=gacha,
         )
+        notice, update_notice, advertisement = read_home_announcement(
+            frame, vision, gacha, notice, dimmed_home=dimmed_home,
+        )
+        if advertisement and not update_notice:
+            self.dismiss_home_modal_popup(
+                frame, context=context, dimmed_home=dimmed_home, advertisement=advertisement,
+            )
+            return True
         if dimmed_home and not update_notice:
             calendar = login_reward_calendar(notice)
             if calendar or getattr(self, "_login_calendar_clicked_at", None) is not None:
@@ -2102,7 +2149,7 @@ class BaseBD2Task(BaseTask):
             if not calendar:
                 return False
         close = self._home_modal_close_target(
-            frame, bbox, dimmed_home=True, backdrop_only=False, calendar=True,
+            frame, bbox, dimmed_home=True, calendar=True,
         )
         if close is None:
             since = getattr(self, "_login_calendar_unlocated_since", None)
