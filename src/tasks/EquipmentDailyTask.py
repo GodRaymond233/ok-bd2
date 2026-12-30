@@ -1219,6 +1219,8 @@ class EquipmentDailyTask(BaseBD2Task):
     def _needs_reconciliation(self) -> bool:
         try:
             store = run_history.default_store()
+            if store.pending_stages("GearCraftFarmTask", ""):
+                return True
             record = store.stage(EQUIPMENT_DAILY_OWNER, DISMANTLE_STEP)
             return (
                 record.get("state") == "pending" and record["evidence"].get("mode") == ENHANCE_MODE
@@ -1258,6 +1260,8 @@ class EquipmentDailyTask(BaseBD2Task):
         steps = ((DISMANTLE_STEP, self._enhance_once if enhance else self._dismantle_once),
                  (REFINE_STEP, self._refine_once))
         store = run_history.default_store()
+        if store.pending_stages("GearCraftFarmTask", ""):
+            return self._fail("请先在制作N装刷精炼粉末中核对上次提交")
         records = {step: store.stage(EQUIPMENT_DAILY_OWNER, step) for step, _ in steps}
         pending = [step for step, record in records.items() if record.get("state") == "pending"]
         if len(pending) > 1:

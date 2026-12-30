@@ -67,6 +67,12 @@ reference to ALAS/NKAS scheduling semantics.
 | nobell001/YES-BD2 | Reference for collection and portal recovery, observed skill capacity, selectable cooking batches and visible shop-cartridge selection; implemented with this project's recognition, input and consumption guards. Also consulted for retrying entry from a confirmed equipment bag and dismissing a result overlay outside the equipment grid. | https://github.com/nobell001/YES-BD2 |
 | BD2DB | Public market data used once to seed the bundled 1-28 day price snapshot. The runtime does not query this site. | https://browndust2-db.souseha.com/en/market-data |
 
+The debug crafting task references MFABD2 commit
+`8cceb07f46498f54bda5304769f471102b62fa1c` for PC controls, upgrade prices
+and batch verification. The recognition template `craft_mercenary_sword.png`
+is cropped from `tests/fixtures/craft_gear/list_n_en_1080.jpg` in YES-BD2
+commit `32be5cb642b89b7f1c1fd9b5e1bd42e6283bf5ef` (GPL-3.0).
+
 The six cooking templates for Kello Wellness Soup, Saffron Sweet Tea, Fruit
 Smoothie, Chocolate Bread, Dark Beer Stew and Potato Soup under
 `recognition-assets/template-assets/image/Shop/` are unmodified assets from

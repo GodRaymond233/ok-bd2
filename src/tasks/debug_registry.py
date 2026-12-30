@@ -14,6 +14,7 @@ DEBUG_ONETIME_TASKS = [
     ["src.tasks.HomeRewardTasks", "ArcadeBrowseTask"],
     ["src.tasks.TowerSweepTask", "TowerSweepTask"],
     ["src.tasks.GearRefineTask", "GearRefineTask"],
+    ["src.tasks.GearCraftFarmTask", "GearCraftFarmTask"],
     ["src.tasks.DoomBookTask", "DoomBookTask"],
     ["src.tasks.CloseGameTask", "CloseGameTask"],
     ["src.tasks.BD2ProbeTask", "BD2ProbeTask"],
