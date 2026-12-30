@@ -616,6 +616,9 @@ def home_left_column_p95_brightness(frame, panel=None) -> float:
 def login_reward_calendar(text):
     if "登录活动" not in text and "签到" not in text:
         return False
+    # 领取后日期被“签到成功”替换，最后两天已凑不齐三个连续日期。
+    if "成长支援30日" in text and "登录活动" in text and text.count("签到成功") >= 3:
+        return True
     days = {int(day) for day in re.findall(r"第([0-9]{1,2})天", text)}
     return any(day + 1 in days and day + 2 in days for day in days)
 
@@ -746,6 +749,25 @@ def read_home_center(frame, vision):
     return normalize_ocr_text(" ".join(box.name for box in boxes)), boxes
 
 
+def _loading_ad_panel(frame):
+    """Check the flat grey ad placeholder, its spinner and the darker sides."""
+    _, _, panel = relative_roi_frame(frame, (.24, .28, .76, .77))
+    _, _, spinner = relative_roi_frame(frame, (.48, .49, .52, .57))
+    if not panel.size or not spinner.size:
+        return False
+    gray = to_gray(panel[::4, ::4])
+    tone = float(np.median(gray))
+    if not 48 <= tone <= 80 or np.mean(np.abs(gray - tone) <= 5) < .98:
+        return False
+    if not .01 <= np.mean(to_gray(spinner) >= 160) <= .25:
+        return False
+    for x in (.18, .80):
+        _, _, side = relative_roi_frame(frame, (x, .30, x + .02, .75))
+        if not side.size or np.median(to_gray(side)) >= tone - 8:
+            return False
+    return True
+
+
 def read_home_announcement(frame, vision, gacha, notice=None, *, dimmed_home=False):
     if notice is None:
         notice, _ = read_home_center(frame, vision)
@@ -761,7 +783,7 @@ def read_home_announcement(frame, vision, gacha, notice=None, *, dimmed_home=Fal
         if all(label in right_text for label in ad_labels):
             advertisement = "paired"
         elif dimmed_home and ad_labels[0] in right_text and not login_reward_calendar(notice):
-            advertisement = "right"
+            advertisement = "loading" if _loading_ad_panel(frame) else "right"
     return notice, update_notice, advertisement
 
 

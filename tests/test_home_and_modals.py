@@ -749,6 +749,25 @@ class HomeModalTest(unittest.TestCase):
             self.assertTrue(task.dismiss_home_announcement(flash, signals, "自动登录"))
             self.assertEqual([(.01, .5), (.01, .5)], task.clicks)
 
+    def test_growth_calendar_recognizes_claimed_days_when_dates_run_out(self):
+        frame = _dimmed_frame(30)
+        title = "成长支援 30日 登录活动 "
+        stamps = "签到成功 " * 3
+        for text, expected in (
+            (title + stamps + "第29天 第30天 购买 $4.29", True),
+            (title + stamps + "第30天", True),
+            (title + stamps, True),
+            (title + "签到成功 第29天 第30天", False),
+            ("登录活动 " + stamps + "第29天 第30天", False),
+            ("成长支援30日 " + stamps, False),
+        ):
+            with self.subTest(text=text):
+                task = home_task(AutoLoginTask)
+                task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: text)
+                task.dismiss_fullscreen_news_page = Mock(return_value=False)
+                task.dismiss_home_announcement(frame, (False, 2, 57., "抽抽乐"), "自动登录")
+                self.assertEqual([(.01, .5)] if expected else [], task.clicks)
+
     def test_dimmed_advertisement_only_clicks_verified_left_backdrop(self):
         labels = "7天内不再显示 前往查看"
         for primary, alternate, gacha, margin, recognized, clicks in (
@@ -779,6 +798,42 @@ class HomeModalTest(unittest.TestCase):
         self.assertFalse(task.dismiss_home_announcement(panel, (False, 1, 72., "抽抽乐"), "登录"))
         self.assertTrue(task.dismiss_home_announcement(panel, (False, 2, 72., "抽抽乐"), "登录"))
         self.assertAlmostEqual(task.clicks[0][0], 1480 / WIDTH, delta=.004)
+
+    def test_loading_ad_waits_after_one_dispatch_and_allows_loaded_close(self):
+        frame = _dimmed_frame(30)
+        frame[275:865, 420:1500] = 64
+        task = home_task(AutoLoginTask)
+        label = "7天内不再显示"
+        task._shared_vision = lambda: SimpleNamespace(ocr_text=lambda *a, **kw: label)
+        signals = (False, 2, 56., "抽抽乐")
+        self.assertIsNone(task._late_home_announcement(frame, signals))
+        cv2.circle(frame, (960, 570), 20, (255, 255, 255), 4)
+        self.assertIsNone(home_task()._late_home_announcement(frame, signals))
+        self.assertIsNone(task._late_home_announcement(_dimmed_frame(30), signals))
+        self.assertIsNone(task._late_home_announcement(frame, (False, 1, 56., "抽抽乐")))
+        task.ocr = lambda **_: [SimpleNamespace(name="支付", x=1, y=515, width=80, height=50)]
+        self.assertIsNone(task._late_home_announcement(frame, signals))
+        task.ocr = lambda **_: []
+        self.assertIsNotNone(task._late_home_announcement(frame, signals))
+
+        clock = FakeClock()
+        clock.sleep(10)
+        task._home_modal_clicks = 3
+        with patch("src.tasks.BaseBD2Task.monotonic", clock):
+            with patch.object(task, "operate_click", return_value=False) as unsent:
+                task.dismiss_home_announcement(frame, signals, "自动登录")
+                unsent.assert_called_once()
+            for _ in range(6):
+                task.dismiss_home_announcement(frame, signals, "自动登录")
+                clock.sleep(3)
+            self.assertEqual([(.01, .5)], task.clicks)
+            task.dismiss_home_announcement(_popup_frame(with_glyph=False), signals, "自动登录")
+            self.assertEqual([(.01, .5)] * 2, task.clicks)
+            clock.sleep(3)
+            task.dismiss_home_announcement(frame, signals, "自动登录")
+            self.assertEqual(2, len(task.clicks))
+            task.dismiss_home_announcement(_popup_frame(), signals, "自动登录")
+            self.assertAlmostEqual(task.clicks[2][0], 1480 / WIDTH, delta=.004)
 
     def test_late_ad_preserves_calendar_budget_and_vetoes_unsafe_edges(self):
         panel = _popup_frame(with_glyph=False)

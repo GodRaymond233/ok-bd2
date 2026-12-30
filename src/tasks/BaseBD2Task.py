@@ -176,11 +176,11 @@ class _HomeModalClose:
     point: tuple[float, float]
     action: str
     sample: np.ndarray
-    advertisement: bool = False
+    advertisement: str | None = None
 
     def key(self, frame_height):
         panel = tuple(round(v / frame_height, 2) for v in self.bbox) if self.bbox else None
-        return self.action, self.advertisement, tuple(round(v, 2) for v in self.point), panel
+        return self.action, bool(self.advertisement), tuple(round(v, 2) for v in self.point), panel
 
     def panel_changed(self, previous: np.ndarray) -> bool:
         difference = cv2.absdiff(self.sample, previous)
@@ -988,11 +988,13 @@ class BaseBD2Task(BaseTask):
         ):
             return None
         bbox = modal_panel_bbox(frame)
-        if bbox is None or home_left_column_p95_brightness(frame, bbox) >= threshold:
+        if home_left_column_p95_brightness(frame, bbox) >= threshold:
             return None
         _, update_notice, advertisement = read_home_announcement(
             frame, self._shared_vision(), gacha, dimmed_home=True,
         )
+        if bbox is None and advertisement != "loading":
+            return None
         if not (update_notice or advertisement):
             return None
         close = self._home_modal_close_target(
@@ -1197,6 +1199,9 @@ class BaseBD2Task(BaseTask):
         )
         if close is None:
             self._home_modal_unlocated = bbox is not None
+            if advertisement == "loading":
+                self.info_set("主页弹窗", f"{context}：等待广告加载或关闭。")
+                return False
             self.info_set("主页弹窗", f"{context}：面板 {bbox}，未定位到关闭叉号或安全关闭位置。")
             return False
         return self._dismiss_home_modal_close(close, frame.shape[0], context)
@@ -1205,8 +1210,12 @@ class BaseBD2Task(BaseTask):
         self, frame, bbox, *, dimmed_home, advertisement=None, calendar=False,
     ) -> _HomeModalClose | None:
         frame_h, frame_w = frame.shape[:2]
-        # 双标签整图广告沿用遮罩出口；单标签仍优先找叉号和关闭文字。
-        backdrop_only = advertisement == "paired"
+        # 加载中的同一张广告只尝试一次，保留素材加载完毕后的关闭机会。
+        loading_ad = advertisement == "loading"
+        previous = getattr(self, "_home_modal_before_click", None)
+        if loading_ad and previous is not None and previous.advertisement == "loading":
+            return None
+        backdrop_only = advertisement == "paired" or loading_ad
         if calendar and bbox is not None:
             x, y, w, h = bbox
             backdrop_only = x <= 0 or y <= 0 or x + w >= frame_w or y + h >= frame_h
@@ -1217,8 +1226,10 @@ class BaseBD2Task(BaseTask):
             boxes = self._bd2_ocr_boxes(frame, "主页弹窗关闭文字")
             point = modal_dismiss_text_point(boxes, frame_w, frame_h, bbox)
             action = "关闭文字"
-        if (point is None and (dimmed_home or backdrop_only)
-                and (bbox is not None or (calendar and dimmed_home))):
+        verified_backdrop = (bbox is not None and (dimmed_home or backdrop_only)) or (
+            dimmed_home and (calendar or loading_ad)
+        )
+        if point is None and verified_backdrop:
             point = modal_backdrop_point(frame, bbox, advertisement=bool(advertisement))
             action = "最左侧空白遮罩"
         if point is None:
@@ -1235,7 +1246,7 @@ class BaseBD2Task(BaseTask):
                 return None
 
         sample = _HomeModalClose.sample_panel(frame, bbox)
-        return _HomeModalClose(bbox, point, action, sample, bool(advertisement))
+        return _HomeModalClose(bbox, point, action, sample, advertisement)
 
     def _dismiss_home_modal_close(self, close, frame_h, context):
         bbox, point, action = close.bbox, close.point, close.action
@@ -1245,19 +1256,24 @@ class BaseBD2Task(BaseTask):
         previous = getattr(self, "_home_modal_before_click", None)
         if retry is None:
             retry = self._home_modal_retry = RepeatedAction()
-        if previous is not None and close.panel_changed(previous):
+        if previous is not None and close.panel_changed(previous.sample):
             retry.reset()
         key = close.key(frame_h)
         total = getattr(self, "_home_modal_clicks", 0)
         edges = getattr(self, "_home_modal_edge_clicks", 0)
         ads = getattr(self, "_home_modal_ad_clicks", 0)
         backdrop = action == "最左侧空白遮罩"
-        exhausted = ads >= 5 if close.advertisement else edges >= 2
-        if retry.observe(key) or total >= 6 or (backdrop and exhausted):
+        remaining = 6 - total
+        if backdrop:
+            remaining = min(remaining, 5 - ads if close.advertisement else 2 - edges)
+        if retry.observe(key) or remaining <= 0:
             message = f"{context}：已尝试关闭 {total} 次，请手动关闭主页弹窗。"
             self.info_set("主页弹窗", message)
             self._save_flow_diagnostic("home_modal_stuck")
             raise HomeModalStuck(message)
+        if close.advertisement == "loading" and remaining == 1:
+            self.info_set("主页弹窗", f"{context}：保留最后一次关闭机会，等待广告加载。")
+            return True
         if now - float(getattr(self, "_last_home_modal_close_at", 0.0)) < 1.0:
             return True
         self.info_set("主页弹窗", f"{context}：面板 {bbox}，点击{action} {point}")
@@ -1279,10 +1295,10 @@ class BaseBD2Task(BaseTask):
             return False
         self._last_home_modal_close_at = monotonic()
         self._last_home_overlay_click_ns = time.monotonic_ns()
-        self._home_modal_before_click = close.sample
+        self._home_modal_before_click = close
         self._home_modal_clicks = total + 1
         self._home_modal_edge_clicks = edges + int(backdrop and not close.advertisement)
-        self._home_modal_ad_clicks = ads + int(backdrop and close.advertisement)
+        self._home_modal_ad_clicks = ads + int(backdrop and bool(close.advertisement))
         self._home_modal_input_retry = None
         retry.dispatched(key)
         return True
