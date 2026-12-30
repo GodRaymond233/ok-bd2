@@ -795,6 +795,31 @@ class GamePathTest(unittest.TestCase):
                 self.assertEqual("missing", discover_client_installs(env)["10000002"].status)
                 self.assertEqual("", game_id_for_exe(str(old / "BrownDust II.exe"), {}))
 
+    def test_drive_roots_skip_network_drives_and_unreadable_roots(self):
+        from src import game_path
+
+        checked = []
+        drive_types = {"V:\\": game_path.DRIVE_REMOTE, "X:\\": game_path.DRIVE_REMOTE}
+
+        def fake_exists(path):
+            checked.append(str(path))
+            if str(path) == "D:\\":
+                raise OSError(1326, "logon failure")
+            return str(path) in {"C:\\", "E:\\"}
+
+        with (
+            patch("src.game_path.os.name", "nt"),
+            patch(
+                "src.game_path._drive_type",
+                side_effect=lambda path: drive_types.get(str(path), 3),
+            ),
+            patch.object(Path, "exists", fake_exists),
+        ):
+            self.assertEqual([Path("C:\\"), Path("E:\\")], game_path._windows_drive_roots())
+
+        self.assertNotIn("V:\\", checked)
+        self.assertNotIn("X:\\", checked)
+
     def test_starter_failure_stops_launch_but_connected_game_can_continue(self):
         from src.compat.starter_launch import LAUNCH_CLIENT, start_with_launch_mode
 
