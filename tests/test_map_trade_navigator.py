@@ -355,6 +355,81 @@ class NavigationImageTest(unittest.TestCase):
         self.assertIsNotNone(found, reason)
         self.assertEqual(("event_bound", 11), (found.recovery_mode, found.ocr_number))
 
+    def test_event_playing_bar_handles_bright_gold_pulse_edge_clip_and_retry(self):
+        row = CartridgeRow(833 / 1080)
+        frame = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_playing_20261205_fhd.png",
+        )
+        # BUG-20261231-03: pulsing white-gold peak (H=26, S=51, V=252) desaturates below S=90.
+        pulsed = frame.copy()
+        pulsed[972:978, 704:792] = (89, 80, 95)
+        white_gold_bgr = cv2.cvtColor(
+            np.full((2, 88, 3), (26, 51, 252), dtype=np.uint8), cv2.COLOR_HSV2BGR,
+        )
+        pulsed[975:977, 704:792] = white_gold_bgr
+        self.assertEqual("playing", character_row_badges.playing_state(pulsed, (692, 896), row))
+        badges = character_row_badges.badges_in_row(pulsed, row)
+        playing, uncertain = character_row_badges.playing_badges(pulsed, row, badges)
+        self.assertEqual([13], [badge.best.number for badge in playing])
+        self.assertFalse(uncertain)
+
+        # Idle cool blue-white and pure neutral white bars must never trigger playing.
+        for hsv_color in ((110, 50, 240), (0, 0, 255)):
+            idle = frame.copy()
+            idle[972:978, 704:792] = cv2.cvtColor(
+                np.full((6, 88, 3), hsv_color, dtype=np.uint8), cv2.COLOR_HSV2BGR,
+            )
+            self.assertEqual("idle", character_row_badges.playing_state(idle, (692, 896), row))
+
+        # Right-edge clipped card with >=12px visible bar (badge 17 @ x=1892) resolves cleanly;
+        # a sliver narrower than 12px remains fail-closed "unknown".
+        clipped_frame = load_bgr(
+            ROOT / "tests/fixtures/quick_switch/character_events_20261204_fhd.png",
+        )
+        clipped_badges = character_row_badges.badges_in_row(clipped_frame, row)
+        clipped_playing, clipped_uncertain = character_row_badges.playing_badges(
+            clipped_frame, row, clipped_badges,
+        )
+        self.assertEqual([7], [badge.best.number for badge in clipped_playing])
+        self.assertFalse(clipped_uncertain)
+        self.assertEqual("unknown", character_row_badges.playing_state(
+            clipped_frame, (1905, 898), row,
+        ))
+
+        # Pre-click confirmation retries once for event_bound when first frame transiently fails.
+        nav = frame_navigator(frame)
+        nav._badge_category = "event"
+        nav._event_badge_bindings = {1: 13}
+        nav._cartridge_category_confirmed = Mock(return_value=True)
+        detected, reason = nav._find_story_badge(frame, 1)
+        self.assertIsNotNone(detected, reason)
+        self.assertEqual("event_bound", detected.recovery_mode)
+        nav.vision.capture = Mock(side_effect=[pulsed, pulsed])
+        # First call fails transiently; second call succeeds via retry.
+        with patch.object(
+            nav,
+            "_find_story_badge",
+            side_effect=[
+                (None, "活动卡遮挡身份未确认或角标校准冲突（uncertain=True），保留卡带待核验"),
+                (detected, ""),
+            ],
+        ) as finder:
+            confirmed = nav._confirm_story_badge_before_click(frame, detected)
+        self.assertIsNotNone(confirmed)
+        self.assertEqual(2, finder.call_count)
+
+        # When failing, diagnostic detail exposes bound/playing/uncertain context.
+        blank_bar = frame.copy()
+        blank_bar[972:980, 700:800] = 0
+        fail_nav = frame_navigator(blank_bar)
+        fail_nav._badge_category = "event"
+        fail_nav._event_badge_bindings = {1: 13}
+        missing, detail_reason = fail_nav._find_story_badge(blank_bar, 1)
+        self.assertIsNone(missing)
+        self.assertIn("bound=13", detail_reason)
+        self.assertIn("playing=[]", detail_reason)
+        self.assertIn("uncertain=", detail_reason)
+
     def test_real_map_page_fixtures_are_mutually_exclusive_across_resolutions(self):
         fixtures = ROOT / "tests/fixtures/map_trade/map_pages"
         cases = {

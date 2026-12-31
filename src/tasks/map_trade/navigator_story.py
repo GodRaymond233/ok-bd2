@@ -1499,7 +1499,15 @@ class StoryCardNavigationMixin:
                          and badge.best.number not in range(1, 8) for badge in playing)
         if (candidates or uncertain or unassigned or self._event_calibration_conflict
                 or event in self._event_binding_conflicts):
-            return None, "活动卡遮挡身份未确认或角标校准冲突，保留卡带待核验"
+            detail = (
+                f"bound={bound},expected={expected},"
+                f"cand={[badge.best.number for badge in candidates]},"
+                f"playing={[badge.best.number for badge in playing]},"
+                f"uncertain={uncertain},"
+                f"cal_conflict={self._event_calibration_conflict},"
+                f"bind_conflict={event in self._event_binding_conflicts}"
+            )
+            return None, f"活动卡遮挡身份未确认或角标校准冲突（{detail}），保留卡带待核验"
         return None, check.reason
 
     @staticmethod
@@ -2317,6 +2325,22 @@ class StoryCardNavigationMixin:
                     confirmed_frame,
                     detection.best.number,
                 )
+                if (
+                    confirmed is None
+                    and detection.recovery_mode in ("event_bound", "event_static")
+                ):
+                    if callable(sleeper):
+                        sleeper(0.25)
+                    retry_frame = capture()
+                    if (
+                        retry_frame.shape == frame.shape
+                        and self._cartridge_category_confirmed(retry_frame, category)
+                    ):
+                        confirmed_frame = retry_frame
+                        confirmed, reason = self._find_story_badge(
+                            confirmed_frame,
+                            detection.best.number,
+                        )
         except (AttributeError, TypeError, ValueError, cv2.error) as exc:
             reason = f"复核异常：{exc}"
             confirmed = None

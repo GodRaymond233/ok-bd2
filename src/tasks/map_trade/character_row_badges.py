@@ -116,9 +116,16 @@ def badges_in_row(frame, row, specs=EVENT_ROW_BADGE_SPECS):
     return tuple(sorted(found, key=lambda detection: detection.best.result.center[0]))
 
 
+MIN_CLIPPED_PLAYING_BAR_WIDTH = 12
+
+
 def _yellow(frame):
     hsv = cv2.cvtColor(frame[:, :, :3], cv2.COLOR_BGR2HSV)
-    return cv2.inRange(hsv, (15, 90, 100), (40, 255, 255)) != 0
+    rich_gold = cv2.inRange(hsv, (15, 90, 100), (40, 255, 255))
+    # 「游戏中」底条高光脉动峰值会过曝成亮白金色（H≈25-26, S≈50-77, V≈250），
+    # 而空闲底条为冷蓝白（H≈110）或纯白（S≈0），高亮度暖金色区间互不相交。
+    bright_gold = cv2.inRange(hsv, (15, 40, 200), (40, 255, 255))
+    return (rich_gold | bright_gold) != 0
 
 
 def playing_state(frame, badge_center, row):
@@ -127,8 +134,13 @@ def playing_state(frame, badge_center, row):
     dx1, dy1, dx2, dy2 = EVENT_PLAYING_BAR_OFFSET
     left, right = round(x + dx1 * factor), round(x + dx2 * factor)
     top, bottom = round(y + dy1 * factor), round(y + dy2 * factor)
-    if left < 0 or top < 0 or right > frame.shape[1] or bottom > frame.shape[0]:
+    if left < 0 or top < 0 or bottom > frame.shape[0]:
         return "unknown"
+    if right > frame.shape[1]:
+        visible_right = frame.shape[1]
+        if visible_right - left < max(1, round(MIN_CLIPPED_PLAYING_BAR_WIDTH * factor)):
+            return "unknown"
+        right = visible_right
     ratio = float(_yellow(frame[top:bottom, left:right]).mean())
     if ratio >= EVENT_PLAYING_MIN_RATIO:
         return "playing"
