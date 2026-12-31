@@ -1,0 +1,661 @@
+"""Pure visual recognition for claiming free diamond packs in the paid shop.
+
+All geometry uses normalized 0..1 coordinates so 720p, 1080p, 1440p and 4K
+clients share the same recognition rules.  OCR text deliberately keeps
+punctuation (``normalize_ocr_text(text)`` without ``alnum_only=True``) so
+currency marks (``¥``, ``$``) and bundle slashes (``/``, ``／``) remain intact
+for purchase safety checks.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import cached_property
+
+import cv2
+import numpy as np
+
+from src.utils.image_utils import crop_relative
+from src.utils.ocr_utils import normalize_ocr_text, ocr_box_geometry
+
+PAID_SHOP_FREE_PACK_NAME = "付费商店免费礼包"
+PAID_SHOP_FREE_PACK_OWNER = "PaidShopFreePackTask"
+PAID_SHOP_FREE_PACK_DESCRIPTION = (
+    "进入付费商店常规礼包，领取每日、每周、每月免费钻石礼包（发往商品邮箱，绝不点击付费商品）。"
+)
+PAID_SHOP_SKIP_KEY = "商店跳过原因"
+PAID_SHOP_CLAIM_STEP = "付费商店免费礼包领取"
+
+# Bottom home bar (right half covers both 商店 and 付费商店 so 付费商店 can be
+# verified as distinct from its neighbour 商店).
+HOME_PAY_SHOP_LABEL_ROI = (0.46, 0.90, 0.72, 0.99)
+HOME_PAY_SHOP_ICON_OFFSET_Y = 0.028
+
+# Paid shop chrome (calibrated from 1080p & 720p PC frames).
+SHOP_TITLE_ROI = (0.12, 0.01, 0.36, 0.10)
+SHOP_BACK_FALLBACK_POINT = (0.090, 0.046)
+# Second icon on the far-left category bar ("礼包").
+PACK_SECTION_ICON_POINT = (0.0912, 0.2290)
+SHOP_SUBTAB_ROI = (0.095, 0.09, 0.265, 0.36)
+SHOP_GRID_ROI = (0.225, 0.120, 0.960, 0.925)
+SHOP_GRID_SCROLL_POINT = (0.59, 0.55)
+SHOP_GRID_THUMB_SIZE = (80, 48)
+
+# Relative intra-card offsets on the 5-column PC pack grid.
+CARD_HALF_WIDTH = 0.072
+TITLE_ABOVE_BUTTON_RANGE = (0.070, 0.225)
+COUNT_ABOVE_BUTTON_RANGE = (0.004, 0.120)
+DONE_ABOVE_BUTTON_RANGE = (0.0, 0.310)
+
+# Modal dialog bounds (excludes the top HUD diamond/gold bar y < 0.12).
+DIALOG_ROI = (0.14, 0.14, 0.86, 0.90)
+DIALOG_ROW_TOLERANCE_Y = 0.048
+DIALOG_PAIR_MAX_DX = 0.38
+DIALOG_LOWER_PRICE_OFFSET_Y = 0.12
+
+# HSV thresholds for bright white text on dark buttons/tabs (mirrors MFABD2
+# Sub_Ocr_Enable_Clr while normalizing by box area across resolutions).
+BRIGHT_WHITE_MAX_SAT = 48
+BRIGHT_WHITE_MIN_VAL = 205
+BRIGHT_WHITE_MIN_RATIO = 0.035
+
+FREE_BUTTON_WORD = "免费"
+REGULAR_TAB_WORDS = frozenset({"常规礼包", "常态礼包"})
+DONE_MARK_WORDS = ("购买完成", "购买成功")
+DONE_MARK_MAX_CHARS = 6
+TITLE_MAX_CHARS = 12
+CANCEL_WORDS = frozenset({"取消"})
+CONFIRM_PURCHASE_WORDS = frozenset({"购买", "免费"})
+BOUGHT_CONFIRM_WORDS = frozenset({"确认", "确定"})
+GO_MAIL_WORDS = ("前往邮箱", "前往邮件")
+
+# Any currency symbol or code inside a card or confirmation dialog immediately
+# disqualifies purchase clicks.
+CURRENCY_MARKS = (
+    "¥",
+    "￥",
+    "$",
+    "＄",
+    "€",
+    "₩",
+    "£",
+    "円",
+    "원",
+    "usd",
+    "cny",
+    "krw",
+    "twd",
+    "jpy",
+    "rmb",
+    "hk$",
+    "nt$",
+    "jp¥",
+    "us$",
+)
+CURRENCY_CODE_PATTERN = re.compile(r"(?:^|[^a-z])(?:jp|nt|us|hk)(?:[^a-z]|$)")
+DANGEROUS_DIALOG_WORDS = ("付费钻石", "充值", "储值", "支付", "结账", "付款")
+
+FREE_DIAMOND_TITLE_PATTERN = re.compile(r"^(?:每[日周月])?免费钻[石]?礼包\d{0,2}$")
+DIALOG_PRODUCT_PATTERN = re.compile(r"(?:每[日周月])?免费钻[石]?礼包\d{0,2}")
+PURCHASE_COUNT_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／](\d{1,2})次?")
+PURCHASE_COUNT_HEAD_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／]?")
+PURCHASE_COUNT_TAIL_PATTERN = re.compile(r"[/／]?(\d{1,2})次?")
+PRICE_NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+@dataclass(frozen=True)
+class OcrLabel:
+    """Normalized OCR box with 0..1 relative geometry."""
+
+    text: str
+    raw_text: str
+    center: tuple[float, float]
+    rect: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class FreePackCard:
+    """One recognized free-diamond pack card in the regular-pack grid."""
+
+    title: str
+    period: str
+    bought: int | None
+    limit: int | None
+    button_point: tuple[float, float] | None
+    button_bright: bool
+    done_mark: bool
+    title_point: tuple[float, float] | None = None
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return self.title, self.period
+
+    @property
+    def used_up(self) -> bool:
+        if self.done_mark:
+            return True
+        return self.bought is not None and self.limit is not None and self.bought >= self.limit
+
+    @property
+    def claimable(self) -> bool:
+        return (
+            bool(self.title)
+            and self.button_point is not None
+            and self.button_bright
+            and self.bought is not None
+            and self.limit is not None
+            and self.bought < self.limit
+            and not self.done_mark
+        )
+
+    @property
+    def unclaimed_unread(self) -> bool:
+        return (
+            not self.title
+            and self.button_point is not None
+            and self.button_bright
+            and self.bought is not None
+            and self.limit is not None
+            and self.bought < self.limit
+            and not self.done_mark
+        )
+
+
+@dataclass(frozen=True)
+class ConfirmDialogState:
+    """Parsed modal state inside the paid shop."""
+
+    kind: str  # "none" | "safe_free_confirm" | "unsafe_confirm" | "bought_complete"
+    product_name: str = ""
+    confirm_point: tuple[float, float] | None = None
+    cancel_point: tuple[float, float] | None = None
+    reject_reason: str = ""
+
+
+def has_currency_mark(text: str) -> bool:
+    """Return True if text contains any real-money currency symbol or code."""
+    normalized = normalize_ocr_text(text)
+    if any(mark in normalized for mark in CURRENCY_MARKS):
+        return True
+    return bool(CURRENCY_CODE_PATTERN.search(normalized))
+
+
+def costs_something(text: str) -> bool:
+    """Return True if a button or price label contains digits or currency marks."""
+    normalized = normalize_ocr_text(text)
+    return any(ch.isdigit() for ch in normalized) or has_currency_mark(normalized)
+
+
+def is_free_pack_title(text: str) -> bool:
+    """Validate a free diamond pack card title while rejecting paid bundle copy.
+
+    Paid packs often list contents such as ``…／免费钻石500／付费米饭60``; those
+    strings contain slashes or exceed ``TITLE_MAX_CHARS`` and are rejected here.
+    """
+    normalized = normalize_ocr_text(text)
+    if not normalized or len(normalized) > TITLE_MAX_CHARS:
+        return False
+    if "/" in normalized or "／" in normalized:
+        return False
+    if has_currency_mark(normalized):
+        return False
+    return bool(FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalized))
+
+
+def is_pack_section_title(text: str) -> bool:
+    """Return True only when the top-left section title is exactly ``礼包``."""
+    han_runs = re.findall(r"[\u4e00-\u9fff]+", normalize_ocr_text(text))
+    return any(run == "礼包" for run in han_runs)
+
+
+def is_any_shop_title(text: str) -> bool:
+    """Return True when the top-left header belongs to the paid shop."""
+    normalized = normalize_ocr_text(text)
+    return "礼包" in normalized or "付费商店" in normalized
+
+
+def parse_purchase_count(text: str) -> tuple[str, int, int] | None:
+    """Parse ``每[日周月]可购买a/b次`` into ``(period, bought, limit)``."""
+    match = PURCHASE_COUNT_PATTERN.search(normalize_ocr_text(text))
+    if not match:
+        return None
+    period, bought, limit = match.group(1), int(match.group(2)), int(match.group(3))
+    if limit <= 0 or bought > limit:
+        return None
+    return period, bought, limit
+
+
+def bright_white_text_ratio(frame: np.ndarray, rect: tuple[float, float, float, float]) -> float:
+    """Measure the fraction of bright white text pixels inside a relative OCR box."""
+    if frame is None or frame.size == 0:
+        return 0.0
+    height, width = frame.shape[:2]
+    x0, y0, x1, y1 = rect
+    pad_x = 2 / max(1, width)
+    pad_y = 2 / max(1, height)
+    crop = crop_relative(
+        frame,
+        (max(0.0, x0 - pad_x), max(0.0, y0 - pad_y), min(1.0, x1 + pad_x), min(1.0, y1 + pad_y)),
+    )
+    if crop.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(crop[:, :, :3], cv2.COLOR_BGR2HSV)
+    white = (hsv[:, :, 1] <= BRIGHT_WHITE_MAX_SAT) & (hsv[:, :, 2] >= BRIGHT_WHITE_MIN_VAL)
+    min_pixels = max(4, round(10 * (height / 1080.0) ** 2))
+    if int(white.sum()) < min_pixels:
+        return 0.0
+    return float(white.mean())
+
+
+def is_bright_white_text(frame: np.ndarray, rect: tuple[float, float, float, float]) -> bool:
+    """Return True when the text box renders in active bright white."""
+    return bright_white_text_ratio(frame, rect) >= BRIGHT_WHITE_MIN_RATIO
+
+
+def _in_bounds(point: tuple[float, float], bounds: tuple[float, float, float, float]) -> bool:
+    left, top, right, bottom = bounds
+    return left <= point[0] <= right and top <= point[1] <= bottom
+
+
+class PaidShopScreen:
+    """Read-only view of one captured frame and its OCR boxes in the paid shop."""
+
+    def __init__(self, frame: np.ndarray, boxes: list | tuple):
+        self.frame = frame
+        self.height, self.width = frame.shape[:2]
+        labels: list[OcrLabel] = []
+        for box in boxes:
+            geometry = ocr_box_geometry(box)
+            if geometry is None:
+                continue
+            x, y, w, h = geometry
+            if w <= 0 or h <= 0:
+                continue
+            raw = str(getattr(box, "name", "") or "")
+            text = normalize_ocr_text(raw)
+            if not text:
+                continue
+            rect = (
+                x / self.width,
+                y / self.height,
+                (x + w) / self.width,
+                (y + h) / self.height,
+            )
+            center = ((x + w / 2.0) / self.width, (y + h / 2.0) / self.height)
+            labels.append(OcrLabel(text=text, raw_text=raw, center=center, rect=rect))
+        self.labels = tuple(labels)
+
+    def labels_in(self, bounds: tuple[float, float, float, float]) -> list[OcrLabel]:
+        return [label for label in self.labels if _in_bounds(label.center, bounds)]
+
+    @cached_property
+    def loading(self) -> bool:
+        if self.in_paid_shop or self.regular_tab is not None or self.dialog_state.kind != "none":
+            return False
+        if any(
+            any(word in label.text for word in ("touch", "登录", "登入", "点击开始", "标题"))
+            for label in self.labels
+        ):
+            return False
+        gray = np.max(self.frame[::8, ::8, :3], axis=2)
+        return bool(np.percentile(gray, 95) < 55 and len(self.labels) <= 8)
+
+    @cached_property
+    def home_pay_shop_point(self) -> tuple[float, float] | None:
+        """Locate the home-bar ``付费商店`` button, never matching neighbour ``商店``."""
+        bar = self.labels_in(HOME_PAY_SHOP_LABEL_ROI)
+        exact = [label for label in bar if label.text == "付费商店"]
+        if len(exact) != 1:
+            return None
+        target = exact[0]
+        plain_shops = [label for label in bar if label.text == "商店"]
+        if plain_shops and any(target.center[0] <= shop.center[0] for shop in plain_shops):
+            return None
+        return (target.center[0], max(0.88, target.center[1] - HOME_PAY_SHOP_ICON_OFFSET_Y))
+
+    @cached_property
+    def header_labels(self) -> tuple[OcrLabel, ...]:
+        return tuple(self.labels_in(SHOP_TITLE_ROI))
+
+    @cached_property
+    def header_text(self) -> str:
+        return " ".join(label.text for label in self.header_labels)
+
+    @cached_property
+    def in_paid_shop(self) -> bool:
+        return any(is_any_shop_title(label.text) for label in self.header_labels)
+
+    @cached_property
+    def in_pack_section(self) -> bool:
+        return any(is_pack_section_title(label.text) for label in self.header_labels)
+
+    @cached_property
+    def regular_tab(self) -> tuple[bool, tuple[float, float]] | None:
+        """Return ``(is_bright_selected, center)`` for the ``常规礼包`` sub-tab."""
+        matches = [
+            label
+            for label in self.labels_in(SHOP_SUBTAB_ROI)
+            if label.text in REGULAR_TAB_WORDS
+        ]
+        if len(matches) != 1:
+            return None
+        tab = matches[0]
+        return is_bright_white_text(self.frame, tab.rect), tab.center
+
+    @cached_property
+    def on_regular_pack_page(self) -> bool:
+        tab = self.regular_tab
+        return (
+            self.in_pack_section
+            and tab is not None
+            and tab[0]
+            and self.dialog_state.kind == "none"
+        )
+
+    @cached_property
+    def grid_labels(self) -> tuple[OcrLabel, ...]:
+        return tuple(self.labels_in(SHOP_GRID_ROI))
+
+    @cached_property
+    def grid_rendered(self) -> bool:
+        """Confirm that cards actually rendered rather than a blank/loading grid."""
+        for label in self.grid_labels:
+            if (
+                label.text.startswith("购买")
+                or has_currency_mark(label.text)
+                or parse_purchase_count(label.text) is not None
+                or is_free_pack_title(label.text)
+            ):
+                return True
+        return False
+
+    def grid_thumbnail(self) -> np.ndarray:
+        """Compact downsampled thumbnail of the product grid for settle/scroll diffs."""
+        crop = crop_relative(self.frame, SHOP_GRID_ROI)
+        if crop.size == 0:
+            return np.zeros((SHOP_GRID_THUMB_SIZE[1], SHOP_GRID_THUMB_SIZE[0], 3), dtype=np.uint8)
+        return cv2.resize(crop[:, :, :3], SHOP_GRID_THUMB_SIZE, interpolation=cv2.INTER_AREA)
+
+    def _find_card_count(
+        self,
+        grid: tuple[OcrLabel, ...],
+        anchor_x: float,
+        anchor_y: float,
+        dy_range: tuple[float, float],
+        *,
+        above: bool,
+    ) -> tuple[str, int, int] | None:
+        """Find ``每[日周月]可购买a/b次`` in one card column, joining split OCR pairs.
+
+        Production PP-OCRv6 frequently drops the slash and splits the counter into
+        two adjacent boxes on the same line (e.g. ``每日可购买0`` + ``1次``).
+        """
+        low, high = dy_range
+        in_band: list[OcrLabel] = []
+        for candidate in grid:
+            dy = (anchor_y - candidate.center[1]) if above else (candidate.center[1] - anchor_y)
+            if abs(candidate.center[0] - anchor_x) <= CARD_HALF_WIDTH and low <= dy <= high:
+                in_band.append(candidate)
+        in_band.sort(key=lambda c: abs(anchor_y - c.center[1]))
+
+        for candidate in in_band:
+            parsed = parse_purchase_count(candidate.text)
+            if parsed is not None:
+                return parsed
+
+        for head in in_band:
+            head_match = PURCHASE_COUNT_HEAD_PATTERN.fullmatch(head.text)
+            if not head_match:
+                continue
+            period, bought = head_match.group(1), int(head_match.group(2))
+            tails = [
+                tail
+                for tail in in_band
+                if tail is not head
+                and abs(tail.center[1] - head.center[1]) <= 0.015
+                and -0.005 <= tail.rect[0] - head.rect[2] <= 0.032
+                and PURCHASE_COUNT_TAIL_PATTERN.fullmatch(tail.text)
+            ]
+            if not tails:
+                continue
+            tail = min(tails, key=lambda c: c.rect[0] - head.rect[2])
+            tail_match = PURCHASE_COUNT_TAIL_PATTERN.fullmatch(tail.text)
+            if not tail_match:
+                continue
+            limit = int(tail_match.group(1))
+            if limit > 0 and bought <= limit:
+                return period, bought, limit
+        return None
+
+    @cached_property
+    def free_cards(self) -> tuple[FreePackCard, ...]:
+        """Parse all recognized free-diamond pack cards in the visible grid."""
+        grid = self.grid_labels
+        cards: list[FreePackCard] = []
+        used_titles: set[int] = set()
+
+        def nearest_above(
+            button: OcrLabel,
+            dy_range: tuple[float, float],
+            predicate,
+        ) -> OcrLabel | None:
+            low, high = dy_range
+            found = [
+                candidate
+                for candidate in grid
+                if candidate is not button
+                and abs(candidate.center[0] - button.center[0]) <= CARD_HALF_WIDTH
+                and low <= button.center[1] - candidate.center[1] <= high
+                and predicate(candidate)
+            ]
+            if not found:
+                return None
+            return min(found, key=lambda c: button.center[1] - c.center[1])
+
+        for button in grid:
+            if button.text != FREE_BUTTON_WORD:
+                continue
+            title_label = nearest_above(
+                button, TITLE_ABOVE_BUTTON_RANGE, lambda c: is_free_pack_title(c.text)
+            )
+            parsed_count = self._find_card_count(
+                grid, button.center[0], button.center[1], COUNT_ABOVE_BUTTON_RANGE, above=True
+            )
+            done_label = nearest_above(
+                button,
+                DONE_ABOVE_BUTTON_RANGE,
+                lambda c: len(c.text) <= DONE_MARK_MAX_CHARS
+                and any(word in c.text for word in DONE_MARK_WORDS),
+            )
+            if title_label is None and parsed_count is None and done_label is None:
+                continue
+            period, bought, limit = parsed_count if parsed_count else ("", None, None)
+            if title_label is not None:
+                used_titles.add(id(title_label))
+            cards.append(
+                FreePackCard(
+                    title=title_label.text if title_label else "",
+                    period=period,
+                    bought=bought,
+                    limit=limit,
+                    button_point=button.center,
+                    button_bright=is_bright_white_text(self.frame, button.rect),
+                    done_mark=done_label is not None,
+                    title_point=title_label.center if title_label else None,
+                )
+            )
+
+        for title_label in grid:
+            if id(title_label) in used_titles or not is_free_pack_title(title_label.text):
+                continue
+            low, high = TITLE_ABOVE_BUTTON_RANGE
+            parsed_count = self._find_card_count(
+                grid, title_label.center[0], title_label.center[1], (0.04, high), above=False
+            )
+            done_label = next(
+                (
+                    candidate
+                    for candidate in grid
+                    if abs(candidate.center[0] - title_label.center[0]) <= CARD_HALF_WIDTH
+                    and abs(candidate.center[1] - title_label.center[1]) <= low
+                    and len(candidate.text) <= DONE_MARK_MAX_CHARS
+                    and any(word in candidate.text for word in DONE_MARK_WORDS)
+                ),
+                None,
+            )
+            period, bought, limit = parsed_count if parsed_count else ("", None, None)
+            cards.append(
+                FreePackCard(
+                    title=title_label.text,
+                    period=period,
+                    bought=bought,
+                    limit=limit,
+                    button_point=None,
+                    button_bright=False,
+                    done_mark=done_label is not None,
+                    title_point=title_label.center,
+                )
+            )
+
+        cards.sort(
+            key=lambda card: (
+                (card.title_point or card.button_point or (1.0, 1.0))[1],
+                (card.title_point or card.button_point or (1.0, 1.0))[0],
+            )
+        )
+        return tuple(cards)
+
+    def claimable_card(self) -> FreePackCard | None:
+        """Return the highest-priority claimable free diamond pack card, or None."""
+        claimable = [card for card in self.free_cards if card.claimable]
+        if not claimable:
+            return None
+        return claimable[0]
+
+    @cached_property
+    def dialog_state(self) -> ConfirmDialogState:
+        """Classify active paid-shop dialogs with strict anti-mis-purchase guards."""
+        modal = self.labels_in(DIALOG_ROI)
+        if not modal:
+            return ConfirmDialogState("none")
+
+        # 1. "购买完成，请查看邮箱" dialog: click only the right-hand 确认, never 前往邮箱.
+        bought_titles = [
+            label
+            for label in modal
+            if any(word in label.text for word in DONE_MARK_WORDS)
+            and 0.32 <= label.center[0] <= 0.68
+            and 0.24 <= label.center[1] <= 0.56
+        ]
+        if bought_titles and not any(label.text in CANCEL_WORDS for label in modal):
+            confirms = [
+                label
+                for label in modal
+                if label.text in BOUGHT_CONFIRM_WORDS
+                and 0.48 <= label.center[0] <= 0.72
+                and 0.44 <= label.center[1] <= 0.76
+                and not any(word in label.text for word in GO_MAIL_WORDS)
+                and any(
+                    0.02 <= label.center[1] - title.center[1] <= 0.28
+                    for title in bought_titles
+                )
+            ]
+            if len(confirms) == 1:
+                return ConfirmDialogState(
+                    kind="bought_complete",
+                    confirm_point=confirms[0].center,
+                )
+
+        # 2. Confirmation dialog containing 取消: default to unsafe unless every
+        # whitelist and blacklist check passes simultaneously.
+        cancels = [
+            label
+            for label in modal
+            if label.text in CANCEL_WORDS
+            and 0.22 <= label.center[0] <= 0.58
+            and 0.45 <= label.center[1] <= 0.85
+        ]
+        if not cancels:
+            return ConfirmDialogState("none")
+        cancel = min(cancels, key=lambda label: abs(label.center[0] - 0.42))
+
+        if any(has_currency_mark(label.text) for label in modal):
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗出现货币符号",
+            )
+        if any(
+            any(word in label.text for word in DANGEROUS_DIALOG_WORDS)
+            for label in modal
+        ):
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗出现付费或充值提示",
+            )
+
+        # Confirm button must sit on the same row to the right of 取消.
+        same_row_buttons = [
+            label
+            for label in modal
+            if label is not cancel
+            and abs(label.center[1] - cancel.center[1]) <= DIALOG_ROW_TOLERANCE_Y
+            and 0.04 <= label.center[0] - cancel.center[0] <= DIALOG_PAIR_MAX_DX
+        ]
+        confirm_candidates = [
+            label
+            for label in same_row_buttons
+            if label.text in CONFIRM_PURCHASE_WORDS and not costs_something(label.raw_text)
+        ]
+        if len(confirm_candidates) != 1:
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗未读到无价格的购买按钮",
+            )
+        confirm = confirm_candidates[0]
+
+        # Reject any stray price digits in the lower action/price strip of the dialog.
+        lower_price_labels = [
+            label
+            for label in modal
+            if label not in (cancel, confirm)
+            and label.center[1] >= cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y
+            and not is_free_pack_title(label.text)
+            and parse_purchase_count(label.text) is None
+            and PRICE_NUMBER_PATTERN.search(label.text)
+        ]
+        if lower_price_labels:
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗价格区出现数字",
+            )
+
+        # Whitelist product name inside the dialog body.
+        product_labels = [
+            label
+            for label in modal
+            if 0.28 <= label.center[0] <= 0.74
+            and 0.22 <= label.center[1] < cancel.center[1] - 0.04
+            and "/" not in label.text
+            and "／" not in label.text
+            and len(label.text) <= 18
+            and DIALOG_PRODUCT_PATTERN.search(label.text)
+        ]
+        if len(product_labels) != 1:
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗商品名不是免费钻石礼包",
+            )
+
+        matched_product = DIALOG_PRODUCT_PATTERN.search(product_labels[0].text)
+        return ConfirmDialogState(
+            kind="safe_free_confirm",
+            product_name=matched_product.group(0) if matched_product else product_labels[0].text,
+            confirm_point=confirm.center,
+            cancel_point=cancel.center,
+        )

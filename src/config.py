@@ -233,6 +233,7 @@ config = {
         ["src.tasks.EquipmentDailyTask", "EquipmentDailyTask"],
         ["src.tasks.MapCollectionTask", "MapCollectionTask"],
         ["src.tasks.MapTradeTask", "MapTradeTask"],
+        ["src.tasks.PaidShopFreePackTask", "PaidShopFreePackTask"],
         ["src.tasks.MissionRewardTask", "MissionRewardTask"],
         ["src.tasks.BargainLevelTask", "BargainLevelTask"],
         ["src.tasks.QuickSuppressionTask", "QuickSuppressionTask"],

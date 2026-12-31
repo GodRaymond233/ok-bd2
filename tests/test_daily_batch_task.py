@@ -399,7 +399,7 @@ class DailyBatchTaskTest(unittest.TestCase):
 
         self.assertEqual(
             ["公会与小屋签到", "每日结算", "每日活动", "装备分解与精炼", "跑图", "跑商",
-             "领取每日及每周奖励"],
+             "付费商店免费礼包", "领取每日及每周奖励"],
             [child.config_key for child in DAILY_BATCH_CHILDREN],
         )
         settlement = DAILY_BATCH_CHILDREN[1]

@@ -32,11 +32,17 @@ from ok import Logger
 from ok.util.file import get_relative_path, read_json_file, write_json_file
 
 from src.tasks.BaseBD2Task import task_info_snapshot
+from src.tasks.paid_shop_vision import (
+    PAID_SHOP_FREE_PACK_NAME,
+    PAID_SHOP_FREE_PACK_OWNER,
+    PAID_SHOP_SKIP_KEY,
+)
 from src.utils.activity_screen import ACTIVITY_DAILY_NAME
 from src.utils.beijing_time import (
     ACTIVITY_REFRESH_HOUR,
     COLLECTION_REFRESH_HOUR,
     DAILY_REFRESH_HOUR,
+    PAID_SHOP_REFRESH_HOUR,
     day_start_ts,
     to_beijing_datetime,
     week_start_ts,
@@ -88,10 +94,14 @@ def pvp_settlement_end_ts(now: float | None = None) -> float | None:
     return moment.replace(hour=8, minute=0, second=0, microsecond=0).timestamp()
 
 
+_TASK_REFRESH_HOURS = {
+    ACTIVITY_DAILY_NAME: ACTIVITY_REFRESH_HOUR,
+    PAID_SHOP_FREE_PACK_NAME: PAID_SHOP_REFRESH_HOUR,
+}
+
+
 def task_day_start_ts(task_name: str, now: float | None = None) -> float:
-    return day_start_ts(now, refresh_hour=(
-        ACTIVITY_REFRESH_HOUR if task_name == ACTIVITY_DAILY_NAME else DAILY_REFRESH_HOUR
-    ))
+    return day_start_ts(now, refresh_hour=_TASK_REFRESH_HOURS.get(task_name, DAILY_REFRESH_HOUR))
 
 
 def activity_record_cycle(record: dict) -> float | None:
@@ -378,8 +388,13 @@ class RunHistoryStore:
                 and evidence.get("before") == evidence.get("amount")
                 and type(evidence.get("amount")) is int and evidence["amount"] > 0
             )
+        if task_name == PAID_SHOP_FREE_PACK_NAME and self.pending_stages(
+            PAID_SHOP_FREE_PACK_OWNER, ""
+        ):
+            return False
+        anchor = task_day_start_ts(task_name, now)
         return bool(completed and (
-            cycle == day_start_ts(now) if cycle is not None else completed >= day_start_ts(now)
+            cycle == anchor if cycle is not None else completed >= anchor
         ))
 
     def is_completed_this_week(
@@ -451,7 +466,9 @@ class RunHistoryStore:
         info = task_info_snapshot(task)
         # 调用方明确给了结果（例如异常中止的「失败」「已中止」）时不再按跳过记账。
         skipped = bool(skipped or (status is None and (
-            info.get("PVP 结算休战") or info.get("PVP 跳过原因") or info.get("活动跳过原因"))))
+            info.get("PVP 结算休战") or info.get("PVP 跳过原因")
+            or info.get("活动跳过原因") or info.get(PAID_SHOP_SKIP_KEY)
+        )))
         finished = time.time() if finished is None else finished
         if started is None:
             raw_started = getattr(task, "start_time", None)
@@ -462,7 +479,12 @@ class RunHistoryStore:
         duration = max(0.0, finished - started) if has_valid_start else None
         if status is None:
             if skipped:
-                status = str(info.get("活动跳过原因") or info.get("PVP 跳过原因") or "赛季结算")
+                status = str(
+                    info.get("活动跳过原因")
+                    or info.get(PAID_SHOP_SKIP_KEY)
+                    or info.get("PVP 跳过原因")
+                    or "赛季结算"
+                )
             else:
                 status = str(info.get("状态", ""))
         with self._lock:

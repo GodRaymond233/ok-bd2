@@ -34,7 +34,7 @@ class TaskIconsTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         self.assertIsNotNone(app)
         paths = list(ICON_DIR.glob("*.svg"))
-        self.assertEqual(41, len(paths))
+        self.assertEqual(42, len(paths))
         for path in paths:
             with self.subTest(icon=path.stem):
                 root = ElementTree.parse(path).getroot()

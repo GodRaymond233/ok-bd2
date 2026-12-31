@@ -75,6 +75,7 @@ SKIP_REASONS = {
     "cocktail": "鲜血鸡尾酒不足，本次跳过战斗",
     "cartridge": "后台 PVP 尚未确认完成，本次跳过切卡",
     "background": "此前的后台战斗仍待核验",
+    "shop": "付费商店免费礼包未完成，本次跳过",
     "not_due": "失败后等待重试",
 }
 COMPLETION = {"week": "本周已完成", "quota": "今日额度已用完"}

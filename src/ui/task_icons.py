@@ -13,6 +13,7 @@ GROUPS = {
         "DailySettlementTask": "mission-reward", "PVPTask": "mirror-war",
         "ActivityDailyTask": "activity-daily", "EquipmentDailyTask": "equipment-refine",
         "MapCollectionTask": "map-collection", "MapTradeTask": "map-trade",
+        "PaidShopFreePackTask": "paid-shop-free-pack",
         "MissionRewardTask": "mission-reward",
     }),
     "领奖与互动": ("group-claim", {"light": "#0A7287", "dark": "#4CC6DC"}, {

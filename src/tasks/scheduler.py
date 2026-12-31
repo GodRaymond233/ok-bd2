@@ -17,10 +17,12 @@ from dataclasses import dataclass
 from ok import Logger
 from ok.util.file import get_relative_path, read_json_file
 
+from src.tasks.paid_shop_vision import PAID_SHOP_FREE_PACK_NAME
 from src.tasks.run_history import (
     ACTIVITY_REFRESH_HOUR,
     COLLECTION_REFRESH_HOUR,
     DAILY_REFRESH_HOUR,
+    PAID_SHOP_REFRESH_HOUR,
     activity_record_cycle,
     pvp_settlement_end_ts,
     task_day_start_ts,
@@ -78,6 +80,7 @@ TASK_POLICIES: dict[str, SchedulePolicy] = {
     "广场女神像": SchedulePolicy("daily"),
     "镜中之战": SchedulePolicy("daily"),
     "每日跑商": SchedulePolicy("daily"),
+    PAID_SHOP_FREE_PACK_NAME: SchedulePolicy("daily", refresh_hour=PAID_SHOP_REFRESH_HOUR),
     "装备分解与精炼": SchedulePolicy("daily"),
     ACTIVITY_DAILY_NAME: SchedulePolicy("daily", refresh_hour=ACTIVITY_REFRESH_HOUR),
     "每日及每周奖励": SchedulePolicy("daily"),

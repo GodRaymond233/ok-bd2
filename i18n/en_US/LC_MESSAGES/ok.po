@@ -1002,3 +1002,15 @@ msgstr "Failure screenshots ×{count}"
 
 msgid "运行事件 ×{count}"
 msgstr "Execution events ×{count}"
+
+msgid "付费商店免费礼包"
+msgstr "Paid Shop Free Packs"
+
+msgid "进入付费商店常规礼包，领取每日、每周、每月免费钻石礼包（发往商品邮箱，绝不点击付费商品）。"
+msgstr "Claim daily, weekly and monthly free diamond packs from the paid shop's regular packs tab (sent to the product mailbox; never clicks paid offers)."
+
+msgid "付费商店免费礼包未完成，本次跳过"
+msgstr "Paid shop free packs unfinished, skipped for this run"
+
+msgid "其他日常已完成，付费商店免费礼包未完成，等待复查。"
+msgstr "Other dailies finished; paid shop free packs remain pending review."

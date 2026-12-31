@@ -22,6 +22,12 @@ from src.tasks.EquipmentDailyTask import EquipmentDailyTask
 from src.tasks.MapCollectionTask import MapCollectionTask
 from src.tasks.MapTradeTask import MapTradeTask
 from src.tasks.MissionRewardTask import MissionRewardTask
+from src.tasks.paid_shop_vision import (
+    PAID_SHOP_FREE_PACK_DESCRIPTION,
+    PAID_SHOP_FREE_PACK_NAME,
+    PAID_SHOP_SKIP_KEY,
+)
+from src.tasks.PaidShopFreePackTask import PaidShopFreePackTask
 from src.tasks.PVPTask import BACKGROUND_PENDING_REASON, CHALLENGE_ROUTE, PVPTask
 from src.tasks.task_notifications import (
     log_task_completion,
@@ -88,6 +94,7 @@ DAILY_BATCH_CHILDREN = (
     DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask, default_enabled=False),
     DailyBatchChild("跑图", MapCollectionTask),
     DailyBatchChild("跑商", MapTradeTask),
+    DailyBatchChild(PAID_SHOP_FREE_PACK_NAME, PaidShopFreePackTask, default_enabled=False),
     DailyBatchChild("领取每日及每周奖励", MissionRewardTask),
 )
 
@@ -164,6 +171,7 @@ class DailyBatchTask(BaseTask):
                     "技能次数每日08:00、资源周一08:00刷新（北京时间）。"
                 ),
                 ACTIVITY_DAILY_NAME: ACTIVITY_DESCRIPTION,
+                PAID_SHOP_FREE_PACK_NAME: PAID_SHOP_FREE_PACK_DESCRIPTION,
                 "领取每日及每周奖励": "在日常流程最后领取奖励；同日再次执行也会复查新增奖励。",
             }
         )
@@ -478,7 +486,9 @@ class DailyBatchTask(BaseTask):
                         f"一键完成日常：记录 {child.config_key} 的运行结果失败。", exc
                     )
                 if (child_result is not None or skip_reason == BACKGROUND_PENDING_REASON
-                        or skip_reason and info.get("活动跳过原因")):
+                        or skip_reason and (
+                            info.get("活动跳过原因") or info.get(PAID_SHOP_SKIP_KEY)
+                        )):
                     self._delay_child_schedule(
                         schedule_store, str(task.name), bool(child_result))
             self.executor.reset_scene(check_enabled=False)
@@ -493,14 +503,24 @@ class DailyBatchTask(BaseTask):
     ) -> tuple[bool | None, str | None]:
         cocktail_skip = info.get("PVP 跳过原因")
         activity_skip = info.get("活动跳过原因")
+        shop_skip = info.get(PAID_SHOP_SKIP_KEY) if not child_result else None
         cartridge_skip = info.get("卡带跳过原因") if not child_result else None
-        if info.get("PVP 结算休战") or cocktail_skip or activity_skip or cartridge_skip:
-            skip_reason = cartridge_skip or activity_skip or cocktail_skip or "赛季结算"
+        if (
+            info.get("PVP 结算休战")
+            or cocktail_skip
+            or activity_skip
+            or shop_skip
+            or cartridge_skip
+        ):
+            skip_reason = (
+                cartridge_skip or activity_skip or shop_skip or cocktail_skip or "赛季结算"
+            )
             ctx.skipped.append(child.config_key)
             battle_pending = cocktail_skip == BACKGROUND_PENDING_REASON
             self._skip_reasons[group.config_key] = {
                 "reason": ("cartridge" if cartridge_skip else
                            "activity" if activity_skip else
+                           "shop" if shop_skip else
                            "background" if battle_pending else
                            "cocktail" if cocktail_skip else "settlement"),
                 "minutes": None,
@@ -543,6 +563,8 @@ class DailyBatchTask(BaseTask):
             self.info_set("状态", "本轮跳过镜中之战，下次日常复查。")
         elif any(s.get("reason") == "activity" for s in self._skip_reasons.values()):
             self.info_set("状态", "其他日常已完成，每日活动未完成，等待复查。")
+        elif any(s.get("reason") == "shop" for s in self._skip_reasons.values()):
+            self.info_set("状态", "其他日常已完成，付费商店免费礼包未完成，等待复查。")
         else:
             self.info_set("状态", "一键完成日常完成。")
         executed_groups = sum(

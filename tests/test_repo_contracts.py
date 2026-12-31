@@ -234,6 +234,7 @@ class DebugRegistryTest(unittest.TestCase):
                 "装备分解与精炼",
                 "每周跑图",
                 "每日跑商",
+                "付费商店免费礼包",
                 "每日及每周奖励",
             ],
             visible_daily,
