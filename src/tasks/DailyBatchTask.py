@@ -90,11 +90,11 @@ DAILY_BATCH_CHILDREN = (
     DailyBatchChild("公会与小屋签到", DailyTask),
     DailyBatchChild("每日结算", DailySettlementTask,
                     follow_up=DailyBatchChild("镜中之战", PVPTask)),
-    DailyBatchChild(ACTIVITY_DAILY_NAME, ActivityDailyTask, default_enabled=False),
-    DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask, default_enabled=False),
+    DailyBatchChild(ACTIVITY_DAILY_NAME, ActivityDailyTask),
+    DailyBatchChild(EQUIPMENT_DAILY_NAME, EquipmentDailyTask),
     DailyBatchChild("跑图", MapCollectionTask),
     DailyBatchChild("跑商", MapTradeTask),
-    DailyBatchChild(PAID_SHOP_FREE_PACK_NAME, PaidShopFreePackTask, default_enabled=False),
+    DailyBatchChild(PAID_SHOP_FREE_PACK_NAME, PaidShopFreePackTask),
     DailyBatchChild("领取每日及每周奖励", MissionRewardTask),
 )
 

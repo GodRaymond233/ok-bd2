@@ -21,6 +21,7 @@ from src.tasks.paid_shop_vision import (
     PAID_SHOP_FREE_PACK_NAME,
     PAID_SHOP_FREE_PACK_OWNER,
     PAID_SHOP_SKIP_KEY,
+    SHOP_SIDEBAR_SLOTS,
     PaidShopScreen,
     costs_something,
     has_currency_mark,
@@ -107,6 +108,15 @@ class PaidShopVisionTest(unittest.TestCase):
         special = _make_screen([("特别礼包", 0.20, 0.04)])
         self.assertTrue(special.in_paid_shop)
         self.assertFalse(special.in_pack_section)
+        self.assertEqual(SHOP_SIDEBAR_SLOTS[1], special.sidebar_probe_order[0])
+
+        paid_diamond_shop = _make_screen([("付费钻石商店", 0.20, 0.046)])
+        self.assertTrue(paid_diamond_shop.in_paid_shop)
+        self.assertFalse(paid_diamond_shop.in_pack_section)
+        self.assertEqual(SHOP_SIDEBAR_SLOTS[2], paid_diamond_shop.sidebar_probe_order[0])
+
+        plain_shop = _make_screen([("商店", 0.20, 0.046)])
+        self.assertFalse(plain_shop.in_paid_shop)
 
         pack = _make_screen(
             [("礼包", 0.18, 0.04), ("常规礼包", 0.15, 0.20)],
@@ -597,6 +607,60 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
         # With an unresolved pending stage, skip key stays empty so batch does not silently skip.
         self.assertEqual("", task.info[PAID_SHOP_SKIP_KEY])
 
+    def test_open_pack_section_probes_slot3_first_when_paid_diamond_shop_active(self):
+        task = self._task()
+        landing = _make_screen([("付费钻石商店", 0.20, 0.046)])
+        pack_limited = _make_screen(
+            [("礼包", 0.153, 0.046), ("限时礼包", 0.150, 0.149), ("常规礼包", 0.149, 0.213)],
+            gray_texts=("常规礼包",),
+        )
+        state = {"view": landing}
+        clicks = []
+
+        def on_click(rx, ry, **_kw):
+            clicks.append((rx, ry))
+            if (rx, ry) == SHOP_SIDEBAR_SLOTS[2]:
+                state["view"] = pack_limited
+            return True
+
+        task.operate_click.side_effect = on_click
+        task._read_shop = Mock(side_effect=lambda: state["view"])
+        task._frame_confirms_home = Mock(return_value=False)
+
+        opened = task._open_pack_section(landing)
+        self.assertIs(pack_limited, opened)
+        self.assertEqual([SHOP_SIDEBAR_SLOTS[2]], clicks)
+
+    def test_open_pack_section_falls_back_from_slot2_to_slot3(self):
+        task = self._task()
+        landing = _make_screen([("特别礼包", 0.20, 0.046)])
+        other_tab = _make_screen([("推荐", 0.20, 0.046)])
+        pack_limited = _make_screen(
+            [("礼包", 0.153, 0.046), ("常规礼包", 0.149, 0.213)],
+            gray_texts=("常规礼包",),
+        )
+        state = {"view": landing}
+        clicks = []
+
+        def on_click(rx, ry, **_kw):
+            clicks.append((rx, ry))
+            if (rx, ry) == SHOP_SIDEBAR_SLOTS[1]:
+                state["view"] = other_tab
+            elif (rx, ry) == SHOP_SIDEBAR_SLOTS[2]:
+                state["view"] = pack_limited
+            return True
+
+        tick = [0.0]
+        task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+        task.operate_click.side_effect = on_click
+        task._read_shop = Mock(side_effect=lambda: state["view"])
+        task._frame_confirms_home = Mock(return_value=False)
+
+        with patch("src.tasks.PaidShopFreePackTask.monotonic", side_effect=lambda: tick[0]):
+            opened = task._open_pack_section(landing)
+        self.assertIs(pack_limited, opened)
+        self.assertEqual([SHOP_SIDEBAR_SLOTS[1], SHOP_SIDEBAR_SLOTS[2]], clicks)
+
     def test_eight_am_refresh_cycle_and_batch_skip_continuation(self):
         store = run_history.default_store()
         before_reset = datetime(2026, 12, 31, 7, 59, tzinfo=BEIJING_TZ).timestamp()
@@ -613,10 +677,25 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
         self.assertTrue(store.is_completed_today(PAID_SHOP_FREE_PACK_NAME, now=before_reset))
         self.assertFalse(store.is_completed_today(PAID_SHOP_FREE_PACK_NAME, now=after_reset))
 
-        # Verify DailyBatchTask continues to MissionRewardTask when paid shop fails safely at home,
-        # and stops when paid shop fails without returning home.
-        shop_child = next(c for c in DAILY_BATCH_CHILDREN if c.task_class is PaidShopFreePackTask)
-        self.assertFalse(shop_child.default_enabled)
+        # Verify DailyBatchTask enables activity, equipment and paid shop by default in fixed order,
+        # continues to MissionRewardTask when paid shop fails safely at home, and stops otherwise.
+        enabled_by_key = {child.config_key: child.default_enabled for child in DAILY_BATCH_CHILDREN}
+        self.assertTrue(enabled_by_key["每日活动"])
+        self.assertTrue(enabled_by_key["装备分解与精炼"])
+        self.assertTrue(enabled_by_key[PAID_SHOP_FREE_PACK_NAME])
+        self.assertEqual(
+            [
+                "公会与小屋签到",
+                "每日结算",
+                "每日活动",
+                "装备分解与精炼",
+                "跑图",
+                "跑商",
+                "付费商店免费礼包",
+                "领取每日及每周奖励",
+            ],
+            [child.config_key for child in DAILY_BATCH_CHILDREN],
+        )
         self.assertIs(DAILY_BATCH_CHILDREN[-1].task_class, MissionRewardTask)
 
         for at_home in (True, False):

@@ -35,8 +35,14 @@ HOME_PAY_SHOP_ICON_OFFSET_Y = 0.028
 # Paid shop chrome (calibrated from 1080p & 720p PC frames).
 SHOP_TITLE_ROI = (0.12, 0.01, 0.36, 0.10)
 SHOP_BACK_FALLBACK_POINT = (0.090, 0.046)
-# Second icon on the far-left category bar ("礼包").
-PACK_SECTION_ICON_POINT = (0.0912, 0.2290)
+# 左侧大类栏图标中心：常态「礼包」在第 2 格，存在「付费钻石商店」等限时大类时顺移至第 3 格。
+PACK_SECTION_ICON_POINT = (0.093, 0.223)
+SHOP_SIDEBAR_SLOTS = (
+    (0.093, 0.120),
+    (0.093, 0.223),
+    (0.093, 0.322),
+    (0.093, 0.427),
+)
 SHOP_SUBTAB_ROI = (0.095, 0.09, 0.265, 0.36)
 SHOP_GRID_ROI = (0.225, 0.120, 0.960, 0.925)
 SHOP_GRID_SCROLL_POINT = (0.59, 0.55)
@@ -209,10 +215,26 @@ def is_pack_section_title(text: str) -> bool:
     return any(run == "礼包" for run in han_runs)
 
 
+PAID_SHOP_TITLE_KEYWORDS = (
+    "礼包",
+    "付费商店",
+    "付费钻石商店",
+    "付费钻石特别商店",
+    "付费钻石",
+    "特别商店",
+    "钻石商店",
+    "推荐",
+    "通行证",
+    "月卡",
+    "服装",
+    "皮肤",
+)
+
+
 def is_any_shop_title(text: str) -> bool:
     """Return True when the top-left header belongs to the paid shop."""
     normalized = normalize_ocr_text(text)
-    return "礼包" in normalized or "付费商店" in normalized
+    return any(keyword in normalized for keyword in PAID_SHOP_TITLE_KEYWORDS)
 
 
 def parse_purchase_count(text: str) -> tuple[str, int, int] | None:
@@ -329,6 +351,15 @@ class PaidShopScreen:
     @cached_property
     def in_pack_section(self) -> bool:
         return any(is_pack_section_title(label.text) for label in self.header_labels)
+
+    @cached_property
+    def sidebar_probe_order(self) -> tuple[tuple[float, float], ...]:
+        """Return left-sidebar slots ordered by likelihood of opening ``礼包``."""
+        if "付费钻石" in self.header_text or "特别商店" in self.header_text:
+            order = (2, 1, 0, 3)
+        else:
+            order = (1, 2, 0, 3)
+        return tuple(SHOP_SIDEBAR_SLOTS[index] for index in order)
 
     @cached_property
     def regular_tab(self) -> tuple[bool, tuple[float, float]] | None:

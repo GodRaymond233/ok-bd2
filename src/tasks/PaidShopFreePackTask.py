@@ -14,7 +14,6 @@ from src.tasks.BaseBD2Task import BaseBD2Task
 from src.tasks.paid_shop_vision import (
     DIALOG_ROI,
     HOME_PAY_SHOP_LABEL_ROI,
-    PACK_SECTION_ICON_POINT,
     PAID_SHOP_CLAIM_STEP,
     PAID_SHOP_FREE_PACK_DESCRIPTION,
     PAID_SHOP_FREE_PACK_NAME,
@@ -190,20 +189,34 @@ class PaidShopFreePackTask(BaseBD2Task):
     def _open_pack_section(self, view: PaidShopScreen) -> PaidShopScreen | None:
         if view.in_pack_section and view.regular_tab is not None:
             return view
-        for attempt in range(1, NAV_ATTEMPTS + 1):
-            if not view.in_paid_shop:
+        if not view.in_paid_shop:
+            return None
+        candidates = view.sidebar_probe_order
+        for index, slot_point in enumerate(candidates, start=1):
+            if self._frame_confirms_home(view.frame, "付费商店大类切换"):
                 return None
-            self.info_set("当前阶段", f"切换礼包分类（{attempt}/{NAV_ATTEMPTS}）")
+            if view.dialog_state.kind != "none":
+                return None
+            self.info_set("当前阶段", f"切换礼包分类（槽位{index}/{len(candidates)}）")
+
+            def locate_slot(target=slot_point):
+                current = self._read_shop()
+                if current.dialog_state.kind != "none":
+                    return None
+                if self._frame_confirms_home(current.frame, "付费商店大类切换"):
+                    return None
+                return target
+
             if not self._click_with_unsent_retry(
-                lambda: PACK_SECTION_ICON_POINT if self._read_shop().in_paid_shop else None,
-                "切换付费商店礼包大类",
-                after_sleep=0.9,
+                locate_slot,
+                f"切换付费商店礼包大类（槽位{index}）",
+                after_sleep=0.8,
             ):
                 view = self._read_shop()
                 continue
             opened = self._wait_shop(
                 lambda v: v.in_pack_section and v.regular_tab is not None,
-                timeout=5.0,
+                timeout=3.0,
             )
             if opened is not None:
                 return opened
