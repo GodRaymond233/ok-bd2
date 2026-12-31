@@ -1464,6 +1464,16 @@ class ActivityFlowTest(unittest.TestCase):
                   ("返回", .8203, .935), ("重新挑战", .914, .935)]
         for changed, accepted in (
             (labels, True),
+            ([("IVICTORY", .7615, .0644), *labels[1:]], True),
+            ([("IVICTORY-", .7677, .0634), *labels[1:]], True),
+            ([("I VICTORY", .7615, .0644), *labels[1:]], True),
+            ([("lVICTORY", .7615, .0644), *labels[1:]], True),
+            ([("1VICTORY", .7615, .0644), *labels[1:]], True),
+            ([("|VICTORY", .7615, .0644), *labels[1:]], True),
+            ([("AVICTORY", .7615, .0644), *labels[1:]], False),
+            ([("IIVICTORY", .7615, .0644), *labels[1:]], False),
+            ([("VICTORY2", .7615, .0644), *labels[1:]], False),
+            ([("DEFEAT", .7615, .0644), *labels[1:]], False),
             ([*labels[:3], ("普通战斗10", .81, .18), *labels[4:]], True),
             ([labels[0], ("MISSION COMPLETED", .76, .135), *labels[3:]], True),
             ([labels[0], ("ISSIONCOMPLETED", .76, .135), *labels[3:]], True),
@@ -1477,6 +1487,82 @@ class ActivityFlowTest(unittest.TestCase):
         ):
             with self.subTest(labels=changed):
                 self.assertEqual(accepted, activity_screen(changed).advance_result is not None)
+
+    def test_victory_bar_prefix_returns_and_timeout_records_diagnostic_summary(self):
+        # BUG-20261231-02: decorative vertical bar beside VICTORY yields IVICTORY / IVICTORY-.
+        victory_frames = [
+            activity_screen((
+                ("IVICTORY", .7615, .0644),
+                ("MISSION COMPLETED", .7625, .1333),
+                ("普通战斗5", .8063, .1782),
+                ("0/5", .9203, .0514),
+                ("返回", .7620, .9329),
+                ("前往下一个战斗", .8562, .9329),
+            ), fill=180),
+            activity_screen((
+                ("IVICTORY-", .7677, .0634),
+                ("MISSION COMPLETED", .7630, .1333),
+                ("普通战斗5", .8057, .1773),
+                ("0/5", .9203, .0505),
+                ("返回", .7620, .9329),
+                ("前往下一个战斗", .8557, .9329),
+            ), fill=180),
+        ]
+        spent = activity_battle(NORMAL, 5, 0)
+        spent.quick_button = lambda: (True, (.58, .92))
+        evidence = dict(mode=NORMAL, stage=1, before=5, capacity=5, amount=5, advance=True)
+
+        with isolated_stage_history():
+            task = self.task()
+            tick, clicked, info = [0.0], [], {}
+            task.info_set.side_effect = info.__setitem__
+            task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+            frame_index = [0]
+
+            def read_ok():
+                if clicked:
+                    return spent
+                current = victory_frames[frame_index[0] % len(victory_frames)]
+                frame_index[0] += 1
+                return current
+
+            task._read_activity = read_ok
+            task.operate_click.side_effect = lambda *point, **_: clicked.append(point)
+            run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE, evidence=evidence)
+            with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                ok = task._wait_advance(evidence, CYCLE, step=ADVANCE_STEP)
+            self.assertTrue(ok)
+            self.assertEqual([(.7620, .9329)], clicked)
+            self.assertEqual("done", run_history.read_stage(task, ADVANCE_STEP)["state"])
+            self.assertNotIn("活动结算复核", info)
+
+        unrecognized = activity_screen((
+            ("AVICTORY", .7615, .0644),
+            ("MISSION COMPLETED", .7625, .1333),
+            ("普通战斗5", .8063, .1782),
+            ("0/5", .9203, .0514),
+            ("返回", .7620, .9329),
+            ("前往下一个战斗", .8562, .9329),
+        ), fill=180)
+        with isolated_stage_history():
+            task = self.task()
+            tick, clicked, info = [0.0], [], {}
+            task.info_set.side_effect = info.__setitem__
+            task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
+            task._read_activity = lambda: unrecognized
+            task.operate_click.side_effect = lambda *point, **_: clicked.append(point)
+            run_history.save_stage(task, ADVANCE_STEP, "pending", scope=CYCLE, evidence=evidence)
+            with patch("src.tasks.ActivityDailyTask.monotonic", side_effect=lambda: tick[0]):
+                returned = task._return_from_advance_result(
+                    victory_frames[0], evidence, CYCLE, ADVANCE_STEP, NORMAL,
+                    5, 5, 5, victory_frames[0].advance_result, None,
+                )
+            self.assertIsNone(returned)
+            self.assertEqual([], clicked)
+            self.assertEqual("pending", run_history.read_stage(task, ADVANCE_STEP)["state"])
+            self.assertIn("活动结算复核", info)
+            self.assertIn("avictory", info["活动结算复核"])
+            self.assertIn("ap=(0, 5)", info["活动结算复核"])
 
     def test_defeat_requires_centered_title_and_bright_paired_return_controls(self):
         labels = [("DEFEAT", .4984, .4616), ("返回", .4542, .9194),

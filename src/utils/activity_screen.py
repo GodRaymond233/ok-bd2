@@ -28,6 +28,8 @@ FREE_AP_SWITCH = (0.650, 0.351)
 MENU_BACK_POINT = (0.090, 0.046)
 BATTLE_BACK_POINT = (0.087, 0.045)
 RESULT_FOOTER = (0.38, 0.85, 0.62, 0.98)
+# 胜利标题左侧竖直装饰条在亮/灰底地图上易被 PP-OCRv6 连框读成前导 I/l/1。
+VICTORY_TITLE_PATTERN = r"[il1]?victory"
 DEFEAT_TITLE = (0.35, 0.36, 0.65, 0.58)
 DEFEAT_BACK = (0.36, 0.87, 0.53, 0.97)
 DEFEAT_RETRY = (0.48, 0.87, 0.65, 0.97)
@@ -315,9 +317,14 @@ class ActivityScreen:
     def advance_result(self):
         if self.advancing:
             return None
-        victories = [point for text, point in self.labels
-                     if .68 < point[0] < .86 and .02 < point[1] < .12
-                     and re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", text) == "victory"]
+        victories = [
+            point for text, point in self.labels
+            if .68 < point[0] < .86 and .02 < point[1] < .12
+            and re.fullmatch(
+                VICTORY_TITLE_PATTERN,
+                re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", text),
+            )
+        ]
         stage, _ = self.find(r"(普通战斗|挑战战斗)([1-9]|1[0-5])", (.70, .14, .89, .23))
         mission_labels = sorted(
             ((re.sub(r"^[^a-z]+|[^a-z]+$", "", text), point)

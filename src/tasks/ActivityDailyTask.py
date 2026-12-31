@@ -16,6 +16,7 @@ from src.utils.activity_screen import (
     AP_COUNTER,
     DEFEAT_FALLBACK_RETRY,
     DEFEAT_FALLBACK_TITLE,
+    DEFEAT_TITLE,
     FREE_AP_SWITCH,
     HOME_BANNER_ROI,
     MODES,
@@ -825,9 +826,34 @@ class ActivityDailyTask(BaseBD2Task):
             self._stop("活动胜利关卡与上次推关记录不符，扣款仍待核对")
             return None
         result_ap = result_ap_since = None
+        last_diag = ""
+
+        def describe_candidate(candidate, cand_result, back, balance):
+            labels = getattr(candidate, "labels", ())
+            if defeat_back:
+                left, top, right, bottom = DEFEAT_TITLE
+                roi_labels = [
+                    text for text, (x, y) in labels
+                    if left < x < right and top < y < bottom
+                ][:6]
+            else:
+                roi_labels = [
+                    text for text, (x, y) in labels
+                    if 0.68 < x < 0.88 and 0.02 < y < 0.24
+                ][:6]
+            ap_text = balance if back else getattr(candidate, "ap", None)
+            parts = [
+                f"result={cand_result[0] if cand_result else None}",
+                f"back={'ok' if back else None}",
+                f"ap={ap_text}",
+                f"stage={getattr(candidate, 'stage_page', None)}",
+            ]
+            if not back and roi_labels:
+                parts.append(f"labels={roi_labels}")
+            return ", ".join(parts)
 
         def result_return(candidate):
-            nonlocal result_ap, result_ap_since
+            nonlocal result_ap, result_ap_since, last_diag
             cand_result = candidate.advance_result
             if defeat_back:
                 back = getattr(candidate, "advance_defeat", None)
@@ -836,6 +862,7 @@ class ActivityDailyTask(BaseBD2Task):
             else:
                 back = None
             balance = self._ap(candidate) if back else None
+            last_diag = describe_candidate(candidate, cand_result, back, balance)
             if (not balance or balance[1] != capacity
                     or not before - amount <= balance[0] <= before):
                 result_ap = result_ap_since = None
@@ -858,6 +885,9 @@ class ActivityDailyTask(BaseBD2Task):
             settle=0.0, budget=20.0, unknown_limit=20.0,
         )
         if returned is None:
+            if last_diag:
+                self.info_set("活动结算复核", last_diag)
+                self.log_warning(f"活动{outcome}页返回复核：{last_diag}")
             self._stop(f"活动{outcome}页免费AP或返回列表未确认，扣款仍待核对")
             return None
         return returned

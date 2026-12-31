@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from src.interaction.BD2Interaction import (
     InputTargetChanged,
     UnsentInputRetry,
 )
+from src.tasks import run_history
 from src.tasks.BaseBD2Task import (
     SCENE_HOME_MAX_CLICKS,
     TEMPLATE_DIR,
@@ -152,6 +154,14 @@ class SceneFixedHomePointTest(unittest.TestCase):
 
 
 class ReturnHomeTest(unittest.TestCase):
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        store = run_history.RunHistoryStore(Path(temp_dir.name) / "runs")
+        patcher = patch.object(run_history, "default_store", return_value=store)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_activity_exit_rejects_a_different_list_and_waits_for_home_without_more_clicks(self):
         unknown = (False, False)
         for home in (False, True):
