@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from src.interaction.BD2Interaction import InputTargetChanged
@@ -21,16 +22,21 @@ from src.tasks.paid_shop_vision import (
     PAID_SHOP_FREE_PACK_NAME,
     PAID_SHOP_FREE_PACK_OWNER,
     PAID_SHOP_SKIP_KEY,
-    SHOP_SIDEBAR_SLOTS,
+    PAID_SHOP_TEMPLATE_DIR,
+    SIDEBAR_PACK_SELECTED_FILE,
+    SIDEBAR_PACK_UNSELECTED_FILE,
+    SIDEBAR_SPECIAL_PACK_FILE,
     PaidShopScreen,
     costs_something,
+    find_pack_section_icon,
     has_currency_mark,
     is_free_pack_title,
-    is_pack_section_title,
     parse_purchase_count,
 )
 from src.tasks.PaidShopFreePackTask import PaidShopFreePackTask
 from src.utils.beijing_time import BEIJING_TZ
+from src.utils.image_utils import read_template_image, resize_template
+from src.utils.template_resolution import offline_template_scale
 
 
 def _make_boxes(items, width=1920, height=1080):
@@ -51,6 +57,28 @@ def _make_boxes(items, width=1920, height=1080):
     return boxes
 
 
+def _paste_sidebar_icon(
+    frame: np.ndarray,
+    template_file: str,
+    center: tuple[float, float],
+    *,
+    red_dot: bool = False,
+) -> None:
+    image = read_template_image(PAID_SHOP_TEMPLATE_DIR / template_file)
+    assert image is not None, f"missing template {template_file}"
+    height, width = frame.shape[:2]
+    scale = offline_template_scale(f"paid_shop/{template_file}", width, height)
+    scaled = resize_template(image[:, :, :3], scale)
+    th, tw = scaled.shape[:2]
+    cx, cy = round(center[0] * width), round(center[1] * height)
+    x0, y0 = cx - tw // 2, cy - th // 2
+    frame[y0 : y0 + th, x0 : x0 + tw] = scaled
+    if red_dot:
+        dot_x = x0 + round(tw * 0.80)
+        dot_y = y0 + round(th * 0.16)
+        cv2.circle(frame, (dot_x, dot_y), max(2, round(6 * scale)), (30, 30, 235), -1)
+
+
 def _make_screen(
     items,
     *,
@@ -59,8 +87,21 @@ def _make_screen(
     bg=40,
     bright_texts=(),
     gray_texts=(),
+    sidebar_pack: tuple[float, float] | None = None,
+    sidebar_pack_selected: bool = False,
+    sidebar_special: tuple[float, float] | None = None,
+    sidebar_red_dot: bool = False,
 ):
     frame = np.full((height, width, 3), bg, dtype=np.uint8)
+    if sidebar_special is not None:
+        _paste_sidebar_icon(frame, SIDEBAR_SPECIAL_PACK_FILE, sidebar_special)
+    if sidebar_pack is not None:
+        tpl_name = (
+            SIDEBAR_PACK_SELECTED_FILE
+            if sidebar_pack_selected
+            else SIDEBAR_PACK_UNSELECTED_FILE
+        )
+        _paste_sidebar_icon(frame, tpl_name, sidebar_pack, red_dot=sidebar_red_dot)
     boxes = _make_boxes(items, width=width, height=height)
     bright_set = set(bright_texts)
     gray_set = set(gray_texts)
@@ -98,38 +139,70 @@ class PaidShopVisionTest(unittest.TestCase):
         reversed_order = _make_screen([("付费商店", 0.50, 0.945), ("商店", 0.58, 0.945)])
         self.assertIsNone(reversed_order.home_pay_shop_point)
 
-    def test_section_title_distinguishes_pack_from_special_and_limited(self):
-        self.assertTrue(is_pack_section_title("礼包"))
-        self.assertTrue(is_pack_section_title("G 礼包"))
-        self.assertFalse(is_pack_section_title("特别礼包"))
-        self.assertFalse(is_pack_section_title("限时礼包"))
-        self.assertFalse(is_pack_section_title("月度礼包"))
+    def test_sidebar_icon_identifies_paid_shop_and_pack_slot_without_header_text(self):
+        for size in ((1280, 720), (1920, 1080), (2560, 1440)):
+            for selected, red_dot in ((False, False), (False, True), (True, False), (True, True)):
+                with self.subTest(size=size, selected=selected, red_dot=red_dot):
+                    screen = _make_screen(
+                        [("任意限时促销标题", 0.20, 0.046)],
+                        width=size[0],
+                        height=size[1],
+                        sidebar_special=(0.093, 0.222),
+                        sidebar_pack=(0.093, 0.320),
+                        sidebar_pack_selected=selected,
+                        sidebar_red_dot=red_dot,
+                    )
+                    self.assertTrue(screen.in_paid_shop)
+                    self.assertFalse(screen.in_pack_section)
+                    point = screen.pack_section_icon_point
+                    self.assertIsNotNone(point)
+                    self.assertAlmostEqual(0.093, point[0], delta=0.005)
+                    self.assertAlmostEqual(0.320, point[1], delta=0.006)
 
-        special = _make_screen([("特别礼包", 0.20, 0.04)])
-        self.assertTrue(special.in_paid_shop)
-        self.assertFalse(special.in_pack_section)
-        self.assertEqual(SHOP_SIDEBAR_SLOTS[1], special.sidebar_probe_order[0])
+        # Without a limited-time tab ahead of it, 礼包 shifts to slot #2 and still matches directly.
+        slot2 = _make_screen(
+            [],
+            sidebar_special=(0.091, 0.142),
+            sidebar_pack=(0.091, 0.227),
+        )
+        self.assertTrue(slot2.in_paid_shop)
+        self.assertIsNotNone(slot2.pack_section_icon_point)
+        self.assertAlmostEqual(0.227, slot2.pack_section_icon_point[1], delta=0.006)
 
-        paid_diamond_shop = _make_screen([("付费钻石商店", 0.20, 0.046)])
-        self.assertTrue(paid_diamond_shop.in_paid_shop)
-        self.assertFalse(paid_diamond_shop.in_pack_section)
-        self.assertEqual(SHOP_SIDEBAR_SLOTS[2], paid_diamond_shop.sidebar_probe_order[0])
+        # Competitor 特别礼包 icon alone or text headers without sidebar icon must never match.
+        special_only = _make_screen(
+            [("付费钻石商店", 0.20, 0.046)],
+            sidebar_special=(0.093, 0.222),
+        )
+        self.assertIsNone(special_only.pack_section_icon_point)
+        self.assertFalse(special_only.in_paid_shop)
 
-        plain_shop = _make_screen([("商店", 0.20, 0.046)])
-        self.assertFalse(plain_shop.in_paid_shop)
+        header_only = _make_screen([("礼包", 0.18, 0.04), ("常规礼包", 0.15, 0.20)])
+        self.assertFalse(header_only.in_paid_shop)
+        self.assertFalse(header_only.in_pack_section)
+
+        # Same icon placed outside the far-left vertical strip must be ignored.
+        outside_strip = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+        _paste_sidebar_icon(outside_strip, SIDEBAR_PACK_UNSELECTED_FILE, (0.50, 0.32))
+        self.assertIsNone(find_pack_section_icon(outside_strip))
 
         pack = _make_screen(
-            [("礼包", 0.18, 0.04), ("常规礼包", 0.15, 0.20)],
+            [("常规礼包", 0.15, 0.20)],
             bright_texts=("常规礼包",),
+            sidebar_pack=(0.093, 0.320),
+            sidebar_pack_selected=True,
         )
         self.assertTrue(pack.in_paid_shop)
         self.assertTrue(pack.in_pack_section)
         self.assertTrue(pack.on_regular_pack_page)
 
         unselected = _make_screen(
-            [("礼包", 0.18, 0.04), ("常规礼包", 0.15, 0.20)],
+            [("常规礼包", 0.15, 0.20)],
             gray_texts=("常规礼包",),
+            sidebar_pack=(0.093, 0.320),
+            sidebar_pack_selected=True,
         )
+        self.assertTrue(unselected.in_pack_section)
         self.assertFalse(unselected.on_regular_pack_page)
 
     def test_free_pack_title_and_count_reject_paid_copy(self):
@@ -383,7 +456,12 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
             items.append(("免费", cx, 0.42))
             if active:
                 bright.append("免费")
-        screen = _make_screen(items, bright_texts=tuple(bright))
+        screen = _make_screen(
+            items,
+            bright_texts=tuple(bright),
+            sidebar_pack=(0.093, 0.320),
+            sidebar_pack_selected=True,
+        )
         # Ensure inactive "免费" boxes stay dimmed if both active and inactive exist.
         for box in screen.labels:
             if box.text == "免费":
@@ -485,8 +563,10 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
     def test_blank_unrendered_page_never_marks_complete(self):
         task = self._task()
         blank = _make_screen(
-            [("礼包", 0.18, 0.04), ("常规礼包", 0.15, 0.20)],
+            [("常规礼包", 0.15, 0.20)],
             bright_texts=("常规礼包",),
+            sidebar_pack=(0.093, 0.320),
+            sidebar_pack_selected=True,
         )
         task._read_shop = Mock(return_value=blank)
         task.capture_frame = Mock(return_value=blank.frame)
@@ -607,59 +687,41 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
         # With an unresolved pending stage, skip key stays empty so batch does not silently skip.
         self.assertEqual("", task.info[PAID_SHOP_SKIP_KEY])
 
-    def test_open_pack_section_probes_slot3_first_when_paid_diamond_shop_active(self):
-        task = self._task()
-        landing = _make_screen([("付费钻石商店", 0.20, 0.046)])
-        pack_limited = _make_screen(
-            [("礼包", 0.153, 0.046), ("限时礼包", 0.150, 0.149), ("常规礼包", 0.149, 0.213)],
-            gray_texts=("常规礼包",),
-        )
-        state = {"view": landing}
-        clicks = []
+    def test_open_pack_section_clicks_detected_sidebar_icon_regardless_of_slot_or_title(self):
+        for slot_y in (0.227, 0.320):
+            with self.subTest(slot_y=slot_y):
+                task = self._task()
+                landing = _make_screen(
+                    [],
+                    sidebar_special=(0.093, slot_y - 0.10),
+                    sidebar_pack=(0.093, slot_y),
+                    sidebar_red_dot=True,
+                )
+                pack_limited = _make_screen(
+                    [("限时礼包", 0.150, 0.149), ("常规礼包", 0.149, 0.213)],
+                    gray_texts=("常规礼包",),
+                    sidebar_special=(0.093, slot_y - 0.10),
+                    sidebar_pack=(0.093, slot_y),
+                    sidebar_pack_selected=True,
+                )
+                state = {"view": landing}
+                clicks = []
 
-        def on_click(rx, ry, **_kw):
-            clicks.append((rx, ry))
-            if (rx, ry) == SHOP_SIDEBAR_SLOTS[2]:
-                state["view"] = pack_limited
-            return True
+                def on_click(rx, ry, **_kw):
+                    clicks.append((rx, ry))
+                    if abs(rx - 0.093) < 0.01 and abs(ry - slot_y) < 0.01:
+                        state["view"] = pack_limited
+                    return True
 
-        task.operate_click.side_effect = on_click
-        task._read_shop = Mock(side_effect=lambda: state["view"])
-        task._frame_confirms_home = Mock(return_value=False)
+                task.operate_click.side_effect = on_click
+                task._read_shop = Mock(side_effect=lambda: state["view"])
+                task._frame_confirms_home = Mock(return_value=False)
 
-        opened = task._open_pack_section(landing)
-        self.assertIs(pack_limited, opened)
-        self.assertEqual([SHOP_SIDEBAR_SLOTS[2]], clicks)
-
-    def test_open_pack_section_falls_back_from_slot2_to_slot3(self):
-        task = self._task()
-        landing = _make_screen([("特别礼包", 0.20, 0.046)])
-        other_tab = _make_screen([("推荐", 0.20, 0.046)])
-        pack_limited = _make_screen(
-            [("礼包", 0.153, 0.046), ("常规礼包", 0.149, 0.213)],
-            gray_texts=("常规礼包",),
-        )
-        state = {"view": landing}
-        clicks = []
-
-        def on_click(rx, ry, **_kw):
-            clicks.append((rx, ry))
-            if (rx, ry) == SHOP_SIDEBAR_SLOTS[1]:
-                state["view"] = other_tab
-            elif (rx, ry) == SHOP_SIDEBAR_SLOTS[2]:
-                state["view"] = pack_limited
-            return True
-
-        tick = [0.0]
-        task.sleep = lambda delay: tick.__setitem__(0, tick[0] + delay)
-        task.operate_click.side_effect = on_click
-        task._read_shop = Mock(side_effect=lambda: state["view"])
-        task._frame_confirms_home = Mock(return_value=False)
-
-        with patch("src.tasks.PaidShopFreePackTask.monotonic", side_effect=lambda: tick[0]):
-            opened = task._open_pack_section(landing)
-        self.assertIs(pack_limited, opened)
-        self.assertEqual([SHOP_SIDEBAR_SLOTS[1], SHOP_SIDEBAR_SLOTS[2]], clicks)
+                opened = task._open_pack_section(landing)
+                self.assertIs(pack_limited, opened)
+                self.assertEqual(1, len(clicks))
+                self.assertAlmostEqual(0.093, clicks[0][0], delta=0.005)
+                self.assertAlmostEqual(slot_y, clicks[0][1], delta=0.006)
 
     def test_eight_am_refresh_cycle_and_batch_skip_continuation(self):
         store = run_history.default_store()

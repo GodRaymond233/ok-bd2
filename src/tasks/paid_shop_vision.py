@@ -11,13 +11,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from src.utils.image_utils import crop_relative
+from src.utils.image_utils import (
+    crop_relative,
+    read_template_image,
+    relative_roi_frame,
+    resize_mask,
+    resize_template,
+    to_gray,
+)
 from src.utils.ocr_utils import normalize_ocr_text, ocr_box_geometry
+from src.utils.template_resolution import offline_template_scale
 
 PAID_SHOP_FREE_PACK_NAME = "付费商店免费礼包"
 PAID_SHOP_FREE_PACK_OWNER = "PaidShopFreePackTask"
@@ -33,16 +42,22 @@ HOME_PAY_SHOP_LABEL_ROI = (0.46, 0.90, 0.72, 0.99)
 HOME_PAY_SHOP_ICON_OFFSET_Y = 0.028
 
 # Paid shop chrome (calibrated from 1080p & 720p PC frames).
-SHOP_TITLE_ROI = (0.12, 0.01, 0.36, 0.10)
 SHOP_BACK_FALLBACK_POINT = (0.090, 0.046)
-# 左侧大类栏图标中心：常态「礼包」在第 2 格，存在「付费钻石商店」等限时大类时顺移至第 3 格。
-PACK_SECTION_ICON_POINT = (0.093, 0.223)
-SHOP_SIDEBAR_SLOTS = (
-    (0.093, 0.120),
-    (0.093, 0.223),
-    (0.093, 0.322),
-    (0.093, 0.427),
+# 仅在最左侧大类竖条中查找「礼包」图标（同时作为付费商店确认信号与点击目标），
+# 不依赖顶部随时可能变动的活动/促销大类标题文字。
+SHOP_SIDEBAR_ROI = (0.050, 0.070, 0.145, 0.720)
+PAID_SHOP_TEMPLATE_DIR = (
+    Path(__file__).resolve().parents[2]
+    / "recognition-assets"
+    / "template-assets"
+    / "paid_shop"
 )
+SIDEBAR_PACK_UNSELECTED_FILE = "sidebar_pack_unselected.png"
+SIDEBAR_PACK_SELECTED_FILE = "sidebar_pack_selected.png"
+SIDEBAR_SPECIAL_PACK_FILE = "sidebar_special_pack.png"
+SIDEBAR_ICON_MIN_SCORE = 0.80
+SIDEBAR_ICON_MIN_MARGIN = 0.03
+SIDEBAR_COMPETITOR_RADIUS_1080 = 6.0
 SHOP_SUBTAB_ROI = (0.095, 0.09, 0.265, 0.36)
 SHOP_GRID_ROI = (0.225, 0.120, 0.960, 0.925)
 SHOP_GRID_SCROLL_POINT = (0.59, 0.55)
@@ -209,32 +224,163 @@ def is_free_pack_title(text: str) -> bool:
     return bool(FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalized))
 
 
-def is_pack_section_title(text: str) -> bool:
-    """Return True only when the top-left section title is exactly ``礼包``."""
-    han_runs = re.findall(r"[\u4e00-\u9fff]+", normalize_ocr_text(text))
-    return any(run == "礼包" for run in han_runs)
+def _load_masked_template(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    image = read_template_image(path)
+    if image is None or image.size == 0:
+        return None
+    gray = to_gray(image)
+    if image.ndim == 3 and image.shape[2] >= 4:
+        mask = np.where(image[:, :, 3] > 0, 255, 0).astype(np.uint8)
+    else:
+        mask = np.full(gray.shape[:2], 255, dtype=np.uint8)
+    return gray, mask
 
 
-PAID_SHOP_TITLE_KEYWORDS = (
-    "礼包",
-    "付费商店",
-    "付费钻石商店",
-    "付费钻石特别商店",
-    "付费钻石",
-    "特别商店",
-    "钻石商店",
-    "推荐",
-    "通行证",
-    "月卡",
-    "服装",
-    "皮肤",
-)
+@lru_cache(maxsize=1)
+def _sidebar_templates() -> (
+    tuple[
+        tuple[np.ndarray, np.ndarray],
+        tuple[np.ndarray, np.ndarray],
+        tuple[np.ndarray, np.ndarray],
+    ]
+    | None
+):
+    loaded = [
+        _load_masked_template(PAID_SHOP_TEMPLATE_DIR / name)
+        for name in (
+            SIDEBAR_PACK_UNSELECTED_FILE,
+            SIDEBAR_PACK_SELECTED_FILE,
+            SIDEBAR_SPECIAL_PACK_FILE,
+        )
+    ]
+    if any(item is None for item in loaded):
+        return None
+    return loaded[0], loaded[1], loaded[2]  # type: ignore[return-value]
 
 
-def is_any_shop_title(text: str) -> bool:
-    """Return True when the top-left header belongs to the paid shop."""
-    normalized = normalize_ocr_text(text)
-    return any(keyword in normalized for keyword in PAID_SHOP_TITLE_KEYWORDS)
+def _masked_ncc(
+    search: np.ndarray,
+    template: np.ndarray,
+    mask: np.ndarray,
+) -> np.ndarray:
+    """Compute finite-safe zero-mean masked normalized cross-correlation."""
+    out_h = search.shape[0] - template.shape[0] + 1
+    out_w = search.shape[1] - template.shape[1] + 1
+    if out_h <= 0 or out_w <= 0:
+        return np.empty((0, 0), dtype=np.float32)
+
+    img = search.astype(np.float32, copy=False)
+    tpl = template.astype(np.float32, copy=False)
+    weights = (mask > 0).astype(np.float32)
+    count = float(weights.sum())
+    if count < 2.0:
+        return np.full((out_h, out_w), -1.0, dtype=np.float32)
+
+    tpl_mean = float((tpl * weights).sum() / count)
+    tpl_zero = (tpl - tpl_mean) * weights
+    tpl_norm = float(np.sqrt((tpl_zero * tpl_zero).sum()))
+    if tpl_norm <= 1e-5:
+        return np.full((out_h, out_w), -1.0, dtype=np.float32)
+
+    numerator = cv2.matchTemplate(img, tpl_zero, cv2.TM_CCORR)
+    sum_img = cv2.matchTemplate(img, weights, cv2.TM_CCORR)
+    sum_img_sq = cv2.matchTemplate(img * img, weights, cv2.TM_CCORR)
+    variance = np.maximum(0.0, sum_img_sq - (sum_img * sum_img) / count)
+    denominator = np.sqrt(variance) * tpl_norm
+
+    response = np.full_like(numerator, -1.0)
+    valid = denominator > 1e-4
+    response[valid] = numerator[valid] / denominator[valid]
+    return np.clip(response, -1.0, 1.0)
+
+
+def find_pack_section_icon(
+    frame: np.ndarray,
+    *,
+    min_score: float = SIDEBAR_ICON_MIN_SCORE,
+    min_margin: float = SIDEBAR_ICON_MIN_MARGIN,
+) -> tuple[float, float] | None:
+    """Locate the ``礼包`` icon strictly within the left sidebar vertical strip.
+
+    Top-right notification dots are masked out via the template alpha channel,
+    and every peak must beat the neighbouring ``特别礼包`` (shooting-star gift)
+    competitor template within a small local window so the two gift-box icons
+    are never confused regardless of selection state or slot index.
+    """
+    if frame is None or frame.size == 0:
+        return None
+    templates = _sidebar_templates()
+    if templates is None:
+        return None
+
+    height, width = frame.shape[:2]
+    scale = offline_template_scale(
+        f"paid_shop/{SIDEBAR_PACK_UNSELECTED_FILE}", width, height
+    )
+    if scale < 0.25:
+        return None
+
+    left, top, strip = relative_roi_frame(frame, SHOP_SIDEBAR_ROI)
+    if strip.size == 0:
+        return None
+    strip_gray = to_gray(strip)
+
+    (pack_u, mask_u), (pack_s, mask_s), (special_u, mask_sp) = templates
+    s_pack_u = resize_template(pack_u, scale)
+    s_pack_s = resize_template(pack_s, scale)
+    s_special = resize_template(special_u, scale)
+    s_mask_u = resize_mask(mask_u, scale)
+    s_mask_s = resize_mask(mask_s, scale)
+    s_mask_sp = resize_mask(mask_sp, scale)
+    if s_mask_u is None or s_mask_s is None or s_mask_sp is None:
+        return None
+
+    th, tw = s_pack_u.shape[:2]
+    if (
+        th < 8
+        or tw < 8
+        or strip_gray.shape[0] < th
+        or strip_gray.shape[1] < tw
+        or s_pack_s.shape[:2] != (th, tw)
+        or s_special.shape[:2] != (th, tw)
+    ):
+        return None
+
+    pack_map = np.maximum(
+        _masked_ncc(strip_gray, s_pack_u, s_mask_u),
+        _masked_ncc(strip_gray, s_pack_s, s_mask_s),
+    )
+    competitor_map = _masked_ncc(strip_gray, s_special, s_mask_sp)
+    if pack_map.size == 0 or competitor_map.shape != pack_map.shape:
+        return None
+
+    working = pack_map.copy()
+    suppress_y = max(4, th // 2)
+    suppress_x = max(4, tw // 2)
+    comp_radius = max(2, round(SIDEBAR_COMPETITOR_RADIUS_1080 * scale))
+    best: tuple[float, float, tuple[float, float]] | None = None
+
+    for _ in range(8):
+        _, score, _, location = cv2.minMaxLoc(working)
+        if score < min_score:
+            break
+        px, py = int(location[0]), int(location[1])
+        ly0 = max(0, py - comp_radius)
+        ly1 = min(competitor_map.shape[0], py + comp_radius + 1)
+        lx0 = max(0, px - comp_radius)
+        lx1 = min(competitor_map.shape[1], px + comp_radius + 1)
+        competitor = float(competitor_map[ly0:ly1, lx0:lx1].max())
+        margin = float(score) - competitor
+        if margin >= min_margin:
+            center = ((left + px + tw / 2.0) / width, (top + py + th / 2.0) / height)
+            if best is None or (float(score), margin) > (best[0], best[1]):
+                best = (float(score), margin, center)
+        working[
+            max(0, py - suppress_y) : min(working.shape[0], py + suppress_y + 1),
+            max(0, px - suppress_x) : min(working.shape[1], px + suppress_x + 1),
+        ] = -1.0
+
+    return best[2] if best is not None else None
 
 
 def parse_purchase_count(text: str) -> tuple[str, int, int] | None:
@@ -337,29 +483,17 @@ class PaidShopScreen:
         return (target.center[0], max(0.88, target.center[1] - HOME_PAY_SHOP_ICON_OFFSET_Y))
 
     @cached_property
-    def header_labels(self) -> tuple[OcrLabel, ...]:
-        return tuple(self.labels_in(SHOP_TITLE_ROI))
-
-    @cached_property
-    def header_text(self) -> str:
-        return " ".join(label.text for label in self.header_labels)
+    def pack_section_icon_point(self) -> tuple[float, float] | None:
+        """Locate the ``礼包`` icon in the far-left vertical sidebar strip."""
+        return find_pack_section_icon(self.frame)
 
     @cached_property
     def in_paid_shop(self) -> bool:
-        return any(is_any_shop_title(label.text) for label in self.header_labels)
+        return self.pack_section_icon_point is not None
 
     @cached_property
     def in_pack_section(self) -> bool:
-        return any(is_pack_section_title(label.text) for label in self.header_labels)
-
-    @cached_property
-    def sidebar_probe_order(self) -> tuple[tuple[float, float], ...]:
-        """Return left-sidebar slots ordered by likelihood of opening ``礼包``."""
-        if "付费钻石" in self.header_text or "特别商店" in self.header_text:
-            order = (2, 1, 0, 3)
-        else:
-            order = (1, 2, 0, 3)
-        return tuple(SHOP_SIDEBAR_SLOTS[index] for index in order)
+        return self.in_paid_shop and self.regular_tab is not None
 
     @cached_property
     def regular_tab(self) -> tuple[bool, tuple[float, float]] | None:

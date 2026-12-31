@@ -187,37 +187,37 @@ class PaidShopFreePackTask(BaseBD2Task):
         return None
 
     def _open_pack_section(self, view: PaidShopScreen) -> PaidShopScreen | None:
-        if view.in_pack_section and view.regular_tab is not None:
+        if view.in_pack_section:
             return view
         if not view.in_paid_shop:
             return None
-        candidates = view.sidebar_probe_order
-        for index, slot_point in enumerate(candidates, start=1):
+        for attempt in range(1, NAV_ATTEMPTS + 1):
+            if view.in_pack_section:
+                return view
             if self._frame_confirms_home(view.frame, "付费商店大类切换"):
                 return None
             if view.dialog_state.kind != "none":
                 return None
-            self.info_set("当前阶段", f"切换礼包分类（槽位{index}/{len(candidates)}）")
+            if view.pack_section_icon_point is None:
+                return None
+            self.info_set("当前阶段", f"切换礼包分类（{attempt}/{NAV_ATTEMPTS}）")
 
-            def locate_slot(target=slot_point):
+            def locate_pack_icon():
                 current = self._read_shop()
                 if current.dialog_state.kind != "none":
                     return None
                 if self._frame_confirms_home(current.frame, "付费商店大类切换"):
                     return None
-                return target
+                return current.pack_section_icon_point
 
             if not self._click_with_unsent_retry(
-                locate_slot,
-                f"切换付费商店礼包大类（槽位{index}）",
-                after_sleep=0.8,
+                locate_pack_icon,
+                "切换付费商店礼包大类",
+                after_sleep=0.9,
             ):
                 view = self._read_shop()
                 continue
-            opened = self._wait_shop(
-                lambda v: v.in_pack_section and v.regular_tab is not None,
-                timeout=3.0,
-            )
+            opened = self._wait_shop(lambda v: v.in_pack_section, timeout=5.0)
             if opened is not None:
                 return opened
             view = self._read_shop()
