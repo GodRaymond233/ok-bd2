@@ -18,6 +18,7 @@ from src.tasks.task_vision_mixin import (
 from src.tasks.task_vision_mixin import (
     TaskVisionMixin,
 )
+from src.utils.image_utils import crop_relative
 from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +48,8 @@ DOWNLOAD_PROGRESS_PATTERN = re.compile(
 )
 TITLE_VERSION_ROI = (0.0, 0.0, 0.40, 0.12)
 TITLE_LOGO_ROI = (0.50, 0.25, 0.95, 0.50)
+AGE_NOTICE_ROI = (0.36, 0.47, 0.64, 0.64)
+AGE_REMINDER = "请在游戏「确认年龄」窗口手动填写出生日期并点击「确认」，完成后将自动继续登录。"
 TITLE_VERSION_PATTERN = re.compile(r"v\d+\.\d+\.\d+", re.IGNORECASE)
 
 
@@ -277,6 +280,8 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
 
         self._window_unstable_since = None
         self._window_unstable_warned = False
+        if self._wait_for_age_confirmation(frame):
+            return False
         now = monotonic()
         signals = self._read_home_confirmation_signals(frame, "登录主页")
         confirmed, hits, brightness, gacha = signals
@@ -339,6 +344,45 @@ class AutoLoginTask(TaskVisionMixin, BaseBD2Task):
         elif not self._escape_news_page(frame) and not self._news_page_back_exhausted:
             if not self._maybe_return_home(frame):
                 self._set_stage("等待主页")
+        return False
+
+    def _age_notice_visible(self, frame) -> bool:
+        # Check the three light fields visually. Only OCR the instructions below them.
+        for x in (0.405, 0.488, 0.571):
+            field = crop_relative(frame, (x - .028, .38, x + .028, .46))
+            if not field.size or (field.min(axis=2) > 180).mean() < .06:
+                return False
+        boxes = self._bd2_ocr_boxes(crop_relative(frame, AGE_NOTICE_ROI), "年龄确认说明")
+        text = normalize_ocr_text("".join(box.name for box in boxes))
+        verification = "年龄验证" in text or "未满19周岁" in text
+        if self._state in ("waiting_age", "age_recheck"):
+            # A partial read during editing is enough to keep waiting. A blank
+            # reading on a bright loading screen should still allow recovery.
+            if not text:
+                return crop_relative(frame, AGE_NOTICE_ROI).mean() < 120
+            return "出生日期" in text or verification
+        return "出生日期" in text and verification
+
+    def _wait_for_age_confirmation(self, frame) -> bool:
+        if self._age_notice_visible(frame):
+            if self._state not in ("waiting_age", "age_recheck"):
+                self._touch_candidate = None
+                self._home_bright_since = None
+                self._login_clicked_at = None
+                if scene := getattr(self.executor, "scene", None):
+                    scene.record_home(False)
+                self.log_warning(f"自动登录：{AGE_REMINDER}", notify=True)
+            self._state = "waiting_age"
+            self._set_stage("等待手动确认年龄")
+            self._set_action(AGE_REMINDER)
+            return True
+
+        # A single fading frame or OCR miss must not release input or repeat the alert.
+        if self._state == "waiting_age":
+            self._state = "age_recheck"
+            return True
+        if self._state == "age_recheck":
+            self._reset_login_state("年龄确认窗口已消失，继续识别登录画面。")
         return False
 
     def after_trigger(self):

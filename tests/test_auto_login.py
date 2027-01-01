@@ -205,6 +205,60 @@ class AutoLoginTest(unittest.TestCase):
         self.assertIsNone(task._return_home_wait_since)
         task.auto_return_main_home.assert_not_called()
 
+    def test_age_notice_waits_for_manual_input_once_then_resumes_login(self):
+        task = self._task()
+        task._enabled = True
+        task._state = "waiting_loading"
+        task._login_clicked_at = monotonic() - 301
+        task._touch_candidate = (.72, .65)
+        task.dismiss_home_announcement = Mock(return_value=False)
+        task.mark_logged_in = Mock()
+        modal = np.zeros((720, 1280, 3), np.uint8)
+        modal[284:311, 480:770] = 255
+        clear = np.zeros_like(modal)
+        task.capture_frame.return_value = modal
+        notice = [SimpleNamespace(name=t) for t in ("请输入您的出生", "日期。", "仅用于年龄验证")]
+        task.ocr = Mock(return_value=notice)
+        task.run()
+        self.assertIn(call("阶段", "等待手动确认年龄"), task.info_set.call_args_list)
+        self.assertFalse(task.ocr.call_args.kwargs["frame"].any())
+        task.ocr.return_value = []
+        for _ in range(3):
+            task.run()
+        task.capture_frame.return_value = clear
+        task.run()
+        task.capture_frame.return_value = modal
+        task.ocr.return_value = notice
+        task.run()
+        task.log_warning.assert_called_once()
+        self.assertTrue(task.log_warning.call_args.kwargs["notify"])
+        self.assertIn("手动填写出生日期", task.log_warning.call_args.args[0])
+        self.assertTrue(task.login_pending)
+        self.assertIsNone(task._touch_candidate)
+        task._save_flow_diagnostic.assert_not_called()
+        task.dismiss_home_announcement.assert_not_called()
+        task.operate_click.assert_not_called()
+
+        task.capture_frame.return_value = clear
+        task._read_home_confirmation_signals = lambda *_: (True, 2, 250, "抽抽乐")
+        with patch("src.tasks.trigger.AutoLoginTask.monotonic") as clock:
+            for now in (400, 401, 405):
+                clock.return_value = now
+                task.run()
+        task.mark_logged_in.assert_called_once()
+        self.assertFalse(task.login_pending)
+
+    def test_age_notice_requires_specific_instructions(self):
+        task = self._task()
+        task.capture_frame.return_value[:] = 220
+        task._match = lambda _, spec: MatchResult(
+            1. if spec is TOUCH_TO_START_TEMPLATE else -1., (0, 0), (1, 1),
+        )
+        task.ocr = Mock(return_value=[SimpleNamespace(name="请输入您的出生日期")])
+        task.run()
+        task.log_warning.assert_not_called()
+        task.operate_click.assert_called_once()
+
     def test_update_download_requires_context_and_a_paired_button(self):
         boxes = [
             SimpleNamespace(name=name, x=x, y=y, width=w, height=h, confidence=1.0)
