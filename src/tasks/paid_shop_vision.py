@@ -91,7 +91,6 @@ FREE_BUTTON_WORD = "免费"
 REGULAR_TAB_WORDS = frozenset({"常规礼包", "常态礼包"})
 DONE_MARK_WORDS = ("购买完成", "购买成功")
 DONE_MARK_MAX_CHARS = 6
-TITLE_MAX_CHARS = 12
 CANCEL_WORDS = frozenset({"取消"})
 CONFIRM_PURCHASE_WORDS = frozenset({"购买", "免费"})
 BOUGHT_CONFIRM_WORDS = frozenset({"确认", "确定"})
@@ -121,10 +120,13 @@ CURRENCY_MARKS = (
     "us$",
 )
 CURRENCY_CODE_PATTERN = re.compile(r"(?:^|[^a-z])(?:jp|nt|us|hk)(?:[^a-z]|$)")
-DANGEROUS_DIALOG_WORDS = ("付费钻石", "充值", "储值", "支付", "结账", "付款")
-
-FREE_DIAMOND_TITLE_PATTERN = re.compile(r"^(?:每[日周月])?免费钻[石]?礼包\d{0,2}$")
-DIALOG_PRODUCT_PATTERN = re.compile(r"(?:每[日周月])?免费钻[石]?礼包\d{0,2}")
+DANGEROUS_DIALOG_WORDS = (
+    "付费", "充值", "储值", "支付", "结账", "付款", "消耗", "花费", "扣除", "售价",
+    "价格", "实付", "原价", "折后", "非免费", "不免费", "不是免费", "不可免费", "非赠品",
+)
+FREE_DIAMOND_TITLE_PATTERN = re.compile(
+    r"(?P<period>每[日周月])?免费钻石?礼包(?P<number>[0-9]{0,2})"
+)
 PURCHASE_COUNT_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／](\d{1,2})次?")
 PURCHASE_COUNT_HEAD_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／]?")
 PURCHASE_COUNT_TAIL_PATTERN = re.compile(r"[/／]?(\d{1,2})次?")
@@ -217,19 +219,18 @@ def costs_something(text: str) -> bool:
 
 
 def is_free_pack_title(text: str) -> bool:
-    """Validate a free diamond pack card title while rejecting paid bundle copy.
+    return FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalize_ocr_text(text)) is not None
 
-    Paid packs often list contents such as ``…／免费钻石500／付费米饭60``; those
-    strings contain slashes or exceed ``TITLE_MAX_CHARS`` and are rejected here.
-    """
-    normalized = normalize_ocr_text(text)
-    if not normalized or len(normalized) > TITLE_MAX_CHARS:
-        return False
-    if "/" in normalized or "／" in normalized:
-        return False
-    if has_currency_mark(normalized):
-        return False
-    return bool(FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalized))
+
+def dialog_matches_card(card_title: str, card_period: str, dialog_product: str) -> bool:
+    card = FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalize_ocr_text(card_title))
+    product = FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalize_ocr_text(dialog_product))
+    return bool(
+        card and product and card_period
+        and card["number"] == product["number"]
+        and card["period"] in (None, card_period)
+        and product["period"] in (None, card_period)
+    )
 
 
 def _load_masked_template(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
@@ -885,7 +886,9 @@ class PaidShopScreen:
         ]
         if not cancels:
             return ConfirmDialogState("none")
-        cancel = min(cancels, key=lambda label: abs(label.center[0] - 0.42))
+        if len(cancels) != 1:
+            return ConfirmDialogState("unsafe_confirm", reject_reason="确认弹窗取消按钮不唯一")
+        cancel = cancels[0]
 
         currency_hits = [label for label in modal if has_currency_mark(label.text)]
         if currency_hits:
@@ -898,16 +901,16 @@ class PaidShopScreen:
         dangerous_hits = [
             label
             for label in modal
-            if any(word in label.text for word in DANGEROUS_DIALOG_WORDS)
+            if label.text in {"非", "不", "并非", "不可", "不是", "钻石"}
+            or any(word in label.text for word in DANGEROUS_DIALOG_WORDS)
         ]
         if dangerous_hits:
             return ConfirmDialogState(
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
-                reject_reason="确认弹窗出现付费或充值提示",
+                reject_reason="确认弹窗出现付费或否定提示",
                 reject_detail=_format_offending_labels(dangerous_hits),
             )
-
         # Confirm button must sit on the same row to the right of 取消.
         same_row_buttons = [
             label
@@ -930,18 +933,16 @@ class PaidShopScreen:
             )
         confirm = confirm_candidates[0]
 
-        # Whitelist product name inside the dialog body before evaluating reward badge geometry.
+        # Check the entire label, including any prefix, price suffix or second product.
         product_labels = [
-            label
-            for label in modal
-            if 0.28 <= label.center[0] <= 0.74
-            and 0.22 <= label.center[1] < cancel.center[1] - 0.04
-            and "/" not in label.text
-            and "／" not in label.text
-            and len(label.text) <= 18
-            and DIALOG_PRODUCT_PATTERN.search(label.text)
+            label for label in modal if "礼包" in label.text or "免费钻" in label.text
         ]
-        if len(product_labels) != 1:
+        if not (
+            len(product_labels) == 1
+            and is_free_pack_title(product_labels[0].text)
+            and 0.28 <= product_labels[0].center[0] <= 0.74
+            and 0.22 <= product_labels[0].center[1] < cancel.center[1] - 0.04
+        ):
             return ConfirmDialogState(
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
@@ -950,15 +951,15 @@ class PaidShopScreen:
             )
         product = product_labels[0]
 
-        # Reject any stray price digits in the lower action/price strip of the dialog,
+        # Reject any stray price digits in the product/action strip of the dialog,
         # allowing at most one compact pure-integer reward quantity badge on the centered
         # reward icon strictly between the whitelisted product title and the button row.
+        price_floor_y = min(cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y, product.center[1])
         lower_price_labels = [
             label
             for label in modal
             if label not in (cancel, confirm, product)
-            and label.center[1] >= cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y
-            and not is_free_pack_title(label.text)
+            and label.center[1] >= price_floor_y
             and parse_purchase_count(label.text) is None
             and PRICE_NUMBER_PATTERN.search(label.text)
         ]
@@ -973,10 +974,9 @@ class PaidShopScreen:
                 reject_detail=_format_offending_labels(lower_price_labels),
             )
 
-        matched_product = DIALOG_PRODUCT_PATTERN.search(product.text)
         return ConfirmDialogState(
             kind="safe_free_confirm",
-            product_name=matched_product.group(0) if matched_product else product.text,
+            product_name=product.text,
             confirm_point=confirm.center,
             cancel_point=cancel.center,
         )

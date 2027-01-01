@@ -60,6 +60,7 @@ GRID_COLUMNS = 8
 GRID_ROWS = 6
 EMPTY_CELL_MEAN = 45.0
 GEAR_BADGE_OFFSET = (0.02, 0.015)
+GEAR_BADGE_REC_MIN_CONFIDENCE = 0.90
 # Filtering returns the refinement list to its first complete row.
 REFINE_GRID_ORIGIN = (718 / FHD_1080.width, 144 / FHD_1080.height)
 REFINE_GRID_SIZE = (126 / FHD_1080.width, 126 / FHD_1080.height)
@@ -70,6 +71,7 @@ REFINE_MATERIAL_BOUNDS = (0.71, 0.80, 0.789, 0.874)
 # 「精炼」与消耗金币可能被 OCR 读成两个词，也可能连成一个「精炼80」。
 REFINE_BUTTON_BOUNDS = (0.78, 0.90, 0.91, 0.97)
 MAX_REFINABLE_SCORE = 23
+MAX_BADGE_SCORE = 25
 GEAR_SCORE_MIN = 6
 GEAR_SCORE_BADGE_HALF_SIZE = 19
 GEAR_SCORE_OUTLINE_MIN_PIXELS = 22
@@ -96,6 +98,15 @@ def equipment_daily_cycle():
 
 def badge_score_numbers(screen, bounds=(0, 0, 1, 1)):
     return {int(match[0]) for match, _ in screen.matches(r"[0-9]+", bounds)}
+
+
+def parse_badge_rec_score(text, confidence):
+    if not (GEAR_BADGE_REC_MIN_CONFIDENCE <= confidence <= 1):
+        return None
+    if not re.fullmatch(r"[0-9]{1,2}", text):
+        return None
+    score = int(text)
+    return score if GEAR_SCORE_MIN <= score <= MAX_BADGE_SCORE else None
 
 
 class EquipmentScreen(NormalizedOcrScreen):
@@ -447,7 +458,6 @@ class EquipmentScreen(NormalizedOcrScreen):
             return cells, occupied
         frame = cv2.resize(self.frame, (FHD_1080.width, FHD_1080.height),
                            interpolation=cv2.INTER_AREA)
-        badge_view = EquipmentScreen(frame, []) if self.frame.shape[0] > FHD_1080.height else self
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         x0, y0 = REFINE_GRID_ORIGIN
         dx, dy = REFINE_GRID_SIZE
@@ -475,7 +485,8 @@ class EquipmentScreen(NormalizedOcrScreen):
                 white = badge[9:29, 7:31].min(axis=2) >= 180
                 if (np.count_nonzero(colored) >= BADGE_RING_MIN_PIXELS
                         and np.count_nonzero(white) >= BADGE_CENTER_WHITE_MIN_PIXELS):
-                    cells.append((point, badge_view.gear_badge_reading(point)[1]))
+                    # The normalized 32×24 center keeps both digits but excludes the rim.
+                    cells.append((point, badge[7:31, 3:35]))
         return cells, occupied
 
     @property

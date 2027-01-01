@@ -37,6 +37,8 @@ from src.tasks.mission_rewards import (
     SECTIONS,
     RewardView,
     find_pass_red_badges,
+    home_mission_entry,
+    home_pass_entry,
     mission_reward_view,
     pass_badged_right_tabs,
     pass_claim_button_view,
@@ -627,6 +629,44 @@ class SeasonPassViewTest(unittest.TestCase):
             if clicks:
                 np.testing.assert_allclose(task.operate_click.call_args.args, (.864, .28))
 
+    def test_home_entry_labels_handle_punctuation_and_bounded_merged_boxes(self):
+        self.assertIsNotNone(
+            home_mission_entry(boxes([("任务？", 0.35, 0.94)]), PASS_WIDTH, PASS_HEIGHT)
+        )
+        for bad in ("任务2", "任务￥10", "任务奖励"):
+            self.assertIsNone(
+                home_mission_entry(boxes([(bad, 0.35, 0.94)]), PASS_WIDTH, PASS_HEIGHT)
+            )
+
+        # Real 1080p merged pass boxes from medium.jsonl:
+        # 1) When rescan isolates 通行证, exact rescan result wins.
+        merged_right = [box("通行证快速狩猎", 1624, 290, 176, 28)]
+        isolated = [box("通行证", 1626, 290, 68, 28)]
+        rescan = Mock(return_value=isolated)
+        pt = home_pass_entry(merged_right, 1920, 1080, rescan=rescan)
+        rescan.assert_called_once()
+        self.assertAlmostEqual(1660 / 1920, pt[0], delta=0.002)
+
+        # 2) Without rescan (or if rescan stays merged), click shifts from neighbor to 通行证.
+        pt_right = home_pass_entry(merged_right, 1920, 1080)
+        self.assertIsNotNone(pt_right)
+        self.assertAlmostEqual(1660 / 1920, pt_right[0], delta=0.003)
+        merged_left = [box("战术教材通行证", 1518, 290, 176, 28)]
+        pt_left = home_pass_entry(merged_left, 1920, 1080)
+        self.assertIsNotNone(pt_left)
+        self.assertAlmostEqual(1657 / 1920, pt_left[0], delta=0.003)
+
+        # 3) Negative & ambiguity guards: prices, counts, unrelated titles, duplicates rejected.
+        for bad in ("购买通行证", "通行证2", "通行证￥30", "通行证+1", "孤注一掷特别赛季通行证"):
+            self.assertIsNone(home_pass_entry([box(bad, 1624, 290, 120, 28)], 1920, 1080))
+        self.assertIsNone(home_pass_entry(merged_right * 2, 1920, 1080))
+        self.assertIsNone(home_pass_entry(isolated * 2, 1920, 1080))
+        # Trailing question mark matches directly without rescan.
+        no_rescan = Mock(side_effect=AssertionError("should not rescan"))
+        self.assertIsNotNone(
+            home_pass_entry([box("通行证？", 1626, 290, 68, 28)], 1920, 1080, rescan=no_rescan)
+        )
+
     def test_each_card_requires_its_own_selected_border(self):
         selections = ((254, SPECIAL), (325, "bloodroyale赛季通行证"), (396, CHARACTER))
         for selected_top, name in selections:
@@ -1115,6 +1155,26 @@ class GlutalkTest(unittest.TestCase):
         self.assertIsNone(
             available_task_point(entries, WIDTH, HEIGHT, AVAILABLE_TASK_DEFAULT_KEYWORDS)[0]
         )
+
+    def test_home_talk_entry_handles_daily_settlement_merge_and_rejects_ambiguity(self):
+        # Real 1080p merged boxes from small.jsonl / medium.jsonl.
+        for text, x, w in (
+            ("每日结算 格鲁TALK", 122, 196),
+            ("每日结算 格鲁TALK 亲密度", 122, 272),
+            ("经营管理 格鲁TALK·亲密度", 118, 280),
+            ("每日结算 格鲁TALK 亲密度 街机游戏", 122, 382),
+        ):
+            with self.subTest(text=text):
+                point = home_talk_entry([box(text, x, 286, w, 28)], WIDTH, HEIGHT)
+                self.assertIsNotNone(point)
+                # Must aim at 格鲁TALK (~0.135..0.145), never at 每日结算 (~0.087) or 街机游戏.
+                self.assertTrue(0.125 <= point[0] <= 0.155, point)
+        # Ambiguous duplicates rejected; numeric/currency noise rejected; bare 'stalk' rejected.
+        dup = [box("格鲁TALK", 210, 286, 104, 28), box("格鲁TALK", 210, 320, 104, 28)]
+        self.assertIsNone(home_talk_entry(dup, WIDTH, HEIGHT))
+        for bad in ("格鲁TALK2", "格鲁TALK￥100", "stalk", "每日结算格鲁TALK+1"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(home_talk_entry([box(bad, 210, 286, 160, 28)], WIDTH, HEIGHT))
 
     def test_unread_badge_skips_malformed_digits_and_keeps_valid_candidate(self):
         boxes = [box("⑨1454289", 1950, 1030), box("１", 1950, 1190)]

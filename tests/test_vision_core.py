@@ -139,6 +139,18 @@ class TemplateRecognitionTest(unittest.TestCase):
 
 
 class OcrUtilsTest(unittest.TestCase):
+    def test_inclined_ocr_box_recovers_center_with_roi_and_threshold(self):
+        from src.tasks.BaseBD2Task import BaseBD2Task
+
+        task = object.__new__(BaseBD2Task)
+        task._executor = SimpleNamespace(config={}, text_fix={}, ocr_po_translation=None)
+        tilted = [(11, 25), (33, 9), (37, 15), (15, 31)]
+        rows = [(tilted, " 17 ", .95), (tilted, "18", .54), ([(1, 1)] * 4, "19", .99)]
+        matched, all_boxes = task._ocr_boxes(rows, SimpleNamespace(x=10, y=30), "17", 1, .55)
+        self.assertEqual(["17"], [box.name for box in all_boxes])
+        box, = matched
+        self.assertEqual((21, 39, 26, 22), (box.x, box.y, box.width, box.height))
+
     def test_task_ocr_boundaries_propagate_cancellation(self):
         from ok.task.exceptions import TaskDisabledException
 

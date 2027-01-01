@@ -27,6 +27,7 @@ from src.tasks.equipment_daily import (
     FILTER_BUTTON_POINT,
     GRID_CELL_SIZE,
     GRID_COLUMNS,
+    MAX_BADGE_SCORE,
     MAX_REFINABLE_SCORE,
     REFINE_MODE_KEY,
     REFINE_MODE_OPTIONS,
@@ -42,6 +43,7 @@ from src.tasks.equipment_daily import (
     dismantle_grade_points,
     equipment_daily_cycle,
     grid_blank_rows,
+    parse_badge_rec_score,
     unprotected_gear,
 )
 from src.utils import task_vision
@@ -880,19 +882,26 @@ class EquipmentDailyTask(BaseBD2Task):
     def _scan_scored_gear(self, screen, max_score, tried):
         started = monotonic()
         cells, occupied = screen.occupied_badge_cells()
-        found, rejected = [], 0
-        for point, badge in cells:
-            if self._same_gear_cell(point, tried):
-                continue
-            boxes = self.ocr(frame=badge, threshold=0.55, name="复扫装备分数徽章", log=False)
-            numbers = badge_score_numbers(EquipmentScreen(badge, boxes))
-            if len(numbers) == 1 and 6 <= (score := next(iter(numbers))) <= max_score:
-                found.append((score, point))
-            else:
+        pending = [(point, crop) for point, crop in cells if not self._same_gear_cell(point, tried)]
+        if not pending:
+            return []
+        crops = [crop for _, crop in pending]
+        result = self.executor.ocr_lib().ocr(crops, det=False, cls=False)
+        reads = result[0] if result and len(result) == 1 else None
+        if reads is None or len(reads) != len(pending):
+            self.info_set("装备徽章复扫", f"待识{len(pending)}格，识别结果数量不符")
+            return None
+        found = []
+        rejected = 0
+        for (point, _), (text, confidence) in zip(pending, reads, strict=True):
+            score = parse_badge_rec_score(text, confidence)
+            if score is None:
                 rejected += 1
+            elif score <= max_score:
+                found.append((score, point))
         found.sort()
-        self.info_set("装备徽章复扫", f"占用{occupied}格，预筛{len(cells)}格，"
-                      f"有效{len(found)}格，拒绝{rejected}格，"
+        self.info_set("装备徽章复扫", f"占用{occupied}格，待识{len(pending)}格，"
+                      f"合格{len(found)}格，拒绝{rejected}格，"
                       f"耗时{(monotonic() - started) * 1000:.0f}ms，候选{found[:1]}")
         return found
 
@@ -957,27 +966,27 @@ class EquipmentDailyTask(BaseBD2Task):
     def _pick_refine_candidate(
         self, filtered, under_17_only: bool, max_score: int, tried: list, rescan_available: bool,
     ):
-        force_scan = False
         while True:
-            candidates = [] if force_scan else [
-                (score, point) for score, point in filtered.scored_gear()
-                if score <= max_score and not self._same_gear_cell(point, tried)
-            ]
-            from_local_scan = not candidates
-            if from_local_scan:
-                candidates = self._scan_scored_gear(filtered, max_score, tried)
-            if candidates:
-                score, gear_point = candidates[0]
-            elif (under_17_only and filtered.first_equipment_cell
+            if not filtered.equipment_grid_visible:
+                return None, None, None, filtered, rescan_available, False
+            # A truncated full-frame score (18 → 8) must never override a badge read.
+            scanned = self._scan_scored_gear(filtered, MAX_BADGE_SCORE, tried)
+            if scanned is None:
+                self.info_set(REFINE_STEP, "装备徽章批量识别未对齐，中止本次选件")
+                return None, None, None, filtered, rescan_available, True
+            if scanned and scanned[0][0] <= max_score:
+                score, gear_point = scanned[0]
+            elif (under_17_only and not scanned and not filtered.scored_gear()
+                  and filtered.first_equipment_cell
+                  and not filtered.gear_badge_reading(filtered.first_equipment_cell)[0]
                   and not self._same_gear_cell(filtered.first_equipment_cell, tried)):
                 score, gear_point = None, filtered.first_equipment_cell
-                from_local_scan = False
+                self.info_set(REFINE_STEP, "徽章未读出分数，按已确认的 17▼ 筛选使用首格")
             else:
                 self.info_set(REFINE_STEP, f"筛选列表未识别到 6～{max_score} 分的可用装备")
-                return None, None, None, filtered, rescan_available, from_local_scan
+                return None, None, None, filtered, rescan_available, True
+            from_local_scan = score is not None
             original = filtered.gear_retry_images(gear_point)
-            if not from_local_scan:
-                return score, gear_point, original, filtered, rescan_available, from_local_scan
             confirmed, fresh = self._confirm_scanned_gear(filtered, gear_point, original)
             if confirmed:
                 return score, gear_point, original, fresh, rescan_available, from_local_scan
@@ -987,7 +996,6 @@ class EquipmentDailyTask(BaseBD2Task):
                 return None, None, None, fresh, rescan_available, from_local_scan
             rescan_available = False
             filtered = fresh
-            force_scan = True
 
     def _open_refine_gear_detail(
         self, filtered, cycle, gear_point, score, original, from_local_scan, retry_available,

@@ -23,11 +23,20 @@ import cv2
 import numpy as np
 
 from src.utils.image_utils import relative_roi_frame
-from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
+from src.utils.ocr_utils import (
+    normalize_ocr_text,
+    normalize_ui_label,
+    ocr_box_relative_center,
+    ui_label_center_x,
+)
 
-# Home-screen left icon column. Real OCR merges "经营管理格鲁TALK" into ONE box
-# whose center points at 经营管理 (~0.171); the 格鲁TALK icon sits near 0.205.
-HOME_ENTRY_ALIASES = ("格鲁talk", "格鲁talk入口", "格鲁菲talk", "talk")
+# Home-screen left icon column. Real OCR merges "经营管理格鲁TALK" or
+# "每日结算 格鲁TALK 亲密度" into ONE box whose center points at the adjacent
+# icon; interpolation on character offsets moves the click onto 格鲁TALK.
+HOME_ENTRY_ALIASES = ("格鲁talk入口", "格鲁talk", "格鲁菲talk", "talk")
+HOME_ENTRY_ALLOWED_NEIGHBORS = (
+    "我的小屋", "好友", "公会", "经营管理", "每日结算", "亲密度", "街机游戏",
+)
 HOME_ENTRY_RELATIVE_ROI = (0.05, 0.15, 0.32, 0.48)
 ENTRY_CLICK_Y_OFFSET = -0.025
 
@@ -256,44 +265,29 @@ def close_button_point(
     return min(candidates)[2]
 
 
-def _alias_center_x(name: str, alias: str, box, point, width: int) -> float:
-    """Shift the click from a merged OCR box to the alias' own label.
-
-    Real OCR merges "经营管理格鲁TALK" into one box whose center points at
-    the *first* icon. Linear interpolation on character offsets moves the
-    click onto 格鲁TALK (measured center x ~0.205 instead of ~0.171).
-    """
-    index = name.find(alias)
-    if index < 0 or width <= 0:
-        return point[0]
-    ratio = (index + len(alias) / 2) / max(1, len(name))
-    box_width_ratio = (getattr(box, "width", 0) or 0) / width
-    return max(0.0, min(1.0, point[0] + (ratio - 0.5) * box_width_ratio))
-
-
 def home_talk_entry(boxes, width: int, height: int) -> tuple[float, float] | None:
     """Locate the 格鲁TALK icon in the confirmed home's left column."""
     candidates = []
     for box in boxes:
-        name = _norm(getattr(box, "name", ""))
-        if not name:
-            continue
-        alias = next(
-            (item for item in HOME_ENTRY_ALIASES if _norm(item) in name), None,
-        )
-        if alias is None:
+        name = normalize_ui_label(getattr(box, "name", ""))
+        alias = next((item for item in HOME_ENTRY_ALIASES if item in name), None)
+        if alias is None or (alias == "talk" and name != alias):
             continue
         point = _point(box, width, height)
         if point is None or not _inside(point, HOME_ENTRY_RELATIVE_ROI):
             continue
-        x = _alias_center_x(name, _norm(alias), box, point, width)
+        x = ui_label_center_x(name, alias, HOME_ENTRY_ALLOWED_NEIGHBORS, box, point[0], width)
+        if x is None or not _inside((x, point[1]), HOME_ENTRY_RELATIVE_ROI):
+            continue
         y = max(0.0, min(1.0, point[1] + ENTRY_CLICK_Y_OFFSET))
         # A bare "talk" is a weak match; prefer the full Chinese label.
         rank = 0 if "格鲁" in name else 1
-        candidates.append((rank, y, x, (x, y)))
+        candidates.append((rank, (x, y)))
     if not candidates:
         return None
-    return min(candidates)[3]
+    best_rank = min(item[0] for item in candidates)
+    top = [point for rank, point in candidates if rank == best_rank]
+    return top[0] if len(top) == 1 else None
 
 
 def classify_talk_page(text: object) -> TalkView:

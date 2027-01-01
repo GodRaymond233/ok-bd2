@@ -14,6 +14,31 @@ def normalize_ocr_text(value: object, *, alnum_only: bool = False) -> str:
     return "".join(lowered.split())
 
 
+def normalize_ui_label(value: object) -> str:
+    """Allow separators on navigation labels, retaining digits and currency symbols."""
+    return normalize_ocr_text(value).translate(_LABEL_SEPARATORS)
+
+
+_LABEL_SEPARATORS = str.maketrans("", "", "·•‧・.,，。、!！?？:：|｜丨")
+
+
+def ui_label_center_x(name, target, neighbors, box, center_x, width):
+    """Interpolate only inside a unique sequence of known neighboring labels."""
+    if name.count(target) != 1 or width <= 0:
+        return None
+    if name == target:
+        return center_x
+    left, right = name.split(target)
+    for part in (left, right):
+        while part:
+            token = next((word for word in neighbors if part.startswith(word)), None)
+            if not token:
+                return None
+            part = part[len(token):]
+    ratio = (len(left) + len(target) / 2) / len(name)
+    return center_x + (ratio - 0.5) * box.width / width
+
+
 def fuzzy_substring_match(
     normalized_text: str,
     normalized_keyword: str,

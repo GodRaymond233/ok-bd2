@@ -174,6 +174,47 @@ class VisionTest(unittest.TestCase):
             (boxes[0].x, boxes[0].y, boxes[0].width, boxes[0].height),
         )
 
+    def test_ocr_default_target_height_keeps_full_frame_native_and_preserves_roi_and_explicit(self):
+        task = FakeTask()
+        seen_heights = []
+
+        def ocr(**kwargs):
+            seen_heights.append((kwargs["name"], kwargs["target_height"]))
+            return []
+
+        task.ocr = ocr
+        vision = Vision(task)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        vision.capture = lambda: frame
+        roi = (0, 0, 200, 100)
+
+        vision.ocr_boxes(frame, "full-boxes")
+        vision.ocr_text(frame, "full-text")
+        vision.click_ocr(["确认"], name="click-full")
+        vision.click_ocr(["确认"], roi=roi, name="click-roi")
+        vision.ocr_boxes(frame, "pos-roi-boxes", roi)
+        vision.ocr_boxes(frame, "rel-roi-boxes", relative_roi=BUY_CONFIRM_DIALOG_REGION)
+        vision.ocr_text(frame, "kw-roi-text", roi=roi)
+        vision.ocr_boxes(frame, "full-explicit-720", target_height=720)
+        vision.ocr_boxes(frame, "roi-explicit-900", roi=roi, target_height=900)
+        vision.ocr_boxes(frame, "roi-explicit-0", roi=roi, target_height=0)
+
+        self.assertEqual(
+            [
+                ("full-boxes", 0),
+                ("full-text", 0),
+                ("click-full", 0),
+                ("click-roi", 720),
+                ("pos-roi-boxes", 720),
+                ("rel-roi-boxes", 720),
+                ("kw-roi-text", 720),
+                ("full-explicit-720", 720),
+                ("roi-explicit-900", 900),
+                ("roi-explicit-0", 0),
+            ],
+            seen_heights,
+        )
+
     def test_skill_count_parser(self):
         self.assertEqual((3, 5), parse_used_limit("3 / 5"))
         self.assertEqual((10, 10), parse_used_limit("次数 10:10"))

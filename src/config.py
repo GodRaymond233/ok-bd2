@@ -152,11 +152,11 @@ config = {
     "ocr": {
         "default": {
             "lib": "onnxocr",
-            "auto_simplify": True,
             "params": {
                 "use_openvino": True,
-                # ok-script forwards only use_openvino/use_npu here;
-                # onnxocr-ppocrv6 0.0.1 therefore keeps its safe AsyncInferQueue default (1).
+                # Dynamic CPU shapes preserve small badge digits. The engine drops scores
+                # below 0.5 before task thresholds are applied.
+                "use_npu": False,
             },
         },
     },

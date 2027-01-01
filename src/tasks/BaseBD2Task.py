@@ -233,6 +233,20 @@ class BaseBD2Task(BaseTask):
     return_home_after_run = True
     _last_home_overlay_click_ns = None
 
+    def _ocr_boxes(self, rows, box, match, scale_factor, threshold):
+        # ok-script uses only the first and third corners. For steep text their
+        # diagonal can collapse even though the quadrilateral has positive area.
+        def corrected_rows():
+            for pos, text, confidence in rows:
+                if len(pos) == 4 and (
+                    round(pos[2][0] - pos[0][0]) <= 0 or round(pos[2][1] - pos[0][1]) <= 0
+                ):
+                    xs, ys = zip(*pos, strict=True)
+                    pos = ((min(xs), min(ys)), None, (max(xs), max(ys)))
+                yield pos, text, confidence
+
+        return super()._ocr_boxes(corrected_rows(), box, match, scale_factor, threshold)
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if "run" in cls.__dict__:

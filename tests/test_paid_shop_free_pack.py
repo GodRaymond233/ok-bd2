@@ -29,6 +29,7 @@ from src.tasks.paid_shop_vision import (
     PaidShopScreen,
     costs_something,
     detect_modal_panel_bounds,
+    dialog_matches_card,
     find_pack_section_icon,
     has_currency_mark,
     is_free_pack_title,
@@ -551,6 +552,66 @@ class PaidShopVisionTest(unittest.TestCase):
                 self.assertIsNone(state.confirm_point)
                 self.assertIsNotNone(state.cancel_point)
 
+    def test_dialog_full_title_validation_rejects_negation_cost_duplicates_and_partials(self):
+        for valid_title in (
+            "免费钻石礼包1",
+            "免费钻礼包1",
+            "每日免费钻石礼包",
+            "每周免费钻石礼包2",
+            "每月免费钻石礼包3",
+        ):
+            with self.subTest(valid_title=valid_title):
+                screen = _make_screen(
+                    [
+                        ("确定购买", 0.499, 0.360),
+                        (valid_title, 0.499, 0.470),
+                        ("取消", 0.445, 0.653),
+                        ("购买", 0.554, 0.653),
+                    ]
+                )
+                state = screen.dialog_state
+                self.assertEqual("safe_free_confirm", state.kind)
+                self.assertEqual(valid_title, state.product_name)
+
+        title = ("免费钻石礼包1", .499, .445)
+        unsafe_cases = [
+            [("非免费钻石礼包1", .499, .47)],
+            [("免费钻石礼包1不可免费", .499, .47)],
+            [("免费钻石礼包1需消耗1500钻石", .499, .47)],
+            *[[title, (other, .499, .495)] for other in (
+                "需消耗1500钻石", "1500钻石", "非免费", "非",
+                "免费钻石礼包2", "免费钻石礼包1", "免费钻石",
+            )],
+        ]
+        for body_boxes in unsafe_cases:
+            with self.subTest(body=body_boxes):
+                screen = _make_screen(
+                    [
+                        ("确定购买", 0.499, 0.360),
+                        *body_boxes,
+                        ("取消", 0.445, 0.653),
+                        ("购买", 0.554, 0.653),
+                    ]
+                )
+                state = screen.dialog_state
+                self.assertEqual("unsafe_confirm", state.kind)
+                self.assertIsNone(state.confirm_point)
+                self.assertIsNotNone(state.cancel_point)
+
+    def test_free_pack_identity_compatibility(self):
+        self.assertTrue(dialog_matches_card("免费钻石礼包1", "每日", "免费钻石礼包1"))
+        self.assertTrue(dialog_matches_card("免费钻礼包1", "每日", "免费钻石礼包1"))
+        self.assertTrue(dialog_matches_card("每日免费钻石礼包1", "每日", "免费钻石礼包1"))
+        self.assertTrue(dialog_matches_card("每日免费钻石礼包", "每日", "免费钻石礼包"))
+
+        self.assertFalse(dialog_matches_card("免费钻石礼包1", "每日", "免费钻石礼包2"))
+        self.assertFalse(dialog_matches_card("免费钻石礼包1", "每日", "每周免费钻石礼包1"))
+        self.assertFalse(dialog_matches_card("免费钻石礼包1", "每日", "免费钻石礼包"))
+        self.assertFalse(dialog_matches_card("免费钻石礼包", "每日", "免费钻石礼包1"))
+        self.assertFalse(dialog_matches_card("免费钻石礼包1", "", "每周免费钻石礼包1"))
+        self.assertFalse(dialog_matches_card("每日免费钻石礼包1", "每周", "免费钻石礼包1"))
+        self.assertFalse(dialog_matches_card("", "每日", "免费钻石礼包1"))
+
 
 class PaidShopFreePackFlowTest(unittest.TestCase):
     def setUp(self):
@@ -823,6 +884,53 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
         task.operate_click.assert_not_called()
         # With an unresolved pending stage, skip key stays empty so batch does not silently skip.
         self.assertEqual("", task.info[PAID_SHOP_SKIP_KEY])
+
+    def test_product_and_button_must_stay_consistent_until_dispatch(self):
+        page = self._regular_page(("免费钻石礼包1", "每日", 0, 1, True))
+        card = page.claimable_card()
+
+        def dialog(title, x=.554):
+            screen = _make_screen([
+                ("确定购买", .499, .360), (title, .499, .470),
+                ("取消", .445, .653), ("购买", x, .653),
+            ])
+            return screen, screen.dialog_state
+
+        safe = dialog(card.title)
+        other = dialog("免费钻石礼包2")
+        gone = page, page.dialog_state
+        for sequence in (
+            [dialog("非免费钻石礼包1")], [dialog("免费钻石礼包1需消耗1500钻石")], [other],
+            [safe, safe, other], [safe, safe, dialog(card.title, .61)], [safe, gone, safe],
+        ):
+            with self.subTest(sequence=[state for _, state in sequence]):
+                task = self._task()
+                task._dismiss_unsafe_dialog = Mock()
+                task._read_dialog = Mock(side_effect=[*sequence, gone])
+                with (
+                    patch("src.tasks.PaidShopFreePackTask._shop_cycle", return_value=100.0),
+                    patch("src.tasks.PaidShopFreePackTask.capture_failure_frame"),
+                    patch("src.tasks.PaidShopFreePackTask.monotonic", side_effect=[0, 1, 2, 3, 10]),
+                ):
+                    self.assertFalse(task._handle_confirm_dialog(card, "100.0")[0])
+                task.operate_click.assert_not_called()
+                store = run_history.default_store()
+                self.assertFalse(store.pending_stages(PAID_SHOP_FREE_PACK_OWNER, ""))
+
+    def test_receipt_close_rejects_replacement_purchase_and_pending_needs_evidence(self):
+        task = self._task()
+        receipt = _make_screen([("购买完成", .5, .46), ("确认", .54, .54)])
+        purchase = _make_screen([
+            ("免费钻石礼包1", .50, .38), ("取消", .42, .54), ("购买", .54, .54),
+        ])
+        task._read_dialog = Mock(side_effect=[(v, v.dialog_state) for v in (receipt, purchase)])
+        self.assertFalse(task._dismiss_bought_dialog())
+        task.operate_click.assert_not_called()
+        page = self._regular_page(("免费钻石礼包1", "每日", 1, 1, False))
+        evidence = dict(title="免费钻石礼包1", period="每日", bought=0, limit=1)
+        pending = {PAID_SHOP_CLAIM_STEP: {"evidence": evidence}}
+        self.assertFalse(task._reconcile_pending(pending, "100.0", page, [])[0])
+        self.assertTrue(task._reconcile_pending(pending, "100.0", page, page.free_cards)[0])
 
     def test_open_pack_section_clicks_detected_sidebar_icon_regardless_of_slot_or_title(self):
         for slot_y in (0.227, 0.320):

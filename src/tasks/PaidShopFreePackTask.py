@@ -25,6 +25,7 @@ from src.tasks.paid_shop_vision import (
     FreePackCard,
     PaidShopScreen,
     detect_modal_panel_bounds,
+    dialog_matches_card,
 )
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import points_within
@@ -331,26 +332,32 @@ class PaidShopFreePackTask(BaseBD2Task):
 
         return last_view, None, seen
 
-    def _confirm_card_stable(self, card: FreePackCard) -> FreePackCard | None:
-        self.sleep(0.35)
+    def _matching_card(self, card: FreePackCard) -> FreePackCard | None:
         view = self._read_shop()
-        if not view.on_regular_pack_page:
+        if not view.on_regular_pack_page or view.dialog_state.kind != "none":
             return None
         matches = [
             item
             for item in view.free_cards
-            if item.claimable and item.identity == card.identity
+            if item.title and dialog_matches_card(item.title, item.period, card.title)
         ]
         if len(matches) != 1:
             return None
         current = matches[0]
+        if (not current.claimable or current.identity != card.identity
+                or (current.bought, current.limit) != (card.bought, card.limit)):
+            return None
         if not points_within(card.button_point, current.button_point, POINT_STABILITY_TOLERANCE):
             return None
         return current
 
-    def _card_still_claimable(self, identity: tuple[str, str]) -> bool:
-        view = self._read_shop()
-        return any(item.claimable and item.identity == identity for item in view.free_cards)
+    @staticmethod
+    def _claim_verified(cards, title, period, bought, limit):
+        matches = [card for card in cards if card.identity == (title, period)]
+        if not matches or type(bought) is not int or type(limit) is not int:
+            return False
+        return all(card.done_mark or (card.limit == limit and card.bought == bought + 1)
+                   for card in matches)
 
     def _read_dialog(self) -> tuple[PaidShopScreen, ConfirmDialogState]:
         frame = self.capture_frame()
@@ -362,7 +369,7 @@ class PaidShopFreePackTask(BaseBD2Task):
         if cancel_point is None:
             return False
         self._click_with_unsent_retry(
-            lambda: self._read_dialog()[1].cancel_point or cancel_point,
+            lambda: self._read_dialog()[1].cancel_point,
             "取消非预期商店弹窗",
             after_sleep=0.7,
         )
@@ -379,10 +386,11 @@ class PaidShopFreePackTask(BaseBD2Task):
         while monotonic() < deadline:
             _, dialog = self._read_dialog()
             if dialog.kind == "none":
+                previous = None
                 self.sleep(0.35)
                 continue
             if dialog.kind == "bought_complete":
-                return True, "", None
+                return False, "提交前出现购买完成弹窗，未确认本次商品", None
             if dialog.kind == "unsafe_confirm":
                 reason = dialog.reject_reason or "确认弹窗未通过防误购核验"
                 detail_suffix = f"（命中：{dialog.reject_detail}）" if dialog.reject_detail else ""
@@ -391,8 +399,21 @@ class PaidShopFreePackTask(BaseBD2Task):
                 self._dismiss_unsafe_dialog(dialog.cancel_point)
                 return False, f"{reason}，已取消", None
             if dialog.kind != "safe_free_confirm" or dialog.confirm_point is None:
+                previous = None
                 self.sleep(0.35)
                 continue
+            if not dialog_matches_card(card.title, card.period, dialog.product_name):
+                self.log_warning(
+                    f"付费商店免费礼包：弹窗商品「{dialog.product_name}」"
+                    f"与所选卡片「{card.title}（{card.period}）」不一致，立即取消。"
+                )
+                capture_failure_frame(self, "paid_shop_product_mismatch")
+                self._dismiss_unsafe_dialog(dialog.cancel_point)
+                return (
+                    False,
+                    f"弹窗商品「{dialog.product_name}」与所选卡片「{card.title}」不一致，已取消",
+                    None,
+                )
             if (
                 previous is not None
                 and previous.kind == "safe_free_confirm"
@@ -426,6 +447,13 @@ class PaidShopFreePackTask(BaseBD2Task):
                     if (
                         current.kind != "safe_free_confirm"
                         or current.product_name != dialog.product_name
+                        or not dialog_matches_card(card.title, card.period, current.product_name)
+                        or current.confirm_point is None
+                        or not points_within(
+                            dialog.confirm_point,
+                            current.confirm_point,
+                            POINT_STABILITY_TOLERANCE,
+                        )
                         or str(_shop_cycle()) != cycle
                         or run_history.read_stage(self, PAID_SHOP_CLAIM_STEP) != pending_record
                     ):
@@ -457,8 +485,16 @@ class PaidShopFreePackTask(BaseBD2Task):
             self._dismiss_unsafe_dialog(final_dialog.cancel_point)
         return False, "未确认安全的免费礼包购买弹窗", None
 
-    def _dismiss_bought_dialog(self) -> bool:
-        """Close the '购买完成' dialog via its right-hand 确认 button (never 前往邮箱)."""
+    def _completion_button(self, previous):
+        _, current = self._read_dialog()
+        if current.kind == "bought_complete" and points_within(
+            previous.confirm_point, current.confirm_point, POINT_STABILITY_TOLERANCE
+        ):
+            return current.confirm_point
+        return None
+
+    def _dismiss_bought_dialog(self) -> bool | None:
+        """True for a confirmed receipt, None for a direct grid return, False on failure."""
         deadline = monotonic() + 8.0
         clicked = False
         while monotonic() < deadline:
@@ -467,7 +503,7 @@ class PaidShopFreePackTask(BaseBD2Task):
                 if not clicked:
                     self.info_set("当前阶段", "关闭购买完成弹窗")
                     sent = self._click_with_unsent_retry(
-                        lambda: self._read_dialog()[1].confirm_point,
+                        lambda: self._completion_button(dialog),
                         "关闭购买完成弹窗",
                         after_sleep=0.8,
                     )
@@ -477,7 +513,7 @@ class PaidShopFreePackTask(BaseBD2Task):
                 else:
                     # Retry once if the first click was swallowed while dialog stayed visible.
                     self._click_with_unsent_retry(
-                        lambda: self._read_dialog()[1].confirm_point,
+                        lambda: self._completion_button(dialog),
                         "再次关闭购买完成弹窗",
                         after_sleep=0.8,
                     )
@@ -489,14 +525,15 @@ class PaidShopFreePackTask(BaseBD2Task):
             elif dialog.kind == "none" and not clicked:
                 full = self._read_shop()
                 if full.on_regular_pack_page and full.grid_rendered:
-                    return True
+                    return None
             self.sleep(0.35)
         return False
 
     def _claim_single_card(
         self, card: FreePackCard, cycle: str
     ) -> tuple[bool, str]:
-        stable = self._confirm_card_stable(card)
+        self.sleep(0.35)
+        stable = self._matching_card(card)
         if stable is None or stable.button_point is None:
             return False, f"免费礼包「{card.title}」位置未连续稳定"
 
@@ -507,15 +544,8 @@ class PaidShopFreePackTask(BaseBD2Task):
         self.info_set("当前阶段", f"点击免费：{stable.title}")
 
         def locate_card_button():
-            current = self._read_shop()
-            if not current.on_regular_pack_page:
-                return None
-            matched = [
-                item
-                for item in current.free_cards
-                if item.claimable and item.identity == stable.identity
-            ]
-            return matched[0].button_point if len(matched) == 1 else None
+            current = self._matching_card(stable)
+            return current.button_point if current else None
 
         if not self._click_with_unsent_retry(
             locate_card_button,
@@ -528,24 +558,32 @@ class PaidShopFreePackTask(BaseBD2Task):
         if not ok:
             return False, reason
 
-        if not self._dismiss_bought_dialog():
+        receipt = self._dismiss_bought_dialog()
+        if receipt is False:
             return False, f"领取「{stable.title}」后未确认关闭购买完成弹窗"
 
         settled = self._wait_grid_settled(timeout=4.0)
         if settled is None or settled.dialog_state.kind != "none":
             return False, f"领取「{stable.title}」后常规礼包列表未恢复"
 
-        if self._card_still_claimable(stable.identity):
-            return False, f"领取「{stable.title}」后仍显示可领，结果待核对"
+        cards = settled.free_cards
+        if str(_shop_cycle()) != cycle or any(
+            item.unclaimed_unread or (item.identity == stable.identity and item.claimable)
+            for item in cards
+        ):
+            return False, f"领取「{stable.title}」后列表状态待核对"
+        if not receipt and not self._claim_verified(
+            cards, *stable.identity, stable.bought, stable.limit
+        ):
+            return False, f"未确认「{stable.title}」领取次数变化，结果待核对"
 
-        if evidence is not None:
-            run_history.save_stage(
-                self,
-                PAID_SHOP_CLAIM_STEP,
-                "done",
-                scope=cycle,
-                evidence={**evidence, "confirmed_at": time()},
-            )
+        run_history.save_stage(
+            self,
+            PAID_SHOP_CLAIM_STEP,
+            "done",
+            scope=cycle,
+            evidence={**evidence, "confirmed_at": time()},
+        )
         self.log_info(f"付费商店免费礼包：已领取「{stable.title}」（发往商品邮箱）。")
         return True, ""
 
@@ -569,6 +607,8 @@ class PaidShopFreePackTask(BaseBD2Task):
             return False, f"核对「{identity[0]}」时发现标题未读出的可领卡片"
         if any(card.claimable and card.identity == identity for card in seen):
             return False, f"上次领取「{identity[0]}」结果未确认，仍显示可领"
+        if not self._claim_verified(seen, *identity, evidence.get("bought"), evidence.get("limit")):
+            return False, f"未确认上次「{identity[0]}」的领取次数变化"
         run_history.save_stage(
             self,
             step,
@@ -587,7 +627,7 @@ class PaidShopFreePackTask(BaseBD2Task):
             dialog = view.dialog_state
             if dialog.kind == "bought_complete" and dialog.confirm_point is not None:
                 self._click_with_unsent_retry(
-                    lambda: self._read_dialog()[1].confirm_point,
+                    lambda: self._completion_button(dialog),
                     "退出前关闭购买完成弹窗",
                     after_sleep=0.7,
                 )
@@ -629,7 +669,7 @@ class PaidShopFreePackTask(BaseBD2Task):
 
         if view.dialog_state.kind != "none":
             if view.dialog_state.kind == "bought_complete":
-                if not self._dismiss_bought_dialog():
+                if self._dismiss_bought_dialog() is False:
                     return False, "未能关闭付费商店残留购买完成弹窗"
             elif view.dialog_state.cancel_point is not None:
                 if not self._dismiss_unsafe_dialog(view.dialog_state.cancel_point):

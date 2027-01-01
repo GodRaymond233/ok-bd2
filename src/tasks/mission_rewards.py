@@ -7,7 +7,12 @@ import cv2
 import numpy as np
 
 from src.utils.calibration import FHD_1080
-from src.utils.ocr_utils import normalize_ocr_text, ocr_box_relative_center
+from src.utils.ocr_utils import (
+    normalize_ocr_text,
+    normalize_ui_label,
+    ocr_box_relative_center,
+    ui_label_center_x,
+)
 
 SECTIONS = ("每日任务", "每周任务")
 DISABLED_BUTTON_ROI = (1580, 982, 1790, 1028)
@@ -66,7 +71,7 @@ def _in(box, width, height, bounds):
 def home_mission_entry(boxes, width, height):
     """The labelled mission item in the confirmed home's bottom navigation."""
     entries = [box for box in boxes
-               if normalize_ocr_text(box.name, alnum_only=True) == "任务"
+               if normalize_ui_label(box.name) == "任务"
                and _in(box, width, height, HOME_MISSION_ENTRY_ROI)]
     return _point(entries[0], width, height) if len(entries) == 1 else None
 
@@ -192,15 +197,37 @@ BADGE_MARK_MAX_SATURATION = 0.60
 BADGE_MARK_MIN_VALUE = 0.85
 
 
+HOME_PASS_ADJACENT_LABELS = ("战术教材", "快速狩猎")
+
+
 def home_pass_entry(boxes, width, height, *, rescan=None):
-    """Find the pass shortcut on a confirmed home frame."""
+    """Prefer an isolated pass label, including on the local rescan."""
     region = HOME_PASS_ENTRY_ROI
-    entries = [box for box in boxes
-               if normalize_ocr_text(box.name, alnum_only=True) == "通行证"
-               and _in(box, width, height, region)]
-    if not entries and rescan is not None:
+    exact_entries = [
+        box for box in boxes
+        if normalize_ui_label(box.name) == "通行证"
+        and _in(box, width, height, region)
+    ]
+    if len(exact_entries) == 1:
+        return _point(exact_entries[0], width, height)
+    if len(exact_entries) > 1:
+        return None
+    if rescan is not None:
         return home_pass_entry(rescan(region), width, height)
-    return _point(entries[0], width, height) if len(entries) == 1 else None
+    merged_points = []
+    for box in boxes:
+        if not _in(box, width, height, region):
+            continue
+        center = _point(box, width, height)
+        est_x = ui_label_center_x(
+            normalize_ui_label(box.name), "通行证", HOME_PASS_ADJACENT_LABELS, box, center[0], width
+        )
+        if est_x is None:
+            continue
+        candidate = (est_x, center[1])
+        if region[0] < candidate[0] < region[2] and region[1] < candidate[1] < region[3]:
+            merged_points.append(candidate)
+    return merged_points[0] if len(merged_points) == 1 else None
 
 
 def pass_title_count(boxes, width, height):

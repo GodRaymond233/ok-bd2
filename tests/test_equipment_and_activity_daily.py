@@ -103,6 +103,11 @@ def badge_boxes(*numbers):
     return [SimpleNamespace(name=text, x=40, y=40, width=20, height=20) for text in numbers]
 
 
+def attach_batch_ocr(task, batch_ocr):
+    task._executor = SimpleNamespace(ocr_lib=Mock(return_value=SimpleNamespace(ocr=batch_ocr)))
+    return batch_ocr
+
+
 CHALLENGE, NORMAL = MODES
 CYCLE = "1.0"
 MENU_LABELS = (
@@ -766,14 +771,7 @@ class EquipmentFlowTest(unittest.TestCase):
                     task._apply_refinement_filter.assert_not_called()
 
     def test_refine_once_requires_matching_scores_and_exclusive_detail(self):
-        grid = equipment_screen((
-            ("装备766/814", 0.20, 0.05), ("一键分解", 0.89, 0.93),
-            ("24", 0.65, 0.20), ("22", 0.71, 0.20), ("12", 0.83, 0.20),
-        ))
-        for x in (0.65, 0.71):
-            px, py = round(x * 1920), round(0.20 * 1080)
-            grid.frame[py - 3 : py + 3, px - 3 : px + 3] = (80, 160, 220)
-        self.assertEqual([22], [score for score, _ in grid.scored_gear()])
+        grid = refinement_grid(2)
         good = equipment_screen(
             (
                 *REFINEMENT_RESULT_LABELS,
@@ -805,7 +803,8 @@ class EquipmentFlowTest(unittest.TestCase):
             ):
                 task = self.task()
                 detail = equipment_screen(detail_labels)
-                task._read_equipment = Mock(return_value=detail)
+                task._read_equipment = Mock(return_value=grid)
+                attach_batch_ocr(task, Mock(return_value=[[("24", .99), ("22", .99)]]))
                 task._apply_refinement_filter = Mock(return_value=True)
                 observations = iter((grid, detail, first, good))
                 task._wait_equipment = Mock(
@@ -839,17 +838,15 @@ class EquipmentFlowTest(unittest.TestCase):
                 actions = [c.kwargs["name"] for c in task.operate_click.call_args_list]
                 self.assertEqual(int(accepted), actions.count("精炼一次"))
                 self.assertEqual(int(accepted), task._record_step.call_count)
-                task._scan_scored_gear.assert_not_called()
+                task._scan_scored_gear.assert_called_once()
 
     def test_gear_detail_retry_rechecks_original_cell_and_preserves_submission_count(self):
-        labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
-        grid = equipment_screen((*labels, ("21", .489, .438)))
-        grid.frame[460:490, 920:950] = (80, 160, 220)
-        grid.frame[440:460, 875:910] = 60
-        point = grid.scored_gear()[0][1]
-        other = equipment_screen((*labels, ("22", .489, .438)))
-        other.frame = grid.frame.copy()
-        moved = equipment_screen((*labels, ("21", .489, .438)))
+        grid = refinement_grid(1)
+        point = grid.occupied_badge_cells()[0][0][0]
+        bx, by = (p + offset for p, offset in zip(point, GEAR_BADGE_OFFSET))
+        other = refinement_grid(1)
+        other.labels.append(("22", bx, by))
+        moved = refinement_grid(1)
         moved.frame = np.roll(grid.frame, 126, axis=1)
         detail = equipment_screen(EXCLUSIVE_DETAIL_LABELS)
         forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("30", .807, .839),
@@ -864,8 +861,10 @@ class EquipmentFlowTest(unittest.TestCase):
         ):
             with self.subTest(scenario=scenario):
                 task = self.task()
+                attach_batch_ocr(task, Mock(return_value=[[("21", .99)]]))
+                task.ocr = Mock(return_value=badge_boxes("21"))
                 task._apply_refinement_filter = Mock(return_value=True)
-                task._read_equipment = Mock(side_effect=recheck)
+                task._read_equipment = Mock(side_effect=[grid, *recheck])
                 task._wait_equipment = Mock(side_effect=[grid, forge])
                 task._wait_gear_detail = Mock(side_effect=[None, second_detail])
                 task._record_step = Mock()
@@ -894,11 +893,14 @@ class EquipmentFlowTest(unittest.TestCase):
         for dropped in (False, True):
             with self.subTest(dropped=dropped):
                 task = self.task()
+                batch_ocr = attach_batch_ocr(
+                    task, Mock(return_value=[[("24", 0.99), ("21", 0.99), ("6", 0.99)]])
+                )
                 task._apply_refinement_filter = Mock(return_value=True)
                 task._wait_equipment = Mock(side_effect=[grid, forge])
                 task._read_equipment = Mock(return_value=grid)
                 task._wait_gear_detail = Mock(side_effect=[None, detail] if dropped else [detail])
-                task.ocr = Mock(side_effect=[badge_boxes(n) for n in ("24", "21", "6", "6", "6")])
+                task.ocr = Mock(side_effect=[badge_boxes("6"), badge_boxes("6")])
                 task._submit_equipment_click = Mock()
                 task._record_step = Mock()
                 with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle",
@@ -908,7 +910,13 @@ class EquipmentFlowTest(unittest.TestCase):
                 self.assertEqual(point, calls[0].args)
                 self.assertEqual(int(dropped), sum(
                     c.kwargs["name"] == "重新查看原格装备" for c in calls))
-                self.assertEqual(3 + 2 * int(dropped), task.ocr.call_count)
+                batch_ocr.assert_called_once()
+                self.assertEqual(3, len(batch_ocr.call_args.args[0]))
+                self.assertEqual(
+                    {"det": False, "cls": False},
+                    batch_ocr.call_args.kwargs,
+                )
+                self.assertEqual(2 * int(dropped), task.ocr.call_count)
                 task._submit_equipment_click.assert_called_once()
                 task._record_step.assert_called_once()
 
@@ -919,22 +927,24 @@ class EquipmentFlowTest(unittest.TestCase):
         np.testing.assert_array_equal(grid.gear_badge_reading(point)[1],
                                       large.gear_badge_reading(point)[1])
         task = self.task()
-        task.ocr = Mock(side_effect=[badge_boxes(*nums) for nums in (
-            ("24",), ("+6",), ("47",), ("21", "197"), ("21", "22"), ("2", "1"),
-            ("21", "21"), ("6",),
-        )])
+        batch_ocr = attach_batch_ocr(task, Mock(return_value=[[
+            ("24", 0.99), ("+6", 0.99), ("47", 0.99), ("6", 0.89),
+            ("21", 0.99), ("21a", 0.99), ("5", 0.99), ("6", 0.95),
+        ]]))
         found = task._scan_scored_gear(grid, 23, [])
         self.assertEqual([6, 21], [score for score, _ in found])
-        self.assertEqual(8, task.ocr.call_count)
-        task.ocr = Mock(return_value=badge_boxes("6"))
+        batch_ocr.assert_called_once()
+        self.assertEqual(8, len(batch_ocr.call_args.args[0]))
+        batch_ocr = attach_batch_ocr(task, Mock(return_value=[[("6", 0.99)] * 7]))
         task._scan_scored_gear(grid, 17, [found[0][1]])
-        self.assertEqual(7, task.ocr.call_count)
+        batch_ocr.assert_called_once()
+        self.assertEqual(7, len(batch_ocr.call_args.args[0]))
         for fill in (30, 220):
-            task.ocr.reset_mock()
+            batch_ocr.reset_mock()
             blank = equipment_screen((("装备105/500", .2, .05), ("一键分解", .89, .93)), fill=fill)
             self.assertEqual([], task._scan_scored_gear(blank, 23, []))
-            task.ocr.assert_not_called()
-        task.ocr = Mock(return_value=badge_boxes("24"))
+            batch_ocr.assert_not_called()
+        batch_ocr = attach_batch_ocr(task, Mock(return_value=[[("24", 0.99)] * 8]))
         task._apply_refinement_filter = Mock(return_value=True)
         task._wait_equipment = Mock(return_value=grid)
         task._record_step = Mock()
@@ -955,16 +965,16 @@ class EquipmentFlowTest(unittest.TestCase):
         ):
             with self.subTest(accepted=accepted, scans=scans, last=fresh[-1].inventory):
                 task = self.task()
+                batch_ocr = attach_batch_ocr(task, Mock(return_value=[[("6", 0.99)]]))
                 task._apply_refinement_filter = Mock(return_value=True)
                 task._wait_equipment = Mock(side_effect=[grid, forge])
                 task._read_equipment = Mock(side_effect=fresh)
                 task._wait_gear_detail = Mock(return_value=detail)
-                task.ocr = Mock(return_value=badge_boxes("6"))
                 task._submit_equipment_click = Mock()
                 with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle",
                            return_value=CYCLE):
                     self.assertIs(accepted, task._refine_once(grid, CYCLE))
-                self.assertEqual(scans, task.ocr.call_count)
+                self.assertEqual(scans, batch_ocr.call_count)
                 if not accepted:
                     task.operate_click.assert_not_called()
                     task._submit_equipment_click.assert_not_called()
@@ -999,12 +1009,14 @@ class EquipmentFlowTest(unittest.TestCase):
         forge = equipment_screen((*REFINEMENT_RESULT_LABELS, ("精炼80", .84, .93)))
         task = self.task()
         task.config[REFINE_MODE_KEY] = REFINE_MODE_UNDER_17
+        attach_batch_ocr(
+            task, Mock(side_effect=[[[("", 0.0), ("6", 0.99)]], [[("", 0.0)]]])
+        )
         task._apply_refinement_filter = Mock(return_value=True)
         task._wait_equipment = Mock(side_effect=[grid, forge])
         task._wait_gear_detail = Mock(side_effect=[rejected, detail])
         task._close_equipment_detail = Mock(return_value=grid)
         task._read_equipment = Mock(return_value=grid)
-        task.ocr = Mock(side_effect=[badge_boxes(), badge_boxes("6"), badge_boxes()])
         task._submit_equipment_click = Mock()
         with patch("src.tasks.EquipmentDailyTask.equipment_daily_cycle", return_value=CYCLE):
             self.assertTrue(task._refine_once(grid, CYCLE))
@@ -1013,6 +1025,58 @@ class EquipmentFlowTest(unittest.TestCase):
         self.assertEqual([second, grid.first_equipment_cell], selected)
         self.assertTrue(task._same_gear_cell(first, [grid.first_equipment_cell]))
         task._submit_equipment_click.assert_called_once()
+
+    def test_batch_badge_scan_beats_higher_full_frame_score_and_overrides_same_cell(self):
+        grid = refinement_grid(2)
+        first, second = [point for point, _ in grid.occupied_badge_cells()[0]]
+        task = self.task()
+        # Full-frame saw only 18 on the second cell; batch scan finds 6 on the first.
+        grid.scored_gear = Mock(return_value=[(18, second)])
+        batch_ocr = attach_batch_ocr(task, Mock(return_value=[[("6", 0.99), ("18", 0.99)]]))
+        task._read_equipment = Mock(return_value=grid)
+        score, point, _, _, _, from_local = task._pick_refine_candidate(
+            grid, False, 23, [], True,
+        )
+        self.assertEqual((6, first, True), (score, point, from_local))
+
+        # Full-frame misread 6 on the first cell; batch scan reads 18 on first and 17 on second.
+        grid.scored_gear = Mock(return_value=[(6, first)])
+        batch_ocr.return_value = [[("18", 0.99), ("17", 0.99)]]
+        score, point, _, _, _, from_local = task._pick_refine_candidate(
+            grid, False, 23, [], True,
+        )
+        self.assertEqual((17, second, True), (score, point, from_local))
+        batch_ocr.return_value = [[("24", .99), ("18", .99)]]
+        self.assertIsNone(task._pick_refine_candidate(grid, True, 17, [], True)[1])
+
+    def test_batch_badge_scan_aborts_on_misaligned_count_without_first_cell_fallback(self):
+        grid = refinement_grid(2)
+        for bad_reads in ([[("6", 0.99)]], [[("6", 0.99), ("17", 0.99), ("18", 0.99)]], []):
+            with self.subTest(bad_reads=bad_reads):
+                task = self.task()
+                task.config[REFINE_MODE_KEY] = REFINE_MODE_UNDER_17
+                attach_batch_ocr(task, Mock(return_value=bad_reads))
+                task._apply_refinement_filter = Mock(return_value=True)
+                task._wait_equipment = Mock(return_value=grid)
+                task._record_step = Mock()
+                self.assertIs(False, task._refine_once(grid, CYCLE))
+                task.operate_click.assert_not_called()
+                task._record_step.assert_not_called()
+
+    def test_batch_badge_scan_returns_empty_on_non_grid_pages(self):
+        non_grid_screens = (
+            equipment_screen(()),
+            equipment_screen((("装备105/500", .2, .05), ("请选择需要分解的装备。", .45, .915))),
+            equipment_screen((("装备105/500", .2, .05), ("装备筛选", .50, .25))),
+            equipment_screen((("装备105/500", .2, .05), ("一键分解", .89, .93)), fill=30),
+        )
+        for screen in non_grid_screens:
+            task = self.task()
+            batch_ocr = attach_batch_ocr(task, Mock())
+            score, point, _, _, _, _ = task._pick_refine_candidate(screen, True, 17, [], True)
+            self.assertIsNone(score)
+            self.assertIsNone(point)
+            batch_ocr.assert_not_called()
 
     def test_first_cell_retry_requires_two_occupied_matching_frames(self):
         labels = (("装备523/2000", .2, .05), ("一键分解", .89, .93))
@@ -1094,17 +1158,8 @@ class EquipmentFlowTest(unittest.TestCase):
                 task.operate_click.assert_not_called()
 
     def test_refinement_after_maxed_closes_detail_and_reads_new_candidate_positions(self):
-        def grid(entries):
-            screen = equipment_screen((
-                ("装备766/814", .20, .05), ("一键分解", .89, .93), *entries,
-            ))
-            for _, x, y in entries:
-                px, py = round(x * 1920), round(y * 1080)
-                screen.frame[py - 3:py + 3, px - 3:px + 3] = (80, 160, 220)
-            return screen
-
-        before = grid((("9", .65, .20), ("16", .71, .20)))
-        after = grid((("9", .65, .20), ("16", .78, .20)))
+        before = refinement_grid(2)
+        after = refinement_grid(3)
         detail = equipment_screen((*EXCLUSIVE_DETAIL_LABELS, ("X", .741, .300)))
         maxed = equipment_screen((*REFINEMENT_RESULT_LABELS, ("达到最大强化级别", .75, .93)))
         ready = equipment_screen(
@@ -1114,6 +1169,10 @@ class EquipmentFlowTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 task = self.task()
                 task.config[REFINE_MODE_KEY] = mode
+                task._read_equipment = Mock(side_effect=[before, after])
+                attach_batch_ocr(task, Mock(side_effect=[
+                    [[("9", .99), ("16", .99)]], [[("24", .99), ("16", .99)]],
+                ]))
                 task._apply_refinement_filter = Mock(return_value=True)
                 task._leave_refinement = Mock(return_value=detail)
                 task._record_step = Mock()
@@ -1130,7 +1189,7 @@ class EquipmentFlowTest(unittest.TestCase):
                 task._leave_refinement.assert_called_once_with(maxed)
                 clicks = task.operate_click.call_args_list
                 self.assertEqual("关闭装备详情", clicks[2].kwargs["name"])
-                self.assertEqual(after.scored_gear()[1][1], clicks[3].args)
+                self.assertEqual(after.occupied_badge_cells()[0][2][0], clicks[3].args)
                 self.assertEqual(1, task._record_step.call_count)
 
     def test_legacy_refinement_evidence_reconciles(self):

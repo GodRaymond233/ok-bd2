@@ -1234,7 +1234,7 @@ class Vision:
         name: str,
         roi: tuple[int, int, int, int] | None = None,
         relative_roi: tuple[float, float, float, float] | None = None,
-        target_height: int = 720,
+        target_height: int | None = None,
         minimum_threshold: float | None = None,
         ocr_scale: float = 1.0,
         *,
@@ -1246,7 +1246,8 @@ class Vision:
         @param name Label used for OCR logging and diagnostics.
         @param roi Optional reference-resolution ``(x, y, width, height)`` crop.
         @param relative_roi Optional normalized ``(left, top, right, bottom)`` crop.
-        @param target_height Target height passed to the OCR engine (0 preserves crop size).
+        @param target_height Target height passed to the OCR engine (``None`` keeps
+            full-frame calls native at ``0`` and ROI crops at ``720``; ``0`` preserves size).
         @param minimum_threshold Optional lower bound overriding configured OCR threshold.
         @param ocr_scale Positive upscale factor applied before OCR.
         @param raise_on_error Re-raise ROI/engine errors instead of returning an empty list.
@@ -1296,6 +1297,8 @@ class Vision:
                     configured_threshold,
                     float(minimum_threshold),
                 )
+            if target_height is None:
+                target_height = 0 if roi is None and relative_roi is None else 720
             boxes = self.task.ocr(
                 frame=target,
                 threshold=configured_threshold,
@@ -1339,7 +1342,7 @@ class Vision:
         name: str,
         roi: tuple[int, int, int, int] | None = None,
         relative_roi: tuple[float, float, float, float] | None = None,
-        target_height: int = 720,
+        target_height: int | None = None,
         minimum_threshold: float | None = None,
         ocr_scale: float = 1.0,
         *,
@@ -1351,7 +1354,8 @@ class Vision:
         @param name Label used for OCR logging and diagnostics.
         @param roi Optional reference-resolution ``(x, y, width, height)`` crop.
         @param relative_roi Optional normalized ``(left, top, right, bottom)`` crop.
-        @param target_height Target height passed to the OCR engine.
+        @param target_height Target height passed to the OCR engine (``None`` keeps
+            full-frame calls native at ``0`` and ROI crops at ``720``).
         @param minimum_threshold Optional lower bound overriding configured OCR threshold.
         @param ocr_scale Positive upscale factor applied before OCR.
         @param raise_on_error Propagate OCR failures when True.
