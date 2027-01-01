@@ -336,11 +336,11 @@ class PaidShopFreePackTask(BaseBD2Task):
         view = self._read_shop()
         if not view.on_regular_pack_page or view.dialog_state.kind != "none":
             return None
-        matches = [
-            item
-            for item in view.free_cards
-            if item.title and dialog_matches_card(item.title, item.period, card.title)
-        ]
+        # A dialog may omit the period even when the grid shows it.
+        number = card.pack_number
+        if number is None:
+            return None
+        matches = [item for item in view.free_cards if item.pack_number == number]
         if len(matches) != 1:
             return None
         current = matches[0]

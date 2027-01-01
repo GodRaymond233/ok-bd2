@@ -74,7 +74,6 @@ DONE_ABOVE_BUTTON_RANGE = (0.0, 0.310)
 DIALOG_ROI = (0.215, 0.24, 0.785, 0.725)
 DIALOG_ROW_TOLERANCE_Y = 0.048
 DIALOG_PAIR_MAX_DX = 0.38
-DIALOG_LOWER_PRICE_OFFSET_Y = 0.12
 DIALOG_REWARD_BADGE_MAX_WIDTH = 0.045
 DIALOG_REWARD_BADGE_MAX_HEIGHT = 0.038
 DIALOG_REWARD_BADGE_X_RANGE = (0.480, 0.545)
@@ -160,6 +159,11 @@ class FreePackCard:
     @property
     def identity(self) -> tuple[str, str]:
         return self.title, self.period
+
+    @property
+    def pack_number(self) -> str | None:
+        match = FREE_DIAMOND_TITLE_PATTERN.fullmatch(normalize_ocr_text(self.title))
+        return match["number"] if match else None
 
     @property
     def used_up(self) -> bool:
@@ -951,27 +955,24 @@ class PaidShopScreen:
             )
         product = product_labels[0]
 
-        # Reject any stray price digits in the product/action strip of the dialog,
+        # Reject stray price digits throughout the dialog,
         # allowing at most one compact pure-integer reward quantity badge on the centered
         # reward icon strictly between the whitelisted product title and the button row.
-        price_floor_y = min(cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y, product.center[1])
-        lower_price_labels = [
+        price_labels = [
             label
             for label in modal
             if label not in (cancel, confirm, product)
-            and label.center[1] >= price_floor_y
-            and parse_purchase_count(label.text) is None
             and PRICE_NUMBER_PATTERN.search(label.text)
         ]
-        if lower_price_labels and not (
-            len(lower_price_labels) == 1
-            and _is_centered_reward_quantity_badge(lower_price_labels[0], product, cancel)
+        if price_labels and not (
+            len(price_labels) == 1
+            and _is_centered_reward_quantity_badge(price_labels[0], product, cancel)
         ):
             return ConfirmDialogState(
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
                 reject_reason="确认弹窗价格区出现数字",
-                reject_detail=_format_offending_labels(lower_price_labels),
+                reject_detail=_format_offending_labels(price_labels),
             )
 
         return ConfirmDialogState(

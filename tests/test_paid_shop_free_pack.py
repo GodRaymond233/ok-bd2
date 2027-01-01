@@ -575,6 +575,7 @@ class PaidShopVisionTest(unittest.TestCase):
 
         title = ("免费钻石礼包1", .499, .445)
         unsafe_cases = [
+            [title, ("1500钻石", .50, .40)],
             [("非免费钻石礼包1", .499, .47)],
             [("免费钻石礼包1不可免费", .499, .47)],
             [("免费钻石礼包1需消耗1500钻石", .499, .47)],
@@ -886,6 +887,14 @@ class PaidShopFreePackFlowTest(unittest.TestCase):
         self.assertEqual("", task.info[PAID_SHOP_SKIP_KEY])
 
     def test_product_and_button_must_stay_consistent_until_dispatch(self):
+        ambiguous = self._regular_page(
+            ("每日免费钻石礼包1", "每日", 0, 1, True), ("每周免费钻石礼包1", "每周", 0, 1, True),
+        )
+        task = self._task()
+        task._read_shop = Mock(return_value=ambiguous)
+        self.assertFalse(task._claim_single_card(ambiguous.claimable_card(), "100.0")[0])
+        task.operate_click.assert_not_called()
+
         page = self._regular_page(("免费钻石礼包1", "每日", 0, 1, True))
         card = page.claimable_card()
 
