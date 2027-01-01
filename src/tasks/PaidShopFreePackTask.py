@@ -24,6 +24,7 @@ from src.tasks.paid_shop_vision import (
     ConfirmDialogState,
     FreePackCard,
     PaidShopScreen,
+    detect_modal_panel_bounds,
 )
 from src.utils.calibration import FHD_1080
 from src.utils.image_utils import points_within
@@ -353,7 +354,8 @@ class PaidShopFreePackTask(BaseBD2Task):
 
     def _read_dialog(self) -> tuple[PaidShopScreen, ConfirmDialogState]:
         frame = self.capture_frame()
-        view = self._read_region(frame, DIALOG_ROI, "付费商店弹窗")
+        bounds = detect_modal_panel_bounds(frame) or DIALOG_ROI
+        view = self._read_region(frame, bounds, "付费商店弹窗")
         return view, view.dialog_state
 
     def _dismiss_unsafe_dialog(self, cancel_point: tuple[float, float] | None) -> bool:
@@ -383,7 +385,8 @@ class PaidShopFreePackTask(BaseBD2Task):
                 return True, "", None
             if dialog.kind == "unsafe_confirm":
                 reason = dialog.reject_reason or "确认弹窗未通过防误购核验"
-                self.log_warning(f"付费商店免费礼包：{reason}，立即取消。")
+                detail_suffix = f"（命中：{dialog.reject_detail}）" if dialog.reject_detail else ""
+                self.log_warning(f"付费商店免费礼包：{reason}{detail_suffix}，立即取消。")
                 capture_failure_frame(self, "paid_shop_unsafe_dialog")
                 self._dismiss_unsafe_dialog(dialog.cancel_point)
                 return False, f"{reason}，已取消", None

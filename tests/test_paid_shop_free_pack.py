@@ -28,6 +28,7 @@ from src.tasks.paid_shop_vision import (
     SIDEBAR_SPECIAL_PACK_FILE,
     PaidShopScreen,
     costs_something,
+    detect_modal_panel_bounds,
     find_pack_section_icon,
     has_currency_mark,
     is_free_pack_title,
@@ -413,6 +414,142 @@ class PaidShopVisionTest(unittest.TestCase):
         # Background card "购买完成" without a dialog 确认 button must stay "none".
         bg_card = _make_screen([("购买完成", 0.45, 0.35), ("每日可购买1/1次", 0.45, 0.44)])
         self.assertEqual("none", bg_card.dialog_state.kind)
+
+    def test_dialog_allows_single_centered_reward_badge_and_ignores_background_prices(self):
+        # Reproduces BUG-20270101-01: dimmed shop cards behind the confirmation modal carry
+        # real-money and diamond prices while the free diamond reward icon carries "10".
+        for qty in ("10", "30", "100"):
+            with self.subTest(reward_qty=qty):
+                screen = _make_screen(
+                    [
+                        ("时礼包", 0.155, 0.151),
+                        ("规礼包", 0.155, 0.214),
+                        ("Weekly", 0.834, 0.304),
+                        ("购买 $2,780.00", 0.860, 0.439),
+                        ("确定购买", 0.499, 0.360),
+                        ("购买商品将发送至邮箱。", 0.497, 0.403),
+                        ("是否购买?", 0.497, 0.433),
+                        ("免费钻石礼包1", 0.499, 0.470),
+                        (qty, 0.515, 0.572, (0.014, 0.020)),
+                        ("取消", 0.445, 0.653),
+                        ("购买", 0.554, 0.653),
+                        ("各账号可购买0/5次", 0.305, 0.753),
+                        ("购买1,500", 0.304, 0.785),
+                        ("购买 $30.00", 0.588, 0.785),
+                        ("购买 $230.00", 0.730, 0.785),
+                    ]
+                )
+                state = screen.dialog_state
+                self.assertEqual("safe_free_confirm", state.kind)
+                self.assertEqual("免费钻石礼包1", state.product_name)
+                self.assertIsNotNone(state.confirm_point)
+                self.assertIsNotNone(state.cancel_point)
+
+    def test_dialog_panel_bounds_exclude_scrolled_background_prices_near_modal_border(self):
+        # Even if the dimmed shop grid scrolled so a paid price button sits just above or below
+        # the centered dark-slate modal panel (inside static DIALOG_ROI), panel detection
+        # excludes it cleanly without loosening interior safety checks.
+        height, width = 1080, 1920
+        frame = np.full((height, width, 3), (18, 12, 8), dtype=np.uint8)
+        frame[307:759, 426:1494] = (49, 42, 36)
+        detected = detect_modal_panel_bounds(frame)
+        self.assertIsNotNone(detected)
+        assert detected is not None
+        self.assertAlmostEqual(426 / width, detected[0], delta=0.005)
+        self.assertAlmostEqual(307 / height, detected[1], delta=0.005)
+        self.assertAlmostEqual(1493 / width, detected[2], delta=0.005)
+        self.assertAlmostEqual(758 / height, detected[3], delta=0.005)
+
+        boxes = _make_boxes(
+            [
+                ("购买 $30.00", 0.588, 0.265),
+                ("购买 $230.00", 0.730, 0.715),
+                ("确定购买", 0.499, 0.360),
+                ("免费钻石礼包1", 0.499, 0.470),
+                ("10", 0.515, 0.572, (0.014, 0.020)),
+                ("取消", 0.445, 0.653),
+                ("购买", 0.554, 0.653),
+            ],
+            width=width,
+            height=height,
+        )
+        state = PaidShopScreen(frame, boxes).dialog_state
+        self.assertEqual("safe_free_confirm", state.kind)
+        self.assertEqual("免费钻石礼包1", state.product_name)
+
+        # Currency or price inside the same detected modal panel is still immediately rejected.
+        unsafe_boxes = _make_boxes(
+            [
+                ("确定购买", 0.499, 0.360),
+                ("免费钻石礼包1", 0.499, 0.470),
+                ("$10", 0.515, 0.572, (0.024, 0.020)),
+                ("取消", 0.445, 0.653),
+                ("购买", 0.554, 0.653),
+            ],
+            width=width,
+            height=height,
+        )
+        unsafe_state = PaidShopScreen(frame, unsafe_boxes).dialog_state
+        self.assertEqual("unsafe_confirm", unsafe_state.kind)
+        self.assertIn("$10", unsafe_state.reject_detail)
+
+        # Uniform synthetic frames without a distinct modal border return None (fallback).
+        uniform = np.full((height, width, 3), 40, dtype=np.uint8)
+        self.assertIsNone(detect_modal_panel_bounds(uniform))
+
+    def test_dialog_still_rejects_non_badge_numbers_and_records_detail(self):
+        adversarial_cases = [
+            (
+                "four_digit_price_in_icon_slot",
+                [("1500", 0.515, 0.572, (0.026, 0.020))],
+                "确认弹窗价格区出现数字",
+            ),
+            (
+                "decimal_price_in_icon_slot",
+                [("9.99", 0.515, 0.572, (0.026, 0.020))],
+                "确认弹窗价格区出现数字",
+            ),
+            (
+                "number_near_button_row",
+                [("10", 0.515, 0.610, (0.014, 0.020))],
+                "确认弹窗价格区出现数字",
+            ),
+            (
+                "number_on_confirm_button_row",
+                [("10", 0.590, 0.653, (0.014, 0.020))],
+                "确认弹窗价格区出现数字",
+            ),
+            (
+                "off_center_number",
+                [("10", 0.620, 0.572, (0.014, 0.020))],
+                "确认弹窗价格区出现数字",
+            ),
+            (
+                "multiple_numeric_badges",
+                [
+                    ("10", 0.505, 0.572, (0.014, 0.020)),
+                    ("20", 0.525, 0.572, (0.014, 0.020)),
+                ],
+                "确认弹窗价格区出现数字",
+            ),
+        ]
+        for case_name, extra, expected_reason in adversarial_cases:
+            with self.subTest(case=case_name):
+                screen = _make_screen(
+                    [
+                        ("确定购买", 0.499, 0.360),
+                        ("免费钻石礼包1", 0.499, 0.470),
+                        ("取消", 0.445, 0.653),
+                        ("购买", 0.554, 0.653),
+                        *extra,
+                    ]
+                )
+                state = screen.dialog_state
+                self.assertEqual("unsafe_confirm", state.kind)
+                self.assertEqual(expected_reason, state.reject_reason)
+                self.assertTrue(bool(state.reject_detail))
+                self.assertIsNone(state.confirm_point)
+                self.assertIsNotNone(state.cancel_point)
 
 
 class PaidShopFreePackFlowTest(unittest.TestCase):

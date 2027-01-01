@@ -69,11 +69,17 @@ TITLE_ABOVE_BUTTON_RANGE = (0.070, 0.225)
 COUNT_ABOVE_BUTTON_RANGE = (0.004, 0.120)
 DONE_ABOVE_BUTTON_RANGE = (0.0, 0.310)
 
-# Modal dialog bounds (excludes the top HUD diamond/gold bar y < 0.12).
-DIALOG_ROI = (0.14, 0.14, 0.86, 0.90)
+# Modal dialog bounds (centered dark-slate dialog; excludes left sidebar,
+# 5th shop column, top HUD bar, and dimmed row-2 card price buttons).
+DIALOG_ROI = (0.215, 0.24, 0.785, 0.725)
 DIALOG_ROW_TOLERANCE_Y = 0.048
 DIALOG_PAIR_MAX_DX = 0.38
 DIALOG_LOWER_PRICE_OFFSET_Y = 0.12
+DIALOG_REWARD_BADGE_MAX_WIDTH = 0.045
+DIALOG_REWARD_BADGE_MAX_HEIGHT = 0.038
+DIALOG_REWARD_BADGE_X_RANGE = (0.480, 0.545)
+DIALOG_REWARD_BADGE_MIN_BELOW_PRODUCT = 0.040
+DIALOG_REWARD_BADGE_MIN_ABOVE_BUTTON = 0.055
 
 # HSV thresholds for bright white text on dark buttons/tabs (mirrors MFABD2
 # Sub_Ocr_Enable_Clr while normalizing by box area across resolutions).
@@ -123,6 +129,7 @@ PURCHASE_COUNT_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／](\
 PURCHASE_COUNT_HEAD_PATTERN = re.compile(r"(每[日周月])可购买(\d{1,2})[/／]?")
 PURCHASE_COUNT_TAIL_PATTERN = re.compile(r"[/／]?(\d{1,2})次?")
 PRICE_NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
+REWARD_QTY_BADGE_PATTERN = re.compile(r"^[1-9]\d{0,2}$")
 
 
 @dataclass(frozen=True)
@@ -192,6 +199,7 @@ class ConfirmDialogState:
     confirm_point: tuple[float, float] | None = None
     cancel_point: tuple[float, float] | None = None
     reject_reason: str = ""
+    reject_detail: str = ""
 
 
 def has_currency_mark(text: str) -> bool:
@@ -424,6 +432,139 @@ def is_bright_white_text(frame: np.ndarray, rect: tuple[float, float, float, flo
 def _in_bounds(point: tuple[float, float], bounds: tuple[float, float, float, float]) -> bool:
     left, top, right, bottom = bounds
     return left <= point[0] <= right and top <= point[1] <= bottom
+
+
+def _format_offending_labels(labels: list[OcrLabel], limit: int = 3) -> str:
+    return ", ".join(
+        f"{label.raw_text!r}@({label.center[0]:.3f},{label.center[1]:.3f})"
+        for label in labels[:limit]
+    )
+
+
+def _contiguous_slate_run(
+    line_bgr: np.ndarray,
+    reference: np.ndarray,
+    seed_index: int,
+    tolerance: int = 7,
+) -> tuple[int, int] | None:
+    diff = np.max(np.abs(line_bgr.astype(np.int16) - reference), axis=1)
+    if int(diff[seed_index]) > tolerance:
+        return None
+    low = high = seed_index
+    length = len(diff)
+    while low > 0 and int(diff[low - 1]) <= tolerance:
+        low -= 1
+    while high + 1 < length and int(diff[high + 1]) <= tolerance:
+        high += 1
+    return low, high
+
+
+def _stable_panel_edge(values: list[int], tolerance_px: int) -> float | None:
+    if len(values) < 4:
+        return None
+    median = float(np.median(values))
+    inliers = [value for value in values if abs(value - median) <= tolerance_px]
+    if len(inliers) < max(4, (len(values) + 1) // 2):
+        return None
+    return float(np.median(inliers))
+
+
+def detect_modal_panel_bounds(
+    frame: np.ndarray,
+) -> tuple[float, float, float, float] | None:
+    """Detect the centered dark-slate paid-shop modal rectangle when clearly visible.
+
+    Returns normalized ``(left, top, right, bottom)`` bounds strictly enclosing the
+    modal panel so dimmed background shop-grid cards (even when scrolled near the
+    modal border) never leak into modal safety OCR.  Returns ``None`` when no sharp
+    centered modal panel is detected so callers fall back to ``DIALOG_ROI``.
+    """
+    if frame is None or frame.size == 0 or frame.ndim < 3:
+        return None
+    height, width = frame.shape[:2]
+    if height < 180 or width < 320:
+        return None
+
+    probes = np.asarray(
+        [
+            frame[int(height * ry), int(width * rx), :3]
+            for ry in (0.40, 0.50, 0.60)
+            for rx in (0.25, 0.28, 0.72, 0.75)
+        ],
+        dtype=np.int16,
+    )
+    reference = np.median(probes, axis=0)
+    if float(np.percentile(np.max(np.abs(probes - reference), axis=1), 75)) > 6.0:
+        return None
+
+    blue, green, red = float(reference[0]), float(reference[1]), float(reference[2])
+    luminance = (blue + green + red) / 3.0
+    if not (25.0 <= luminance <= 85.0 and blue >= red - 2.0 and abs(blue - red) <= 25.0):
+        return None
+
+    lefts: list[int] = []
+    rights: list[int] = []
+    for ry in (0.38, 0.42, 0.46, 0.50, 0.54, 0.58, 0.62):
+        row = frame[int(height * ry), :, :3]
+        left_run = _contiguous_slate_run(row, reference, int(width * 0.26))
+        right_run = _contiguous_slate_run(row, reference, int(width * 0.74))
+        if left_run is not None:
+            lefts.append(left_run[0])
+        if right_run is not None:
+            rights.append(right_run[1])
+
+    tops: list[int] = []
+    bottoms: list[int] = []
+    for rx in (0.25, 0.28, 0.31, 0.34, 0.66, 0.69, 0.72, 0.75):
+        column = frame[:, int(width * rx), :3]
+        vert_run = _contiguous_slate_run(column, reference, int(height * 0.50))
+        if vert_run is not None:
+            tops.append(vert_run[0])
+            bottoms.append(vert_run[1])
+
+    left_px = _stable_panel_edge(lefts, max(4, int(width * 0.008)))
+    right_px = _stable_panel_edge(rights, max(4, int(width * 0.008)))
+    top_px = _stable_panel_edge(tops, max(4, int(height * 0.012)))
+    bottom_px = _stable_panel_edge(bottoms, max(4, int(height * 0.012)))
+    if None in (left_px, right_px, top_px, bottom_px):
+        return None
+
+    x0 = left_px / width
+    x1 = right_px / width
+    y0 = top_px / height
+    y1 = bottom_px / height
+    if not (
+        0.18 <= x0 <= 0.32
+        and 0.68 <= x1 <= 0.82
+        and abs((x0 + x1) / 2.0 - 0.5) <= 0.03
+    ):
+        return None
+    if not (0.18 <= y0 <= 0.42 and 0.58 <= y1 <= 0.82 and (y1 - y0) >= 0.22):
+        return None
+    return (x0, y0, x1, y1)
+
+
+def _is_centered_reward_quantity_badge(
+    label: OcrLabel,
+    product: OcrLabel,
+    cancel: OcrLabel,
+) -> bool:
+    """Return True only for the single small quantity badge on the centered reward icon."""
+    raw = label.raw_text.strip()
+    if not REWARD_QTY_BADGE_PATTERN.fullmatch(raw) or not REWARD_QTY_BADGE_PATTERN.fullmatch(
+        label.text
+    ):
+        return False
+    width = label.rect[2] - label.rect[0]
+    height = label.rect[3] - label.rect[1]
+    if width > DIALOG_REWARD_BADGE_MAX_WIDTH or height > DIALOG_REWARD_BADGE_MAX_HEIGHT:
+        return False
+    min_x, max_x = DIALOG_REWARD_BADGE_X_RANGE
+    if not (min_x <= label.center[0] <= max_x):
+        return False
+    min_y = product.center[1] + DIALOG_REWARD_BADGE_MIN_BELOW_PRODUCT
+    max_y = cancel.center[1] - DIALOG_REWARD_BADGE_MIN_ABOVE_BUTTON
+    return min_y <= label.center[1] <= max_y
 
 
 class PaidShopScreen:
@@ -701,7 +842,8 @@ class PaidShopScreen:
     @cached_property
     def dialog_state(self) -> ConfirmDialogState:
         """Classify active paid-shop dialogs with strict anti-mis-purchase guards."""
-        modal = self.labels_in(DIALOG_ROI)
+        bounds = detect_modal_panel_bounds(self.frame) or DIALOG_ROI
+        modal = self.labels_in(bounds)
         if not modal:
             return ConfirmDialogState("none")
 
@@ -745,20 +887,25 @@ class PaidShopScreen:
             return ConfirmDialogState("none")
         cancel = min(cancels, key=lambda label: abs(label.center[0] - 0.42))
 
-        if any(has_currency_mark(label.text) for label in modal):
+        currency_hits = [label for label in modal if has_currency_mark(label.text)]
+        if currency_hits:
             return ConfirmDialogState(
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
                 reject_reason="确认弹窗出现货币符号",
+                reject_detail=_format_offending_labels(currency_hits),
             )
-        if any(
-            any(word in label.text for word in DANGEROUS_DIALOG_WORDS)
+        dangerous_hits = [
+            label
             for label in modal
-        ):
+            if any(word in label.text for word in DANGEROUS_DIALOG_WORDS)
+        ]
+        if dangerous_hits:
             return ConfirmDialogState(
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
                 reject_reason="确认弹窗出现付费或充值提示",
+                reject_detail=_format_offending_labels(dangerous_hits),
             )
 
         # Confirm button must sit on the same row to the right of 取消.
@@ -779,27 +926,11 @@ class PaidShopScreen:
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
                 reject_reason="确认弹窗未读到无价格的购买按钮",
+                reject_detail=_format_offending_labels(same_row_buttons),
             )
         confirm = confirm_candidates[0]
 
-        # Reject any stray price digits in the lower action/price strip of the dialog.
-        lower_price_labels = [
-            label
-            for label in modal
-            if label not in (cancel, confirm)
-            and label.center[1] >= cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y
-            and not is_free_pack_title(label.text)
-            and parse_purchase_count(label.text) is None
-            and PRICE_NUMBER_PATTERN.search(label.text)
-        ]
-        if lower_price_labels:
-            return ConfirmDialogState(
-                kind="unsafe_confirm",
-                cancel_point=cancel.center,
-                reject_reason="确认弹窗价格区出现数字",
-            )
-
-        # Whitelist product name inside the dialog body.
+        # Whitelist product name inside the dialog body before evaluating reward badge geometry.
         product_labels = [
             label
             for label in modal
@@ -815,12 +946,37 @@ class PaidShopScreen:
                 kind="unsafe_confirm",
                 cancel_point=cancel.center,
                 reject_reason="确认弹窗商品名不是免费钻石礼包",
+                reject_detail=_format_offending_labels(product_labels),
+            )
+        product = product_labels[0]
+
+        # Reject any stray price digits in the lower action/price strip of the dialog,
+        # allowing at most one compact pure-integer reward quantity badge on the centered
+        # reward icon strictly between the whitelisted product title and the button row.
+        lower_price_labels = [
+            label
+            for label in modal
+            if label not in (cancel, confirm, product)
+            and label.center[1] >= cancel.center[1] - DIALOG_LOWER_PRICE_OFFSET_Y
+            and not is_free_pack_title(label.text)
+            and parse_purchase_count(label.text) is None
+            and PRICE_NUMBER_PATTERN.search(label.text)
+        ]
+        if lower_price_labels and not (
+            len(lower_price_labels) == 1
+            and _is_centered_reward_quantity_badge(lower_price_labels[0], product, cancel)
+        ):
+            return ConfirmDialogState(
+                kind="unsafe_confirm",
+                cancel_point=cancel.center,
+                reject_reason="确认弹窗价格区出现数字",
+                reject_detail=_format_offending_labels(lower_price_labels),
             )
 
-        matched_product = DIALOG_PRODUCT_PATTERN.search(product_labels[0].text)
+        matched_product = DIALOG_PRODUCT_PATTERN.search(product.text)
         return ConfirmDialogState(
             kind="safe_free_confirm",
-            product_name=matched_product.group(0) if matched_product else product_labels[0].text,
+            product_name=matched_product.group(0) if matched_product else product.text,
             confirm_point=confirm.center,
             cancel_point=cancel.center,
         )
